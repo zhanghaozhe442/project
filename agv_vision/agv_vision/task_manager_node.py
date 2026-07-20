@@ -14,11 +14,12 @@
   阶段3 - 前往粗加工区放置:
     GOTO_PROCESS_1 → PLACE_APPROACH_1 → PLACE_DO_1 → PLACE_NEXT_1 (循环3个位置)
 
-  阶段4 - 回到圆环区取回物料:
-    GOTO_PICK_RINGS → PICK_RINGS
+  阶段4 - 取回粗加工区物料:
+    GOTO_PICK_RINGS → PICK_RINGS (取回3个, 装上小车)
 
-  阶段5 - 前往暂存区:
-    GOTO_REPOSITORY_1
+  阶段5 - 前往暂存区 + 放置:
+    GOTO_REPOSITORY_1 → REPO1_APPROACH → REPO1_DO → REPO1_NEXT (循环3个位置)
+    放置完毕后直接回转盘拿第二批 (不取回)
 
   阶段6 - 第二批次从转盘抓取:
     BATCH2_WAIT_TURNTABLE → BATCH2_SEARCH → BATCH2_APPROACH → BATCH2_GRAB
@@ -27,13 +28,14 @@
   阶段7 - 前往粗加工区放置:
     GOTO_PROCESS_2 → PLACE_APPROACH_2 → PLACE_DO_2 → PLACE_NEXT_2
 
-  阶段8 - 前往暂存区:
-    GOTO_REPOSITORY_2
+  阶段7.5 - 取回粗加工区物料:
+    GOTO_PICK_RINGS_2 → PICK_RINGS_2 (取回3个)
 
-  阶段9 - 码垛 (同色叠放):
-    STACK
+  阶段8 - 前往暂存区 + 码垛放置:
+    GOTO_REPOSITORY_2 → REPO2_APPROACH → REPO2_DO → REPO2_NEXT
+    (batch2同色物料叠放在batch1上方, 使用color_to_ring映射)
 
-  阶段10 - 回到起点:
+  阶段9 - 回到起点:
     GOTO_START → ALL_DONE
 
 订阅:
@@ -84,8 +86,11 @@ STATE_P1_NEXT = 'place1_next'                # 切换到下一个位置
 STATE_GOTO_PICK = 'goto_pick_rings'          # 导航到圆环区
 STATE_PICK_RINGS = 'pick_rings'              # 取回三个物块
 
-# --- 阶段5: 前往暂存区 ---
+# --- 阶段5: 前往暂存区 + 放置 ---
 STATE_GOTO_REPO1 = 'goto_repository_1'
+STATE_R1_APPROACH = 'repo1_approach'        # 暂存区对准 (圆环微调)
+STATE_R1_DO = 'repo1_do'                    # 暂存区放置
+STATE_R1_NEXT = 'repo1_next'                # 切换下一个暂存位
 
 # --- 阶段6: 第二批次 - 从转盘抓取 ---
 STATE_B2_WAIT_TT = 'b2_wait_turntable'
@@ -100,13 +105,17 @@ STATE_P2_APPROACH = 'place2_approach'
 STATE_P2_DO = 'place2_do'
 STATE_P2_NEXT = 'place2_next'
 
-# --- 阶段8: 前往暂存区 ---
+# --- 阶段7.5: 第二批次 - 取回粗加工区物料 ---
+STATE_GOTO_PICK2 = 'goto_pick_rings_2'       # 导航到粗加工区取回
+STATE_PICK_RINGS2 = 'pick_rings_2'           # 取回batch2三个物块
+
+# --- 阶段8: 前往暂存区 + 码垛放置 ---
 STATE_GOTO_REPO2 = 'goto_repository_2'
+STATE_R2_APPROACH = 'repo2_approach'        # 暂存区码垛对准 (同色叠放)
+STATE_R2_DO = 'repo2_do'                    # 暂存区码垛放置
+STATE_R2_NEXT = 'repo2_next'                # 切换下一个码垛位
 
-# --- 阶段9: 码垛 ---
-STATE_STACK = 'stack'
-
-# --- 阶段10: 回到起点 & 完成 ---
+# --- 阶段9: 完成 ---
 STATE_GOTO_START = 'goto_start'
 STATE_ALL_DONE = 'all_done'
 
@@ -183,6 +192,9 @@ class TaskManagerNode(Node):
         self.batch2_colors = []
         self.batch2_positions = []
 
+        # 颜色→暂存区圆环位置映射 (batch1放置时建立, batch2码垛时使用)
+        self.color_to_ring = {}
+
         # 当前帧
         self._current_frame = None
 
@@ -192,6 +204,7 @@ class TaskManagerNode(Node):
 
         # 取回圆环物料标记
         self._picking_rings = False
+        self._picking_batch2 = False  # 标记当前是batch2的取回操作
 
         # ==================== 订阅 ====================
         self.sub_image = self.create_subscription(
@@ -203,7 +216,7 @@ class TaskManagerNode(Node):
         self.sub_car_reached = self.create_subscription(
             Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10
         )
-
+        
         # ==================== 发布 ====================
         self.pub_status = self.create_publisher(String, '/task/status', 10)
         self.pub_target = self.create_publisher(
@@ -243,6 +256,12 @@ class TaskManagerNode(Node):
         self.batch1_positions = parsed['batch1_positions']
         self.batch2_colors = parsed['batch2_colors']
         self.batch2_positions = parsed['batch2_positions']
+
+        # 建立 颜色→暂存区圆环 映射 (batch1的放置位置就是暂存区位置)
+        # batch2码垛时, 同色物料必须放在batch1同一圆环上方
+        self.color_to_ring = {}
+        for color, pos in zip(self.batch1_colors, self.batch1_positions):
+            self.color_to_ring[color] = pos
 
         self.state = STATE_QR_RECEIVED
         self.get_logger().info(
@@ -344,9 +363,15 @@ class TaskManagerNode(Node):
         elif self.state == STATE_PICK_RINGS:
             self._handle_pick_rings()
 
-        # --- 阶段5: 前往暂存区 ---
+        # --- 阶段5: 前往暂存区 + 放置 ---
         elif self.state == STATE_GOTO_REPO1:
-            self._handle_goto_repository()
+            self._handle_goto_repo1()
+        elif self.state == STATE_R1_APPROACH:
+            self._handle_repo1_approach()
+        elif self.state == STATE_R1_DO:
+            self._handle_repo1_do()
+        elif self.state == STATE_R1_NEXT:
+            self._handle_repo1_next()
 
         # --- 阶段6: 第二批次抓取 ---
         elif self.state == STATE_B2_WAIT_TT:
@@ -370,15 +395,23 @@ class TaskManagerNode(Node):
         elif self.state == STATE_P2_NEXT:
             self._handle_place_next()
 
-        # --- 阶段8: 前往暂存区 ---
+        # --- 阶段7.5: 第二批次取回粗加工区物料 ---
+        elif self.state == STATE_GOTO_PICK2:
+            self._handle_goto_pick2()
+        elif self.state == STATE_PICK_RINGS2:
+            self._handle_pick_rings2()
+
+        # --- 阶段8: 前往暂存区 + 码垛 ---
         elif self.state == STATE_GOTO_REPO2:
-            self._handle_goto_repository()
+            self._handle_goto_repo2()
+        elif self.state == STATE_R2_APPROACH:
+            self._handle_repo2_approach()
+        elif self.state == STATE_R2_DO:
+            self._handle_repo2_do()
+        elif self.state == STATE_R2_NEXT:
+            self._handle_repo2_next()
 
-        # --- 阶段9: 码垛 ---
-        elif self.state == STATE_STACK:
-            self._handle_stack()
-
-        # --- 阶段10: 回起点 ---
+        # --- 阶段9: 回起点 ---
         elif self.state == STATE_GOTO_START:
             self._handle_goto_start()
         elif self.state == STATE_ALL_DONE:
@@ -579,13 +612,18 @@ class TaskManagerNode(Node):
         else:
             # 抓取完成 → 根据上下文决定下一步
             if self._picking_rings:
-                # 取回圆环模式: 回到 PICK_RINGS 继续下一个
+                # 取回圆环模式: 回到对应的 PICK_RINGS 继续下一个
                 self.current_material_idx += 1
                 self._picking_rings = False
+                batch_label = 2 if getattr(self, '_picking_batch2', False) else 1
                 self.get_logger().info(
-                    f'取回圆环 #{self.current_material_idx}/3 完成'
+                    f'取回圆环 #{self.current_material_idx}/3 完成 '
+                    f'(批次{batch_label})'
                 )
-                self.state = STATE_PICK_RINGS
+                if getattr(self, '_picking_batch2', False):
+                    self.state = STATE_PICK_RINGS2
+                else:
+                    self.state = STATE_PICK_RINGS
             else:
                 # 正常批次抓取
                 self.get_logger().info(
@@ -730,18 +768,16 @@ class TaskManagerNode(Node):
         colors, positions = self._get_batch_data()
 
         if self.current_material_idx >= len(positions):
-            # 当前批次全部放完
+            # 当前批次全部放完 → 回到粗加工区圆环取回物料
             self.get_logger().info(
-                f'批次{self.current_batch} 放置全部完成'
+                f'批次{self.current_batch} 粗加工区放置完成, 取回物料'
             )
+            self.current_material_idx = 0
+            self._send_navigate('ring')
             if self.current_batch == 1:
-                # → 回到圆环区取回物料
-                self._send_navigate('ring')
                 self.state = STATE_GOTO_PICK
             else:
-                # → 前往暂存区
-                self._send_navigate('repository')
-                self.state = STATE_GOTO_REPO2
+                self.state = STATE_GOTO_PICK2
         else:
             # 继续下一个位置
             target_pos = positions[self.current_material_idx]
@@ -800,85 +836,221 @@ class TaskManagerNode(Node):
         )
 
     # ================================================================
-    #               阶段5/8: 前往暂存区
+    #          阶段5: 前往暂存区 + 放置批次1物料
     # ================================================================
 
-    def _handle_goto_repository(self):
-        """等待到达暂存区"""
+    def _handle_goto_repo1(self):
+        """等待到达暂存区 (批次1)"""
         arrived = self._check_nav_arrived()
-        self._publish_status(
-            f'goto_repository_{self.current_batch}: navigating...'
-        )
+        self._publish_status('goto_repo1: navigating...')
 
         if arrived:
-            self.get_logger().info('到达暂存区')
-            if self.current_batch == 1:
-                # → 开始第二批次
-                self.get_logger().info('开始第二批次')
-                self.current_batch = 2
-                self.current_material_idx = 0
-                self.target_color_id = self.batch2_colors[0]
-                target_name = COLOR_NAMES.get(self.target_color_id, '?')
-                self.get_logger().info(
-                    f'批次2: 抓取顺序 '
-                    f'{[COLOR_NAMES.get(c, "?") for c in self.batch2_colors]}, '
-                    f'第一个={target_name}({self.target_color_id})'
-                )
-                self.turntable_monitor.reset()
-                self.approach_count = 0
-                self.state = STATE_B2_WAIT_TT
-            else:
-                # → 码垛
-                self.state = STATE_STACK
+            self.get_logger().info('到达暂存区, 开始放置批次1物料')
+            self.current_material_idx = 0
+            self.approach_count = 0
+            self.state = STATE_R1_APPROACH
+
+    def _handle_repo1_approach(self):
+        """暂存区对准 - 批次1, 顺序与粗加工区一致"""
+        target_pos = self.batch1_positions[self.current_material_idx]
+        target_color = self.batch1_colors[self.current_material_idx]
+        color_name = COLOR_NAMES.get(target_color, '?')
+
+        # TODO: 结合圆环检测偏移做精确定位
+        self.get_logger().info(
+            f'暂存区对准: 位置{target_pos}, '
+            f'颜色{color_name}({target_color})'
+        )
+        self.action_time = time.time()
+        self.state = STATE_R1_DO
+
+        self._publish_status(
+            f'repo1_approach: pos={target_pos} color={color_name}'
+        )
+
+    def _handle_repo1_do(self):
+        """暂存区放置 - 批次1"""
+        elapsed = time.time() - self.action_time
+        target_pos = self.batch1_positions[self.current_material_idx]
+
+        if elapsed < self.place_delay * 0.3:
+            cmd = String()
+            cmd.data = f'MOVE_REL 0 0 30'
+            self.pub_serial_cmd.publish(cmd)
+        elif elapsed < self.place_delay * 0.6:
+            cmd = String()
+            cmd.data = 'SERVO 1 200.0'
+            self.pub_serial_cmd.publish(cmd)
+        elif elapsed < self.place_delay:
+            cmd = String()
+            cmd.data = 'SERVO 1 180.0'
+            self.pub_serial_cmd.publish(cmd)
+        else:
+            color_name = COLOR_NAMES.get(
+                self.batch1_colors[self.current_material_idx], '?'
+            )
+            self.get_logger().info(
+                f'暂存区放置完成: 位置{target_pos}, '
+                f'{color_name}({self.batch1_colors[self.current_material_idx]})'
+            )
+            self.state = STATE_R1_NEXT
+
+        self._publish_status(
+            f'repo1_do: pos={target_pos} elapsed={elapsed:.1f}s'
+        )
+
+    def _handle_repo1_next(self):
+        """切换暂存区下一个位置, 或全部完成后回转盘拿批次2"""
+        self.current_material_idx += 1
+
+        if self.current_material_idx >= len(self.batch1_positions):
+            # 暂存区全部放完 → 回转盘拿第二批 (不抓取, 直接回)
+            self.get_logger().info(
+                '暂存区批次1放置完成, 回原料区拿第二批'
+            )
+            self.current_batch = 2
+            self.current_material_idx = 0
+            self.target_color_id = self.batch2_colors[0]
+            target_name = COLOR_NAMES.get(self.target_color_id, '?')
+            self.get_logger().info(
+                f'开始批次2: 第一个目标={target_name}'
+                f'({self.target_color_id})'
+            )
+            self.turntable_monitor.reset()
+            self.approach_count = 0
+            self.state = STATE_B2_WAIT_TT
+        else:
+            target_pos = self.batch1_positions[self.current_material_idx]
+            target_color = self.batch1_colors[self.current_material_idx]
+            color_name = COLOR_NAMES.get(target_color, '?')
+            self.get_logger().info(
+                f'暂存区下一个: 位置{target_pos}, '
+                f'{color_name}({target_color})'
+            )
+            self.approach_count = 0
+            self.state = STATE_R1_APPROACH
 
     # ================================================================
-    #               阶段9: 码垛 (同色叠放)
+    #       阶段7.5: 第二批次 - 取回粗加工区物料
     # ================================================================
 
-    def _handle_stack(self):
+    def _handle_goto_pick2(self):
+        """等待到达粗加工区圆环 (批次2取回)"""
+        arrived = self._check_nav_arrived()
+        self._publish_status('goto_pick2: navigating...')
+
+        if arrived:
+            self.get_logger().info('到达粗加工区, 开始取回批次2物料')
+            self.current_material_idx = 0
+            self.state = STATE_PICK_RINGS2
+
+    def _handle_pick_rings2(self):
+        """取回批次2粗加工区的三个物块 (用于搬运到暂存区码垛)"""
+        if self.current_material_idx >= 3:
+            # 三个都取回完成 → 前往暂存区码垛
+            self.get_logger().info('批次2三个物块已取回, 前往暂存区码垛')
+            self._picking_rings = False
+            self._send_navigate('repository')
+            self.state = STATE_GOTO_REPO2
+            return
+
+        self._picking_rings = True
+        self._picking_batch2 = True  # 标记为batch2取回
+
+        # TODO: 结合ring_detector偏移做精细对准
+        self.action_time = time.time()
+        self.state = STATE_B2_GRAB  # 复用抓取逻辑
+
+        self._publish_status(
+            f'pick_rings2: #{self.current_material_idx+1}/3'
+        )
+
+    # ================================================================
+    #       阶段8: 前往暂存区 + 码垛放置批次2
+    # ================================================================
+
+    def _handle_goto_repo2(self):
+        """等待到达暂存区 (批次2码垛)"""
+        arrived = self._check_nav_arrived()
+        self._publish_status('goto_repo2: navigating...')
+
+        if arrived:
+            self.get_logger().info('到达暂存区, 开始批次2码垛放置')
+            self.current_material_idx = 0
+            self.approach_count = 0
+            self.state = STATE_R2_APPROACH
+
+    def _handle_repo2_approach(self):
         """
-        码垛操作:
-        根据第一次扫码数据, 把相同颜色的物块叠放在一起
-
-        逻辑: 对batch2中的每个位置i, 找到batch1中相同颜色的位置j,
-              从process区位置i取起, 放到repository区位置j上方
-
-        映射示例 (QR=452+321+254+312):
-          batch1_colors=[4,5,2], batch1_positions=[3,2,1]
-          batch2_colors=[2,5,4], batch2_positions=[1,2,3]
-          → 颜色4: batch2_pos3 → batch1_pos3
-          → 颜色5: batch2_pos2 → batch1_pos2
-          → 颜色2: batch2_pos1 → batch1_pos1
+        暂存区码垛对准 - 批次2
+        根据color_to_ring映射, 把batch2同色物料对准batch1的圆环位置
+        例: batch2_colors=[2,5,4], color_to_ring={4:3, 5:2, 2:1}
+          → 颜色2→环1, 颜色5→环2, 颜色4→环3
         """
-        self._publish_status('stack: computing color match plan')
+        target_color = self.batch2_colors[self.current_material_idx]
+        color_name = COLOR_NAMES.get(target_color, '?')
+        target_ring = self.color_to_ring.get(target_color, 0)
 
-        # 计算叠放映射
-        stack_plan = []
-        for i in range(len(self.batch2_positions)):
-            b2_color = self.batch2_colors[i]
-            b2_pos = self.batch2_positions[i]
-            for j in range(len(self.batch1_colors)):
-                if self.batch1_colors[j] == b2_color:
-                    b1_pos = self.batch1_positions[j]
-                    stack_plan.append({
-                        'color_id': b2_color,
-                        'color_name': COLOR_NAMES.get(b2_color, '?'),
-                        'from_pos': b2_pos,
-                        'to_pos': b1_pos,
-                    })
-                    break
+        self.get_logger().info(
+            f'码垛对准: 颜色{color_name}({target_color}) '
+            f'→ 暂存区环{target_ring}'
+        )
+        self.action_time = time.time()
+        self.state = STATE_R2_DO
 
-        self.get_logger().info(f'码垛计划: {stack_plan}')
+        self._publish_status(
+            f'repo2_approach: color={color_name} ring={target_ring}'
+        )
 
-        # TODO: 依次执行 取→放 操作
-        # 实际实现需要:
-        #   for step in stack_plan:
-        #     1. 导航到 from_pos (process区)
-        #     2. 对准 + 抓取
-        #     3. 导航到 to_pos (repository区)
-        #     4. 对准 + 放置 (叠在已有物料上方)
+    def _handle_repo2_do(self):
+        """暂存区码垛放置 - 批次2叠在批次1上方"""
+        elapsed = time.time() - self.action_time
+        target_color = self.batch2_colors[self.current_material_idx]
 
-        self.state = STATE_GOTO_START
+        if elapsed < self.place_delay * 0.3:
+            cmd = String()
+            cmd.data = f'MOVE_REL 0 0 30'
+            self.pub_serial_cmd.publish(cmd)
+        elif elapsed < self.place_delay * 0.6:
+            cmd = String()
+            cmd.data = 'SERVO 1 200.0'
+            self.pub_serial_cmd.publish(cmd)
+        elif elapsed < self.place_delay:
+            cmd = String()
+            cmd.data = 'SERVO 1 180.0'
+            self.pub_serial_cmd.publish(cmd)
+        else:
+            color_name = COLOR_NAMES.get(target_color, '?')
+            target_ring = self.color_to_ring.get(target_color, 0)
+            self.get_logger().info(
+                f'码垛完成: {color_name}({target_color}) '
+                f'叠放在环{target_ring}上方'
+            )
+            self.state = STATE_R2_NEXT
+
+        self._publish_status(
+            f'repo2_do: elapsed={elapsed:.1f}s'
+        )
+
+    def _handle_repo2_next(self):
+        """切换下一个码垛位, 或全部完成后回起点"""
+        self.current_material_idx += 1
+
+        if self.current_material_idx >= len(self.batch2_colors):
+            # 码垛全部完成 → 回起点
+            self.get_logger().info('码垛全部完成, 回起点')
+            self._send_navigate('start')
+            self.state = STATE_GOTO_START
+        else:
+            target_color = self.batch2_colors[self.current_material_idx]
+            color_name = COLOR_NAMES.get(target_color, '?')
+            target_ring = self.color_to_ring.get(target_color, 0)
+            self.get_logger().info(
+                f'下一个码垛: {color_name}({target_color}) '
+                f'→ 环{target_ring}'
+            )
+            self.approach_count = 0
+            self.state = STATE_R2_APPROACH
 
     # ================================================================
     #               阶段10: 回到起点 & 完成
@@ -886,16 +1058,15 @@ class TaskManagerNode(Node):
 
     def _handle_goto_start(self):
         """导航回起点"""
-        if not hasattr(self, '_start_nav_sent'):
+        if not self._car_reached and self._nav_start_time == 0.0:
+            # 首次进入: 发送导航指令
             self._send_navigate('start')
-            self._start_nav_sent = True
 
         arrived = self._check_nav_arrived()
         self._publish_status('goto_start: navigating back...')
 
         if arrived:
             self.get_logger().info('回到起点, 任务完成!')
-            self._start_nav_sent = False
             self.state = STATE_ALL_DONE
 
     def _state_all_done(self):
