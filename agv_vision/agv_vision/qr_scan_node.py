@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""
+二维码扫描节点 - 订阅扫码摄像头图像，识别二维码
+
+支持移动中扫码，通过话题触发扫码流程:
+  /qr_scan/trigger (std_msgs/Bool) → 启动扫码
+  /qr_scan/result (agv_interfaces/QRResult) → 发布识别结果
+"""
+
+import rclpy
+from rclpy.node import Node
+from sensor_msgs.msg import Image
+from std_msgs.msg import Bool, String
+from cv_bridge import CvBridge
+
+from agv_interfaces.msg import QRResult
+from agv_vision.qr_detector import QRDetector
+
+
+class QRScanNode(Node):
+    """二维码扫描ROS2节点"""
+
+    def __init__(self):
+        super().__init__('qr_scan_node')
+
+        # 参数
+        self.declare_parameter('timeout_sec', 6.0)
+        self.declare_parameter('min_consecutive', 2)
+        self.declare_parameter('auto_scan', False)
+
+        timeout = self.get_parameter('timeout_sec').value
+        min_conf = self.get_parameter('min_consecutive').value
+        self.auto_scan = self.get_parameter('auto_scan').value
+
+        # QR检测器
+        self.detector = QRDetector(
+            timeout_sec=timeout,
+            min_consecutive=min_conf
+        )
+
+        # CV Bridge
+        self.bridge = CvBridge()
+
+        # 订阅
+        self.sub_image = self.create_subscription(
+            Image, '/camera/qr_image_raw', self.image_callback, 10
+        )
+        self.sub_trigger = self.create_subscription(
+            Bool, '/qr_scan/trigger', self.trigger_callback, 10
+        )
+
+        # 发布
+        self.pub_result = self.create_publisher(QRResult, '/qr_scan/result', 10)
+        self.pub_status = self.create_publisher(String, '/qr_scan/status', 10)
+        self.pub_processed_image = self.create_publisher(
+            Image, '/qr_scan/processed_image', 10
+        )
+
+        # 如果自动扫码模式，立即开始
+        if self.auto_scan:
+            self.detector.start_scan()
+            self.get_logger().info('自动扫码模式: 已开始扫码')
+
+        self.get_logger().info(
+            f'二维码扫描节点启动 (超时={timeout}s, 确认次数={min_conf})'
+        )
+
+    def trigger_callback(self, msg):
+        """接收扫码触发信号"""
+        if msg.data:
+            self.detector.start_scan()
+            self.get_logger().info('收到扫码触发信号，开始识别...')
+            status = String()
+            status.data = 'scanning'
+            self.pub_status.publish(status)
+
+    def image_callback(self, msg):
+        """处理扫码摄像头图像"""
+        if not self.detector.is_scanning:
+            return
+
+        # 转换图像
+        try:
+            frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        except Exception as e:
+            self.get_logger().warn(f'图像转换失败: {e}')
+            return
+
+        # 检测二维码
+        success, data = self.detector.process_frame(frame)
+
+        # 发布处理后的图像(可选，用于调试)
+        try:
+            proc_msg = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
+            proc_msg.header = msg.header
+            self.pub_processed_image.publish(proc_msg)
+        except Exception:
+            pass
+
+        # 超时处理
+        if self.detector.is_timeout:
+            self.get_logger().warn('二维码扫描超时')
+            status = String()
+            status.data = 'timeout'
+            self.pub_status.publish(status)
+            return
+
+        # 发布状态
+        status = String()
+        if self.detector.is_scanning:
+            status.data = 'scanning'
+        self.pub_status.publish(status)
+
+        # 成功识别
+        if success and data:
+            self.get_logger().info(f'二维码识别成功: {data}')
+
+            result = QRResult()
+            result.header.stamp = self.get_clock().now().to_msg()
+            result.header.frame_id = 'camera_qr'
+            result.detected = True
+            result.data = data
+
+            # 解析任务码
+            parsed = QRDetector.parse_qr_data(data)
+            if parsed and parsed.get('parse_ok'):
+                result.parse_ok = True
+                result.batch1_colors = parsed['batch1_colors']
+                result.batch1_positions = parsed['batch1_positions']
+                result.batch2_colors = parsed['batch2_colors']
+                result.batch2_positions = parsed['batch2_positions']
+                self.get_logger().info(
+                    f'任务码解析: 批次1颜色={parsed["batch1_colors"]} '
+                    f'位置={parsed["batch1_positions"]}, '
+                    f'批次2颜色={parsed["batch2_colors"]} '
+                    f'位置={parsed["batch2_positions"]}'
+                )
+            else:
+                result.parse_ok = False
+                self.get_logger().warn(f'任务码解析失败: {data}')
+
+            result.confidence = 1.0
+            self.pub_result.publish(result)
+
+            status = String()
+            status.data = f'success:{data}'
+            self.pub_status.publish(status)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = QRScanNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
