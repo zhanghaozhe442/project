@@ -9,7 +9,7 @@
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
-from std_msgs.msg import String, Float64MultiArray
+from std_msgs.msg import Bool, String, Float64MultiArray
 from cv_bridge import CvBridge
 
 from agv_interfaces.msg import RingDetection
@@ -56,9 +56,15 @@ class RingDetectNode(Node):
         # 当前帧
         self._current_frame = None
 
+        # 检测使能 (由task_manager按需触发)
+        self._detecting = False
+
         # 订阅
         self.sub_image = self.create_subscription(
             Image, '/camera/image_raw', self.image_callback, 10
+        )
+        self.sub_trigger = self.create_subscription(
+            Bool, '/ring_detect/trigger', self.trigger_callback, 10
         )
 
         # 发布
@@ -80,8 +86,19 @@ class RingDetectNode(Node):
             f'半径={ring_config["min_radius"]}-{ring_config["max_radius"]})'
         )
 
+    def trigger_callback(self, msg):
+        """接收检测触发信号 (task_manager按需开关)"""
+        self._detecting = msg.data
+        if msg.data:
+            self.ring_detector.reset_stability()
+            self.get_logger().info('圆环检测已启动')
+        else:
+            self.get_logger().info('圆环检测已停止')
+
     def image_callback(self, msg):
         """处理主摄像头图像"""
+        if not self._detecting:
+            return
 
         # 转换图像
         try:

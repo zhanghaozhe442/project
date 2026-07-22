@@ -225,6 +225,7 @@ class TaskManagerNode(Node):
         # 视觉微调状态
         self._ring_offset = None       # 最新圆环偏移 {offset_x, offset_y, distance}
         self._ring_aligned = False     # 圆环对准标志 (偏移 < 阈值)
+        self._ring_detect_enabled = False  # 圆环检测trigger当前状态
 
         # ==================== 订阅 ====================
         self.sub_image = self.create_subscription(
@@ -251,6 +252,9 @@ class TaskManagerNode(Node):
         )
         self.pub_processed = self.create_publisher(
             Image, '/material_detect/processed_image', 10
+        )
+        self.pub_ring_trigger = self.create_publisher(
+            Bool, '/ring_detect/trigger', 10
         )
 
         # 状态机定时器 (30Hz)
@@ -350,6 +354,24 @@ class TaskManagerNode(Node):
             self.get_logger().warn('导航超时，继续下一步')
             return True
         return False
+
+    def _set_ring_detect(self, enabled):
+        """
+        开关圆环检测 (按需触发, 避免无用时发布噪声偏移)
+
+        :param enabled: True=开始检测, False=停止检测
+        """
+        if enabled == self._ring_detect_enabled:
+            return
+        msg = Bool()
+        msg.data = enabled
+        self.pub_ring_trigger.publish(msg)
+        self._ring_detect_enabled = enabled
+        self._ring_offset = None
+        self._ring_aligned = False
+        self.get_logger().info(
+            f'圆环检测 {"开启" if enabled else "关闭"}'
+        )
 
     def _send_ring_move(self, ring_position):
         """
@@ -793,6 +815,7 @@ class TaskManagerNode(Node):
         if not self._ring_move_sent:
             self._send_ring_move(target_pos)
             self._ring_move_sent = True
+            self._set_ring_detect(True)
             self._publish_status(
                 f'place{self.current_batch}_approach: '
                 f'moving to ring {target_pos}'
@@ -826,6 +849,7 @@ class TaskManagerNode(Node):
             self.get_logger().info(
                 f'视觉微调完成, ring d={self._ring_offset["distance"]:.1f}'
             )
+            self._set_ring_detect(False)
             self.action_time = time.time()
             if self.current_batch == 1:
                 self.state = STATE_P1_DO
@@ -949,6 +973,7 @@ class TaskManagerNode(Node):
             self.get_logger().info('三个物块已取回, 前往暂存区')
             self._picking_rings = False
             self._ring_move_sent = False
+            self._set_ring_detect(False)
             self._send_navigate('repository')
             self.state = STATE_GOTO_REPO1
             return
@@ -960,6 +985,7 @@ class TaskManagerNode(Node):
         if not self._ring_move_sent:
             self._send_ring_move(target_pos)
             self._ring_move_sent = True
+            self._set_ring_detect(True)
             self._publish_status(
                 f'pick_rings: moving to ring {target_pos}'
             )
@@ -990,6 +1016,7 @@ class TaskManagerNode(Node):
                 f'取回圆环视觉微调完成, '
                 f'ring d={self._ring_offset["distance"]:.1f}'
             )
+            self._set_ring_detect(False)
             self.action_time = time.time()
             self.state = STATE_B1_GRAB
             return
@@ -1032,6 +1059,7 @@ class TaskManagerNode(Node):
         if not self._ring_move_sent:
             self._send_ring_move(target_pos)
             self._ring_move_sent = True
+            self._set_ring_detect(True)
             self._publish_status(
                 f'repo1_approach: moving to ring {target_pos}'
             )
@@ -1057,6 +1085,7 @@ class TaskManagerNode(Node):
             )
             return
         if self._car_reached:
+            self._set_ring_detect(False)
             self.get_logger().info(
                 f'暂存区视觉微调完成, '
                 f'ring d={self._ring_offset["distance"]:.1f}'
@@ -1163,6 +1192,7 @@ class TaskManagerNode(Node):
             self.get_logger().info('批次2三个物块已取回, 前往暂存区码垛')
             self._picking_rings = False
             self._ring_move_sent = False
+            self._set_ring_detect(False)
             self._send_navigate('repository')
             self.state = STATE_GOTO_REPO2
             return
@@ -1174,6 +1204,7 @@ class TaskManagerNode(Node):
         if not self._ring_move_sent:
             self._send_ring_move(target_pos)
             self._ring_move_sent = True
+            self._set_ring_detect(True)
             self._publish_status(
                 f'pick_rings2: moving to ring {target_pos}'
             )
@@ -1197,6 +1228,7 @@ class TaskManagerNode(Node):
             )
             return
         if self._car_reached:
+            self._set_ring_detect(False)
             self.get_logger().info(
                 f'取回圆环(batch2)视觉微调完成, '
                 f'ring d={self._ring_offset["distance"]:.1f}'
@@ -1248,6 +1280,7 @@ class TaskManagerNode(Node):
         if not self._ring_move_sent:
             self._send_ring_move(target_ring)
             self._ring_move_sent = True
+            self._set_ring_detect(True)
             self._publish_status(
                 f'repo2_approach: moving to ring {target_ring}'
             )
@@ -1273,6 +1306,7 @@ class TaskManagerNode(Node):
             )
             return
         if self._car_reached:
+            self._set_ring_detect(False)
             self.get_logger().info(
                 f'码垛视觉微调完成, '
                 f'ring d={self._ring_offset["distance"]:.1f}'
