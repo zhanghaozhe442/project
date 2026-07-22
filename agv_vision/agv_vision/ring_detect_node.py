@@ -45,7 +45,7 @@ class RingDetectNode(Node):
         self.declare_parameter('camera_cy', 249.59)
         self.declare_parameter('camera_k1', -0.103)
         self.declare_parameter('camera_k2', 0.165)
-        self.declare_parameter('ring_diameter_mm', 150.0)
+        self.declare_parameter('ring_diameter_mm', 50.0)
         self.declare_parameter('filter_alpha', 0.3)
 
         # 创建圆环检测器
@@ -192,10 +192,10 @@ class RingDetectNode(Node):
             ]
             self.pub_offset.publish(offset_msg)
         else:
-            # 未检测到: 发送零值
+            # 未检测到: 发布NaN表示无有效数据, 重置滤波器
             self.det_filter.reset('ring')
             offset_msg = Float64MultiArray()
-            offset_msg.data = [0.0, 0.0, 0.0, 0.0]
+            offset_msg.data = [float('nan'), float('nan'), float('nan'), float('nan')]
             self.pub_offset.publish(offset_msg)
 
         # 绘制叠加图并发布

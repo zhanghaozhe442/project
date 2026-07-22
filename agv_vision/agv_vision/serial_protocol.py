@@ -15,6 +15,7 @@ STM32 串口通信协议 - AGV底盘控制
   0x61 - 车体旋转
   0x71 - LED控制
   0x41 - 舵机控制
+  0x42 - Car_Turntable 车上小转盘旋转(槽位1/2/3)
 
 接收 (4字节):
   0x39 0xFF 0xFF 0x39 → 移动到位
@@ -36,6 +37,7 @@ class STM32Protocol:
 
     # 功能码
     CMD_SERVO = 0x41
+    CMD_CAR_TURNTABLE = 0x42
     CMD_MOVE_ABS = 0x21
     CMD_MOVE_REL = 0x22
     CMD_CIRCLE_CENTRE = 0x31
@@ -237,6 +239,16 @@ class STM32Protocol:
         """
         payload = struct.pack('<hhh', int(x_mm), int(y_mm), int(z_mm))
         return self._send_frame(self.CMD_RAWDATA, payload)
+
+    def car_turntable_rotate(self, position):
+        """
+        旋转车上小转盘到指定槽位
+
+        :param position: 槽位编号 1/2/3
+        """
+        payload = bytes([position & 0xFF])
+        payload += bytes(5)
+        return self._send_frame(self.CMD_CAR_TURNTABLE, payload)
 
     def start_pos_cali(self, enable=True, direction=0):
         """

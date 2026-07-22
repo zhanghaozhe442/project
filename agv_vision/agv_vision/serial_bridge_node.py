@@ -3,15 +3,16 @@
 串口通信桥接节点 - 连接视觉节点与STM32底盘
 
 订阅视觉检测结果，转换为串口指令发送给STM32:
-  - /ring_detect/offset → Circle_Centre_Send (发送mm偏移，PID由下位机处理)
   - /serial_bridge/cmd → 通用指令接口 (含RAWDATA三维坐标)
 
 同时提供STM32状态反馈到ROS话题。
+
+CIRCLE_CENTRE由task_manager在微调阶段显式发送，本节点不自动发送。
 """
 
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import String, Float64MultiArray, Bool, Int32MultiArray
+from std_msgs.msg import String, Bool
 from sensor_msgs.msg import Image
 
 from agv_vision.serial_protocol import STM32Protocol
@@ -27,42 +28,27 @@ class SerialBridgeNode(Node):
         self.declare_parameter('serial_port', '/dev/ttyUSB0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('auto_connect', True)
-        self.declare_parameter('send_rate_hz', 50.0)
 
         port = self.get_parameter('serial_port').value
         baud = self.get_parameter('baud_rate').value
         auto_conn = self.get_parameter('auto_connect').value
-        self.send_rate = self.get_parameter('send_rate_hz').value
 
         # 串口协议
         self.stm32 = STM32Protocol(port=port, baud=baud)
-
-        # 状态
-        self._latest_offset = None
 
         # 设置回调
         self.stm32.on_car_reached = self._on_car_reached
         self.stm32.on_rotate_reached = self._on_rotate_reached
 
         # 订阅
-        self.sub_offset = self.create_subscription(
-            Float64MultiArray, '/ring_detect/offset', self.offset_callback, 10
-        )
         self.sub_cmd = self.create_subscription(
             String, '/serial_bridge/cmd', self.cmd_callback, 10
-        )
-        self.sub_trigger = self.create_subscription(
-            Bool, '/ring_detect/trigger', self.trigger_callback, 10
         )
 
         # 发布
         self.pub_status = self.create_publisher(String, '/serial_bridge/status', 10)
         self.pub_car_reached = self.create_publisher(Bool, '/serial_bridge/car_reached', 10)
         self.pub_rotate_reached = self.create_publisher(Bool, '/serial_bridge/rotate_reached', 10)
-
-        # 定时发送
-        send_period = 1.0 / self.send_rate
-        self.send_timer = self.create_timer(send_period, self.send_timer_callback)
 
         # 状态发布定时器
         self.status_timer = self.create_timer(0.5, self.status_timer_callback)
@@ -72,8 +58,7 @@ class SerialBridgeNode(Node):
             self._connect()
 
         self.get_logger().info(
-            f'串口桥接节点启动 (端口={port}, 波特率={baud}, '
-            f'发送频率={self.send_rate}Hz)'
+            f'串口桥接节点启动 (端口={port}, 波特率={baud})'
         )
 
     def _connect(self):
@@ -82,20 +67,6 @@ class SerialBridgeNode(Node):
             self.get_logger().info(f'串口已连接: {self.stm32.port}')
         else:
             self.get_logger().error(f'串口连接失败: {self.stm32.port}')
-
-    def offset_callback(self, msg):
-        """接收圆环偏移数据"""
-        if len(msg.data) >= 3:
-            self._latest_offset = {
-                'offset_x': msg.data[0],
-                'offset_y': msg.data[1],
-                'distance': msg.data[2],
-            }
-
-    def trigger_callback(self, msg):
-        """接收圆环检测触发信号, 关闭时清空缓存停止发送"""
-        if not msg.data:
-            self._latest_offset = None
 
     def cmd_callback(self, msg):
         """
@@ -110,6 +81,7 @@ class SerialBridgeNode(Node):
           "CLEAR_GYRO" - 清除陀螺仪
           "POS_CALI enable direction" - 位置校准
           "CONNECT" / "DISCONNECT" - 串口连接
+          "CIRCLE_CENTRE ox oy" - 圆心偏移(mm), 微调时由task_manager显式发送
         """
         parts = msg.data.strip().split()
         if not parts:
@@ -137,6 +109,11 @@ class SerialBridgeNode(Node):
                 servo_id, angle = int(parts[1]), float(parts[2])
                 self.stm32.servo_move(servo_id, angle)
                 self.get_logger().info(f'舵机{servo_id}: {angle}度')
+
+            elif cmd == 'CAR_TURNTABLE' and len(parts) >= 2:
+                position = int(parts[1])
+                self.stm32.car_turntable_rotate(position)
+                self.get_logger().info(f'车上转盘转到槽位: {position}')
 
             elif cmd == 'LED':
                 state = parts[1].lower() == 'on' if len(parts) > 1 else True
@@ -173,17 +150,6 @@ class SerialBridgeNode(Node):
 
         except (ValueError, IndexError) as e:
             self.get_logger().error(f'指令解析错误: {e}, 原始: {msg.data}')
-
-    def send_timer_callback(self):
-        """定时发送圆心偏移数据到STM32 (mm偏移, PID由下位机处理)"""
-        if not self.stm32.is_connected:
-            return
-
-        if self._latest_offset:
-            self.stm32.circle_centre_send(
-                self._latest_offset['offset_x'],
-                self._latest_offset['offset_y']
-            )
 
     def status_timer_callback(self):
         """定时发布串口状态"""
