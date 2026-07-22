@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>laser_to_pcl</name>
+  <version>0.0.1</version>
+  <description>LaserScan to PointCloud2</description>
+  <maintainer email="a@a.com">a</maintainer>
+  <license>MIT</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>laser_geometry</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

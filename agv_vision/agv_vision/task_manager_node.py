@@ -4,8 +4,11 @@
 
 完整比赛流程 (对应状态机):
 
+  阶段0 - 导航到二维码板:
+    IDLE → QR_RECEIVED → GOTO_QR (导航到二维码板位置, 到达后开始扫码)
+
   阶段1 - 扫码:
-    IDLE → QR_RECEIVED
+    GOTO_QR → B1_WAIT_TT (二维码已在GOTO_QR阶段获取)
 
   阶段2 - 第一批次从转盘抓取 (3个物料):
     BATCH1_WAIT_TURNTABLE → BATCH1_SEARCH → BATCH1_APPROACH → BATCH1_GRAB
@@ -64,6 +67,9 @@ from agv_vision.qr_detector import QRDetector
 
 
 # ==================== 状态常量 ====================
+
+# --- 阶段0: 导航到二维码板 ---
+STATE_GOTO_QR = 'goto_qr'                    # 导航到二维码板位置
 
 # --- 阶段1: 扫码 ---
 STATE_IDLE = 'idle'
@@ -143,6 +149,8 @@ class TaskManagerNode(Node):
         self.declare_parameter('nav_ring_area', [0, 0, 50])
         self.declare_parameter('nav_repository', [0, 0, 50])
         self.declare_parameter('nav_start_point', [0, 0, 50])
+        self.declare_parameter('nav_qr_board', [0, 0, 50])
+        self.declare_parameter('nav_return_point', [0, 0, 50])
 
         # 读取参数
         self.approach_threshold = self.get_parameter('approach_threshold').value
@@ -154,12 +162,18 @@ class TaskManagerNode(Node):
         mat_roi = self.get_parameter('material_roi').value
         tt_roi = self.get_parameter('turntable_roi').value
 
+        # 环间距参数
+        self.declare_parameter('ring_spacing_mm', 150.0)
+        self.ring_spacing = self.get_parameter('ring_spacing_mm').value
+
         # 导航目标
         self.nav_targets = {
             'process': self.get_parameter('nav_process_area').value,
             'ring': self.get_parameter('nav_ring_area').value,
             'repository': self.get_parameter('nav_repository').value,
             'start': self.get_parameter('nav_start_point').value,
+            'qr': self.get_parameter('nav_qr_board').value,
+            'return': self.get_parameter('nav_return_point').value,
         }
 
         # ==================== 模块初始化 ====================
@@ -205,6 +219,12 @@ class TaskManagerNode(Node):
         # 取回圆环物料标记
         self._picking_rings = False
         self._picking_batch2 = False  # 标记当前是batch2的取回操作
+        self._ring_move_sent = False   # 环间移动指令已发送
+        self._goto_qr_nav_sent = False # 导航到二维码板指令已发送
+
+        # 视觉微调状态
+        self._ring_offset = None       # 最新圆环偏移 {offset_x, offset_y, distance}
+        self._ring_aligned = False     # 圆环对准标志 (偏移 < 阈值)
 
         # ==================== 订阅 ====================
         self.sub_image = self.create_subscription(
@@ -215,6 +235,10 @@ class TaskManagerNode(Node):
         )
         self.sub_car_reached = self.create_subscription(
             Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10
+        )
+        self.sub_ring_offset = self.create_subscription(
+            Float64MultiArray, '/ring_detect/offset',
+            self.ring_offset_callback, 10
         )
         
         # ==================== 发布 ====================
@@ -283,6 +307,18 @@ class TaskManagerNode(Node):
             self._car_reached = True
             self.get_logger().info('收到车体到位信号')
 
+    def ring_offset_callback(self, msg):
+        """接收圆环检测偏移 (用于视觉微调对准)"""
+        if len(msg.data) >= 3:
+            self._ring_offset = {
+                'offset_x': msg.data[0],
+                'offset_y': msg.data[1],
+                'distance': msg.data[2],
+            }
+            self._ring_aligned = (
+                msg.data[2] < self.approach_threshold
+            )
+
     # ================================================================
     #                        导航辅助
     # ================================================================
@@ -315,6 +351,26 @@ class TaskManagerNode(Node):
             return True
         return False
 
+    def _send_ring_move(self, ring_position):
+        """
+        发送环间移动指令 (MOVE_REL)
+
+        3个圆环在粗加工区/暂存区一字排开, 间距 ring_spacing (默认150mm)
+        ring_position: 1/2/3 → 相对基准位的Y轴偏移
+
+        以环2为基准: 环1偏移 -spacing, 环2偏移 0, 环3偏移 +spacing
+        """
+        offset_y = (ring_position - 2) * self.ring_spacing
+        cmd = String()
+        cmd.data = f'MOVE_REL 0 {offset_y:.0f} 0'
+        self.pub_serial_cmd.publish(cmd)
+        self._car_reached = False
+        self._nav_start_time = time.time()
+        self.get_logger().info(
+            f'环间移动: 环{ring_position}, '
+            f'Y偏移={offset_y:.0f}mm'
+        )
+
     def _get_batch_data(self):
         """获取当前批次的颜色和位置列表"""
         if self.current_batch == 1:
@@ -334,6 +390,8 @@ class TaskManagerNode(Node):
             self._state_idle()
         elif self.state == STATE_QR_RECEIVED:
             self._state_qr_received()
+        elif self.state == STATE_GOTO_QR:
+            self._handle_goto_qr()
 
         # --- 阶段2: 第一批次抓取 ---
         elif self.state == STATE_B1_WAIT_TT:
@@ -424,24 +482,39 @@ class TaskManagerNode(Node):
     def _state_idle(self):
         """等待二维码"""
         self._publish_status('idle: waiting for QR code')
-
+        
     def _state_qr_received(self):
-        """解析任务码, 启动第一批次"""
+        """解析任务码, 导航到二维码板扫码"""
         self.current_batch = 1
         self.current_material_idx = 0
         self.target_color_id = self.batch1_colors[0]
 
         target_name = COLOR_NAMES.get(self.target_color_id, '?')
         self.get_logger().info(
-            f'开始批次1: 抓取顺序 '
+            f'任务解析完成: 批次1颜色='
             f'{[COLOR_NAMES.get(c, "?") for c in self.batch1_colors]}, '
             f'第一个目标={target_name}({self.target_color_id})'
         )
 
-        self.turntable_monitor.reset()
-        self.approach_count = 0
-        self._picking_rings = False
-        self.state = STATE_B1_WAIT_TT
+        # 导航到二维码板位置
+        self._goto_qr_nav_sent = False
+        self.state = STATE_GOTO_QR
+
+    def _handle_goto_qr(self):
+        """导航到二维码板位置, 到达后开始扫码流程"""
+        if not self._goto_qr_nav_sent:
+            self._send_navigate('qr')
+            self._goto_qr_nav_sent = True
+
+        arrived = self._check_nav_arrived()
+        self._publish_status('goto_qr: navigating to QR board...')
+
+        if arrived:
+            self.get_logger().info('到达二维码板位置, 开始扫码')
+            self.turntable_monitor.reset()
+            self.approach_count = 0
+            self._picking_rings = False
+            self.state = STATE_B1_WAIT_TT
 
     # ================================================================
     #           阶段2/6: 从转盘抓取物料 (批次1和批次2共用)
@@ -586,14 +659,24 @@ class TaskManagerNode(Node):
             f'cnt={self.approach_count}'
         )
 
-        # 连续N帧对准 → 抓取
+        # 连续N帧对准 → 等car_reached → 抓取
         if self.approach_count >= self.approach_confirm_frames:
-            self.get_logger().info('物料已对准，发送抓取指令')
-            self.action_time = time.time()
-            if self.current_batch == 1:
-                self.state = STATE_B1_GRAB
+            if self._car_reached:
+                self.get_logger().info('物料对准且车体到位, 开始抓取')
+                self.action_time = time.time()
+                if self.current_batch == 1:
+                    self.state = STATE_B1_GRAB
+                else:
+                    self.state = STATE_B2_GRAB
             else:
-                self.state = STATE_B2_GRAB
+                # 对准完成, 发送最终偏移等STM32确认到位
+                cmd2 = String()
+                cmd2.data = f'CIRCLE_CENTRE {offset_x:.1f} {offset_y:.1f}'
+                self.pub_serial_cmd.publish(cmd2)
+                self._publish_status(
+                    f'b{self.current_batch}_approach: '
+                    f'aligned, waiting car_reached'
+                )
 
     def _handle_grab(self):
         """执行抓取动作 (批次1/2 + 取回圆环共用)"""
@@ -690,6 +773,7 @@ class TaskManagerNode(Node):
             )
             self.current_material_idx = 0
             self.approach_count = 0
+            self._ring_move_sent = False
             if self.current_batch == 1:
                 self.state = STATE_P1_APPROACH
             else:
@@ -697,7 +781,7 @@ class TaskManagerNode(Node):
 
     def _handle_place_approach(self):
         """
-        对准放置位置 - 使用圆环检测微调
+        对准放置位置 - 环间移动 + 圆环检测微调
         根据 batchN_positions[current_material_idx] 确定放置到哪个圆环
         """
         colors, positions = self._get_batch_data()
@@ -705,24 +789,66 @@ class TaskManagerNode(Node):
         target_color = colors[self.current_material_idx]
         color_name = COLOR_NAMES.get(target_color, '?')
 
-        # TODO: 结合圆环检测偏移做精确定位
-        # 当前简化为直接放置 (STM32根据位置编号自行定位)
-        self.get_logger().info(
-            f'对准放置位: 位置{target_pos}, '
-            f'颜色{color_name}({target_color})'
-        )
-        self.action_time = time.time()
-        if self.current_batch == 1:
-            self.state = STATE_P1_DO
-        else:
-            self.state = STATE_P2_DO
+        # 环间移动: 先移到对应圆环位置
+        if not self._ring_move_sent:
+            self._send_ring_move(target_pos)
+            self._ring_move_sent = True
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'moving to ring {target_pos}'
+            )
+            return
 
+        # 等待环间移动完成
+        if not self._check_nav_arrived():
+            return
+
+        self.get_logger().info(f'环{target_pos}到位, 等待视觉微调')
+
+        # 视觉微调: 等圆环检测稳定 → 发送偏移 → 等car_reached
+        if self._ring_offset is None:
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'waiting for ring detect...'
+            )
+            return
+
+        if not self._ring_aligned:
+            # serial_bridge已在50Hz自动发送offset, 等偏移收敛
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'aligning d={self._ring_offset["distance"]:.1f}'
+            )
+            return
+
+        # 圆环已对准, 发送最终偏移并等STM32确认到位
+        if self._car_reached:
+            self.get_logger().info(
+                f'视觉微调完成, ring d={self._ring_offset["distance"]:.1f}'
+            )
+            self.action_time = time.time()
+            if self.current_batch == 1:
+                self.state = STATE_P1_DO
+            else:
+                self.state = STATE_P2_DO
+            return
+
+        # 发送最终偏移给STM32做PID微调, 等待car_reached
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+        self._car_reached = False
         self._publish_status(
             f'place{self.current_batch}_approach: '
-            f'pos={target_pos} color={color_name}'
+            f'fine-tuning ring {target_pos}'
         )
 
     def _handle_place_do(self):
+        #TODO 需要改逻辑
         """执行放置动作"""
         elapsed = time.time() - self.action_time
         colors, positions = self._get_batch_data()
@@ -773,6 +899,7 @@ class TaskManagerNode(Node):
                 f'批次{self.current_batch} 粗加工区放置完成, 取回物料'
             )
             self.current_material_idx = 0
+            self._ring_move_sent = False
             self._send_navigate('ring')
             if self.current_batch == 1:
                 self.state = STATE_GOTO_PICK
@@ -788,6 +915,7 @@ class TaskManagerNode(Node):
                 f'{color_name}({target_color})'
             )
             self.approach_count = 0
+            self._ring_move_sent = False
             if self.current_batch == 1:
                 self.state = STATE_P1_APPROACH
             else:
@@ -805,13 +933,14 @@ class TaskManagerNode(Node):
         if arrived:
             self.get_logger().info('到达圆环区, 开始取回物料')
             self.current_material_idx = 0
+            self._ring_move_sent = False
             self.state = STATE_PICK_RINGS
 
     def _handle_pick_rings(self):
         """
         取回圆环上的三个物块
 
-        流程: 对每个物块 → 标记取回模式 → 复用抓取逻辑
+        流程: 对每个物块 → 环间移动 → 微调对准 → 抓取
         抓取完成后 _handle_grab 检测到 _picking_rings 标志,
         会自动回到 PICK_RINGS 继续下一个
         """
@@ -819,20 +948,62 @@ class TaskManagerNode(Node):
             # 三个都取回完成
             self.get_logger().info('三个物块已取回, 前往暂存区')
             self._picking_rings = False
+            self._ring_move_sent = False
             self._send_navigate('repository')
             self.state = STATE_GOTO_REPO1
             return
 
+        _, positions = self._get_batch_data()
+        target_pos = positions[self.current_material_idx]
+
+        # 环间移动: 移到对应圆环位置
+        if not self._ring_move_sent:
+            self._send_ring_move(target_pos)
+            self._ring_move_sent = True
+            self._publish_status(
+                f'pick_rings: moving to ring {target_pos}'
+            )
+            return
+
+        # 等待环间移动完成
+        if not self._check_nav_arrived():
+            return
+
         # 标记为取回圆环模式 (影响 _handle_grab 的转移逻辑)
         self._picking_rings = True
+        self._ring_move_sent = False
 
-        # TODO: 结合ring_detector偏移做精细对准
-        # 当前简化: 直接开始抓取流程
-        self.action_time = time.time()
-        self.state = STATE_B1_GRAB  # 复用抓取逻辑
+        # 视觉微调: 等圆环偏移收敛 → 发送最终偏移 → 等car_reached → 抓取
+        if self._ring_offset is None:
+            self._publish_status(
+                f'pick_rings: waiting for ring detect...'
+            )
+            return
+        if not self._ring_aligned:
+            self._publish_status(
+                f'pick_rings: aligning '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+        if self._car_reached:
+            self.get_logger().info(
+                f'取回圆环视觉微调完成, '
+                f'ring d={self._ring_offset["distance"]:.1f}'
+            )
+            self.action_time = time.time()
+            self.state = STATE_B1_GRAB
+            return
 
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+        self._car_reached = False
         self._publish_status(
-            f'pick_rings: #{self.current_material_idx+1}/3'
+            f'pick_rings: fine-tuning #{self.current_material_idx+1}/3'
         )
 
     # ================================================================
@@ -848,25 +1019,61 @@ class TaskManagerNode(Node):
             self.get_logger().info('到达暂存区, 开始放置批次1物料')
             self.current_material_idx = 0
             self.approach_count = 0
+            self._ring_move_sent = False
             self.state = STATE_R1_APPROACH
 
     def _handle_repo1_approach(self):
-        """暂存区对准 - 批次1, 顺序与粗加工区一致"""
+        """暂存区对准 - 批次1, 环间移动 + 圆环微调"""
         target_pos = self.batch1_positions[self.current_material_idx]
         target_color = self.batch1_colors[self.current_material_idx]
         color_name = COLOR_NAMES.get(target_color, '?')
 
-        # TODO: 结合圆环检测偏移做精确定位
+        # 环间移动
+        if not self._ring_move_sent:
+            self._send_ring_move(target_pos)
+            self._ring_move_sent = True
+            self._publish_status(
+                f'repo1_approach: moving to ring {target_pos}'
+            )
+            return
+
+        if not self._check_nav_arrived():
+            return
+
         self.get_logger().info(
-            f'暂存区对准: 位置{target_pos}, '
+            f'暂存区环{target_pos}到位, 等待视觉微调 '
             f'颜色{color_name}({target_color})'
         )
-        self.action_time = time.time()
-        self.state = STATE_R1_DO
+        self._ring_move_sent = False
 
-        self._publish_status(
-            f'repo1_approach: pos={target_pos} color={color_name}'
+        # 视觉微调: 等圆环偏移收敛 → 发送最终偏移 → 等car_reached
+        if self._ring_offset is None:
+            self._publish_status('repo1_approach: waiting for ring detect...')
+            return
+        if not self._ring_aligned:
+            self._publish_status(
+                f'repo1_approach: aligning '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+        if self._car_reached:
+            self.get_logger().info(
+                f'暂存区视觉微调完成, '
+                f'ring d={self._ring_offset["distance"]:.1f}'
+            )
+            self.action_time = time.time()
+            self.state = STATE_R1_DO
+            return
+
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
         )
+        self.pub_serial_cmd.publish(cmd)
+        self._car_reached = False
+        self._publish_status('repo1_approach: fine-tuning...')
 
     def _handle_repo1_do(self):
         """暂存区放置 - 批次1"""
@@ -893,6 +1100,7 @@ class TaskManagerNode(Node):
                 f'暂存区放置完成: 位置{target_pos}, '
                 f'{color_name}({self.batch1_colors[self.current_material_idx]})'
             )
+            self._ring_move_sent = False
             self.state = STATE_R1_NEXT
 
         self._publish_status(
@@ -910,6 +1118,7 @@ class TaskManagerNode(Node):
             )
             self.current_batch = 2
             self.current_material_idx = 0
+            self._ring_move_sent = False
             self.target_color_id = self.batch2_colors[0]
             target_name = COLOR_NAMES.get(self.target_color_id, '?')
             self.get_logger().info(
@@ -928,6 +1137,7 @@ class TaskManagerNode(Node):
                 f'{color_name}({target_color})'
             )
             self.approach_count = 0
+            self._ring_move_sent = False
             self.state = STATE_R1_APPROACH
 
     # ================================================================
@@ -942,27 +1152,69 @@ class TaskManagerNode(Node):
         if arrived:
             self.get_logger().info('到达粗加工区, 开始取回批次2物料')
             self.current_material_idx = 0
+            self._ring_move_sent = False
             self.state = STATE_PICK_RINGS2
 
     def _handle_pick_rings2(self):
+        #TODO 还可以优化成1 2 3 -> 3 2 1 
         """取回批次2粗加工区的三个物块 (用于搬运到暂存区码垛)"""
         if self.current_material_idx >= 3:
             # 三个都取回完成 → 前往暂存区码垛
             self.get_logger().info('批次2三个物块已取回, 前往暂存区码垛')
             self._picking_rings = False
+            self._ring_move_sent = False
             self._send_navigate('repository')
             self.state = STATE_GOTO_REPO2
             return
 
+        _, positions = self._get_batch_data()
+        target_pos = positions[self.current_material_idx]
+
+        # 环间移动
+        if not self._ring_move_sent:
+            self._send_ring_move(target_pos)
+            self._ring_move_sent = True
+            self._publish_status(
+                f'pick_rings2: moving to ring {target_pos}'
+            )
+            return
+
+        if not self._check_nav_arrived():
+            return
+
         self._picking_rings = True
         self._picking_batch2 = True  # 标记为batch2取回
+        self._ring_move_sent = False
 
-        # TODO: 结合ring_detector偏移做精细对准
-        self.action_time = time.time()
-        self.state = STATE_B2_GRAB  # 复用抓取逻辑
+        # 视觉微调: 等圆环偏移收敛 → 发送最终偏移 → 等car_reached → 抓取
+        if self._ring_offset is None:
+            self._publish_status('pick_rings2: waiting for ring detect...')
+            return
+        if not self._ring_aligned:
+            self._publish_status(
+                f'pick_rings2: aligning '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+        if self._car_reached:
+            self.get_logger().info(
+                f'取回圆环(batch2)视觉微调完成, '
+                f'ring d={self._ring_offset["distance"]:.1f}'
+            )
+            self.action_time = time.time()
+            self.state = STATE_B2_GRAB
+            return
 
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+        self._car_reached = False
         self._publish_status(
-            f'pick_rings2: #{self.current_material_idx+1}/3'
+            f'pick_rings2: fine-tuning #{self.current_material_idx+1}/3'
         )
 
     # ================================================================
@@ -978,6 +1230,7 @@ class TaskManagerNode(Node):
             self.get_logger().info('到达暂存区, 开始批次2码垛放置')
             self.current_material_idx = 0
             self.approach_count = 0
+            self._ring_move_sent = False
             self.state = STATE_R2_APPROACH
 
     def _handle_repo2_approach(self):
@@ -991,16 +1244,52 @@ class TaskManagerNode(Node):
         color_name = COLOR_NAMES.get(target_color, '?')
         target_ring = self.color_to_ring.get(target_color, 0)
 
-        self.get_logger().info(
-            f'码垛对准: 颜色{color_name}({target_color}) '
-            f'→ 暂存区环{target_ring}'
-        )
-        self.action_time = time.time()
-        self.state = STATE_R2_DO
+        # 环间移动: 移到batch1同色物料所在环
+        if not self._ring_move_sent:
+            self._send_ring_move(target_ring)
+            self._ring_move_sent = True
+            self._publish_status(
+                f'repo2_approach: moving to ring {target_ring}'
+            )
+            return
 
-        self._publish_status(
-            f'repo2_approach: color={color_name} ring={target_ring}'
+        if not self._check_nav_arrived():
+            return
+
+        self.get_logger().info(
+            f'码垛环{target_ring}到位, 等待视觉微调 '
+            f'颜色{color_name}({target_color})'
         )
+        self._ring_move_sent = False
+
+        # 视觉微调: 等圆环偏移收敛 → 发送最终偏移 → 等car_reached → 码垛
+        if self._ring_offset is None:
+            self._publish_status('repo2_approach: waiting for ring detect...')
+            return
+        if not self._ring_aligned:
+            self._publish_status(
+                f'repo2_approach: aligning '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+        if self._car_reached:
+            self.get_logger().info(
+                f'码垛视觉微调完成, '
+                f'ring d={self._ring_offset["distance"]:.1f}'
+            )
+            self.action_time = time.time()
+            self.state = STATE_R2_DO
+            return
+
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+        self._car_reached = False
+        self._publish_status('repo2_approach: fine-tuning...')
 
     def _handle_repo2_do(self):
         """暂存区码垛放置 - 批次2叠在批次1上方"""
@@ -1026,6 +1315,7 @@ class TaskManagerNode(Node):
                 f'码垛完成: {color_name}({target_color}) '
                 f'叠放在环{target_ring}上方'
             )
+            self._ring_move_sent = False
             self.state = STATE_R2_NEXT
 
         self._publish_status(
@@ -1039,7 +1329,8 @@ class TaskManagerNode(Node):
         if self.current_material_idx >= len(self.batch2_colors):
             # 码垛全部完成 → 回起点
             self.get_logger().info('码垛全部完成, 回起点')
-            self._send_navigate('start')
+            self._ring_move_sent = False
+            self._send_navigate('return')
             self.state = STATE_GOTO_START
         else:
             target_color = self.batch2_colors[self.current_material_idx]
@@ -1050,6 +1341,7 @@ class TaskManagerNode(Node):
                 f'→ 环{target_ring}'
             )
             self.approach_count = 0
+            self._ring_move_sent = False
             self.state = STATE_R2_APPROACH
 
     # ================================================================
@@ -1057,10 +1349,10 @@ class TaskManagerNode(Node):
     # ================================================================
 
     def _handle_goto_start(self):
-        """导航回起点"""
+        """导航回起点 (使用return导航点)"""
         if not self._car_reached and self._nav_start_time == 0.0:
             # 首次进入: 发送导航指令
-            self._send_navigate('start')
+            self._send_navigate('return')
 
         arrived = self._check_nav_arrived()
         self._publish_status('goto_start: navigating back...')
