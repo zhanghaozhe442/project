@@ -3,8 +3,8 @@
 串口通信桥接节点 - 连接视觉节点与STM32底盘
 
 订阅视觉检测结果，转换为串口指令发送给STM32:
-  - /ring_detect/offset → Circle_Centre_Send (直接发送像素偏移，PID由下位机处理)
-  - /serial_bridge/cmd → 通用指令接口
+  - /ring_detect/offset → Circle_Centre_Send (发送mm偏移，PID由下位机处理)
+  - /serial_bridge/cmd → 通用指令接口 (含RAWDATA三维坐标)
 
 同时提供STM32状态反馈到ROS话题。
 """
@@ -51,6 +51,9 @@ class SerialBridgeNode(Node):
         self.sub_cmd = self.create_subscription(
             String, '/serial_bridge/cmd', self.cmd_callback, 10
         )
+        self.sub_trigger = self.create_subscription(
+            Bool, '/ring_detect/trigger', self.trigger_callback, 10
+        )
 
         # 发布
         self.pub_status = self.create_publisher(String, '/serial_bridge/status', 10)
@@ -88,6 +91,11 @@ class SerialBridgeNode(Node):
                 'offset_y': msg.data[1],
                 'distance': msg.data[2],
             }
+
+    def trigger_callback(self, msg):
+        """接收圆环检测触发信号, 关闭时清空缓存停止发送"""
+        if not msg.data:
+            self._latest_offset = None
 
     def cmd_callback(self, msg):
         """
@@ -146,7 +154,12 @@ class SerialBridgeNode(Node):
             elif cmd == 'CIRCLE_CENTRE' and len(parts) >= 3:
                 ox, oy = float(parts[1]), float(parts[2])
                 self.stm32.circle_centre_send(ox, oy)
-                self.get_logger().info(f'发送圆心偏移: ({ox:.1f}, {oy:.1f})')
+                self.get_logger().info(f'发送圆心偏移(mm): ({ox:.1f}, {oy:.1f})')
+
+            elif cmd == 'RAWDATA' and len(parts) >= 4:
+                x, y, z = int(float(parts[1])), int(float(parts[2])), int(float(parts[3]))
+                self.stm32.rawdata_send(x, y, z)
+                self.get_logger().info(f'发送RAWDATA(mm): ({x}, {y}, {z})')
 
             elif cmd == 'CONNECT':
                 self._connect()
@@ -162,7 +175,7 @@ class SerialBridgeNode(Node):
             self.get_logger().error(f'指令解析错误: {e}, 原始: {msg.data}')
 
     def send_timer_callback(self):
-        """定时发送圆心偏移数据到STM32 (原始像素偏移，PID由下位机处理)"""
+        """定时发送圆心偏移数据到STM32 (mm偏移, PID由下位机处理)"""
         if not self.stm32.is_connected:
             return
 

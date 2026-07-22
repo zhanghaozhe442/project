@@ -31,7 +31,18 @@ ring_detect_node:
     stability_frames: 8         # 稳定判定帧数
     stability_threshold: 5.0    # 稳定判定标准差阈值 (像素)
     color_detect: true          # 是否启用颜色识别
-    # 注: PID由STM32下位机处理，上位机只发原始像素偏移
+    # --- 相机内参 (640×480标定结果, 用于像素→mm转换) ---
+    camera_fx: 746.69           # X焦距 (像素)
+    camera_fy: 748.16           # Y焦距 (像素)
+    camera_cx: 329.57           # X光心 (像素)
+    camera_cy: 249.59           # Y光心 (像素)
+    camera_k1: -0.103           # 径向畸变系数k1
+    camera_k2: 0.165            # 径向畸变系数k2
+    # --- mm转换参考尺寸 ---
+    ring_diameter_mm: 50.0      # 最内圈圆环直径 (mm), 内圈识别最稳定
+    # --- 滤波器 ---
+    filter_alpha: 0.3           # EMA平滑系数 (0~1), 越小越平滑
+    # 注: 输出已转为mm, PID由STM32下位机处理
 
 # ========== 串口通信参数 ==========
 serial_bridge_node:
@@ -44,9 +55,10 @@ serial_bridge_node:
 # ========== 任务管理参数 ==========
 task_manager_node:
   ros__parameters:
-    # --- 物料对准 ---
-    approach_threshold: 8.0      # 对准判定距离 (像素)
+    # --- 物料对准 (mm单位) ---
+    approach_threshold: 5.0      # 对准判定距离 (mm), 物料偏移<此值视为对准
     approach_confirm_frames: 5   # 对准确认帧数 (连续N帧都对准才抓取)
+    angle_threshold_deg: 2.0     # 偏航角修正阈值 (度), 超过此角度则发ROTATE校正
     # --- 动作延时 ---
     grab_delay_sec: 0.5          # 抓取动作延时 (秒)
     place_delay_sec: 0.8         # 放置动作延时 (秒)
@@ -58,6 +70,16 @@ task_manager_node:
     turntable_settle_delay: 0.3  # 转盘停止后额外等待 (秒)
     # --- 物料检测 ---
     min_material_area: 800       # 物料最小轮廓面积 (像素)
+    # --- 相机内参 (物料检测像素→mm, 与ring_detect_node相同) ---
+    camera_fx: 746.69
+    camera_fy: 748.16
+    camera_cx: 329.57
+    camera_cy: 249.59
+    camera_k1: -0.103
+    camera_k2: 0.165
+    # --- 物料mm转换参考 ---
+    material_diameter_mm: 50.0   # 物料回转体直径 (mm)
+    material_filter_alpha: 0.5   # 物料检测EMA平滑系数
     # --- 导航 ---
     nav_timeout_sec: 30.0        # 导航超时 (秒), 超时则继续下一步
     ring_spacing_mm: 150.0       # 圆环间距 (mm), 粗加工区/暂存区三个圆环的间距

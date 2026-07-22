@@ -6,6 +6,7 @@
 启动后持续检测。
 """
 
+import math
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
@@ -14,6 +15,8 @@ from cv_bridge import CvBridge
 
 from agv_interfaces.msg import RingDetection
 from agv_vision.ring_detector import RingDetector
+from agv_vision.coord_converter import CoordConverter
+from agv_vision.detection_filter import DetectionFilter
 
 
 class RingDetectNode(Node):
@@ -35,6 +38,16 @@ class RingDetectNode(Node):
         self.declare_parameter('color_detect', True)
         self.declare_parameter('publish_rate', 30.0)
 
+        # 相机内参参数 (用于像素→mm转换)
+        self.declare_parameter('camera_fx', 746.69)
+        self.declare_parameter('camera_fy', 748.16)
+        self.declare_parameter('camera_cx', 329.57)
+        self.declare_parameter('camera_cy', 249.59)
+        self.declare_parameter('camera_k1', -0.103)
+        self.declare_parameter('camera_k2', 0.165)
+        self.declare_parameter('ring_diameter_mm', 150.0)
+        self.declare_parameter('filter_alpha', 0.3)
+
         # 创建圆环检测器
         ring_config = {
             'center_x': self.get_parameter('center_x').value,
@@ -49,6 +62,24 @@ class RingDetectNode(Node):
             'color_detect': self.get_parameter('color_detect').value,
         }
         self.ring_detector = RingDetector(ring_config)
+
+        # 坐标转换器 (像素→mm)
+        self.converter = CoordConverter(
+            fx=self.get_parameter('camera_fx').value,
+            fy=self.get_parameter('camera_fy').value,
+            cx=self.get_parameter('camera_cx').value,
+            cy=self.get_parameter('camera_cy').value,
+            dist_coeffs=[
+                self.get_parameter('camera_k1').value,
+                self.get_parameter('camera_k2').value,
+                0.0, 0.0, 0.0
+            ],
+            ring_diameter_mm=self.get_parameter('ring_diameter_mm').value,
+        )
+
+        # 检测滤波器 (平滑抖动)
+        filter_alpha = self.get_parameter('filter_alpha').value
+        self.det_filter = DetectionFilter(alpha=filter_alpha)
 
         # CV Bridge
         self.bridge = CvBridge()
@@ -83,7 +114,8 @@ class RingDetectNode(Node):
 
         self.get_logger().info(
             f'圆环检测节点启动 (准心=({ring_config["center_x"]},{ring_config["center_y"]}), '
-            f'半径={ring_config["min_radius"]}-{ring_config["max_radius"]})'
+            f'半径={ring_config["min_radius"]}-{ring_config["max_radius"]}, '
+            f'输出=mm, fx={self.converter.fx:.1f}, fy={self.converter.fy:.1f})'
         )
 
     def trigger_callback(self, msg):
@@ -91,6 +123,7 @@ class RingDetectNode(Node):
         self._detecting = msg.data
         if msg.data:
             self.ring_detector.reset_stability()
+            self.det_filter.reset('ring')
             self.get_logger().info('圆环检测已启动')
         else:
             self.get_logger().info('圆环检测已停止')
@@ -128,13 +161,42 @@ class RingDetectNode(Node):
         detection.ring_count = result['ring_count']
         detection.color = result['color']
         detection.stable = result['stable']
+        detection.yaw_angle = result.get('yaw_angle', 0.0)
 
         self.pub_result.publish(detection)
 
-        # 发布偏移量 (供串口节点使用)
-        offset_msg = Float64MultiArray()
-        offset_msg.data = [result['offset_x'], result['offset_y'], result['distance']]
-        self.pub_offset.publish(offset_msg)
+        # 发布偏移量 (供串口节点和task_manager使用)
+        # 格式: [offset_x_mm, offset_y_mm, distance_mm, yaw_angle]
+        # 像素偏移通过CoordConverter转为mm, 再经滤波器平滑
+        if result['detected']:
+            x_mm, y_mm, z_mm = self.converter.ring_offset_to_mm(
+                result['offset_x'],
+                result['offset_y'],
+                result['min_radius'],
+            )
+            yaw = result.get('yaw_angle', 0.0)
+
+            # 滤波平滑
+            filtered = self.det_filter.update('ring', {
+                'x': x_mm, 'y': y_mm, 'yaw': yaw
+            })
+
+            dist_mm = math.sqrt(filtered['x'] ** 2 + filtered['y'] ** 2)
+
+            offset_msg = Float64MultiArray()
+            offset_msg.data = [
+                filtered['x'],
+                filtered['y'],
+                dist_mm,
+                filtered['yaw'],
+            ]
+            self.pub_offset.publish(offset_msg)
+        else:
+            # 未检测到: 发送零值
+            self.det_filter.reset('ring')
+            offset_msg = Float64MultiArray()
+            offset_msg.data = [0.0, 0.0, 0.0, 0.0]
+            self.pub_offset.publish(offset_msg)
 
         # 绘制叠加图并发布
         self.ring_detector.draw_overlay(frame, result)
@@ -153,6 +215,8 @@ class RingDetectNode(Node):
                 f'{result["color"]},d={result["distance"]:.1f},'
                 f'stable={result["stable"]}'
             )
+            if result.get('yaw_angle', 0.0) != 0.0:
+                status.data += f',angle={result["yaw_angle"]:.2f}'
         else:
             status.data = 'no_detection'
         self.pub_status.publish(status)

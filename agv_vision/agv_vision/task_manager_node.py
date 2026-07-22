@@ -54,6 +54,7 @@
 """
 
 import time
+import math
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
@@ -64,6 +65,8 @@ from agv_interfaces.msg import QRResult
 from agv_vision.material_detector import MaterialDetector, COLOR_NAMES
 from agv_vision.turntable_monitor import TurntableMonitor
 from agv_vision.qr_detector import QRDetector
+from agv_vision.coord_converter import CoordConverter
+from agv_vision.detection_filter import DetectionFilter
 
 
 # ==================== 状态常量 ====================
@@ -133,7 +136,7 @@ class TaskManagerNode(Node):
         super().__init__('task_manager_node')
 
         # ==================== 参数声明 ====================
-        self.declare_parameter('approach_threshold', 8.0)
+        self.declare_parameter('approach_threshold', 5.0)  # mm (物料对准判定距离)
         self.declare_parameter('approach_confirm_frames', 5)
         self.declare_parameter('grab_delay_sec', 0.5)
         self.declare_parameter('place_delay_sec', 0.8)
@@ -143,6 +146,16 @@ class TaskManagerNode(Node):
         self.declare_parameter('turntable_settle_delay', 0.3)
         self.declare_parameter('min_material_area', 800)
         self.declare_parameter('nav_timeout_sec', 30.0)
+
+        # 相机内参 (用于物料检测像素→mm)
+        self.declare_parameter('camera_fx', 746.69)
+        self.declare_parameter('camera_fy', 748.16)
+        self.declare_parameter('camera_cx', 329.57)
+        self.declare_parameter('camera_cy', 249.59)
+        self.declare_parameter('camera_k1', -0.103)
+        self.declare_parameter('camera_k2', 0.165)
+        self.declare_parameter('material_diameter_mm', 50.0)
+        self.declare_parameter('material_filter_alpha', 0.5)
 
         # 导航目标参数 (坐标格式由STM32决定, 通常为mm)
         self.declare_parameter('nav_process_area', [0, 0, 50])
@@ -166,6 +179,10 @@ class TaskManagerNode(Node):
         self.declare_parameter('ring_spacing_mm', 150.0)
         self.ring_spacing = self.get_parameter('ring_spacing_mm').value
 
+        # 角度修正阈值 (超过此角度则发ROTATE校正)
+        self.declare_parameter('angle_threshold_deg', 2.0)
+        self.angle_threshold = self.get_parameter('angle_threshold_deg').value
+
         # 导航目标
         self.nav_targets = {
             'process': self.get_parameter('nav_process_area').value,
@@ -183,6 +200,25 @@ class TaskManagerNode(Node):
             'roi': mat_roi if len(mat_roi) == 4 else None,
             'min_area': self.get_parameter('min_material_area').value,
         })
+
+        # 坐标转换器 (物料检测 像素→mm)
+        self.coord_converter = CoordConverter(
+            fx=self.get_parameter('camera_fx').value,
+            fy=self.get_parameter('camera_fy').value,
+            cx=self.get_parameter('camera_cx').value,
+            cy=self.get_parameter('camera_cy').value,
+            dist_coeffs=[
+                self.get_parameter('camera_k1').value,
+                self.get_parameter('camera_k2').value,
+                0.0, 0.0, 0.0
+            ],
+            material_diameter_mm=self.get_parameter('material_diameter_mm').value,
+        )
+
+        # 物料检测滤波器
+        self.mat_filter = DetectionFilter(
+            alpha=self.get_parameter('material_filter_alpha').value
+        )
 
         self.turntable_monitor = TurntableMonitor({
             'stable_frames_required': self.get_parameter('turntable_stable_frames').value,
@@ -226,6 +262,8 @@ class TaskManagerNode(Node):
         self._ring_offset = None       # 最新圆环偏移 {offset_x, offset_y, distance}
         self._ring_aligned = False     # 圆环对准标志 (偏移 < 阈值)
         self._ring_detect_enabled = False  # 圆环检测trigger当前状态
+        self._yaw_angle = 0.0          # 最新偏航角 (度)
+        self._rotate_reached = False   # STM32旋转到位标志
 
         # ==================== 订阅 ====================
         self.sub_image = self.create_subscription(
@@ -236,6 +274,10 @@ class TaskManagerNode(Node):
         )
         self.sub_car_reached = self.create_subscription(
             Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10
+        )
+        self.sub_rotate_reached = self.create_subscription(
+            Bool, '/serial_bridge/rotate_reached',
+            self.rotate_reached_callback, 10
         )
         self.sub_ring_offset = self.create_subscription(
             Float64MultiArray, '/ring_detect/offset',
@@ -311,6 +353,12 @@ class TaskManagerNode(Node):
             self._car_reached = True
             self.get_logger().info('收到车体到位信号')
 
+    def rotate_reached_callback(self, msg):
+        """STM32旋转到位"""
+        if msg.data:
+            self._rotate_reached = True
+            self.get_logger().info('收到旋转到位信号')
+
     def ring_offset_callback(self, msg):
         """接收圆环检测偏移 (用于视觉微调对准)"""
         if len(msg.data) >= 3:
@@ -322,6 +370,8 @@ class TaskManagerNode(Node):
             self._ring_aligned = (
                 msg.data[2] < self.approach_threshold
             )
+        if len(msg.data) >= 4:
+            self._yaw_angle = msg.data[3]
 
     # ================================================================
     #                        导航辅助
@@ -369,6 +419,8 @@ class TaskManagerNode(Node):
         self._ring_detect_enabled = enabled
         self._ring_offset = None
         self._ring_aligned = False
+        if not enabled:
+            self._yaw_angle = 0.0
         self.get_logger().info(
             f'圆环检测 {"开启" if enabled else "关闭"}'
         )
@@ -603,6 +655,7 @@ class TaskManagerNode(Node):
                 f'偏移=({target["offset_x"]:.1f},{target["offset_y"]:.1f})'
             )
             self.approach_count = 0
+            self.mat_filter.reset('material')
             if self.current_batch == 1:
                 self.state = STATE_B1_APPROACH
             else:
@@ -618,7 +671,7 @@ class TaskManagerNode(Node):
             self._publish_image(display)
 
     def _handle_approach_material(self):
-        """微调对准目标物料 - 发送偏移给STM32 (批次1/2共用)"""
+        """微调对准目标物料 - 像素→mm转换后发送RAWDATA给STM32 (批次1/2共用)"""
         if self._current_frame is None:
             return
 
@@ -634,6 +687,7 @@ class TaskManagerNode(Node):
 
         if target is None:
             self.get_logger().warn('目标物料丢失，重新查找')
+            self.mat_filter.reset('material')
             if self.current_batch == 1:
                 self.state = STATE_B1_SEARCH
             else:
@@ -641,26 +695,51 @@ class TaskManagerNode(Node):
             self._publish_image(display)
             return
 
-        offset_x = target['offset_x']
-        offset_y = target['offset_y']
-        distance = target['distance']
+        # 像素→mm转换 (利用物料已知直径50mm估算深度)
+        mm_result = self.coord_converter.material_contour_to_mm(
+            target['contour'],
+            self.material_detector.center_x,
+            self.material_detector.center_y,
+        )
 
-        # 发送偏移给STM32 (下位机做PID)
+        if mm_result is None:
+            self.get_logger().warn('物料mm坐标转换失败')
+            self._publish_image(display)
+            return
+
+        x_mm_raw, y_mm_raw, z_mm_raw = mm_result
+
+        # 滤波平滑
+        filtered = self.mat_filter.update('material', {
+            'x': x_mm_raw, 'y': y_mm_raw, 'z': z_mm_raw
+        })
+        x_mm = filtered['x']
+        y_mm = filtered['y']
+        z_mm = filtered['z']
+
+        # mm平面距离
+        distance_mm = math.sqrt(x_mm ** 2 + y_mm ** 2)
+
+        # 发送RAWDATA给STM32 (x, y, z 三维坐标mm)
         cmd = String()
-        cmd.data = f'CIRCLE_CENTRE {offset_x:.1f} {offset_y:.1f}'
+        cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} {z_mm:.0f}'
         self.pub_serial_cmd.publish(cmd)
 
-        # 发布目标信息
+        # 同时发送CIRCLE_CENTRE (2D偏移mm, 供下位机PID微调)
+        cmd_cc = String()
+        cmd_cc.data = f'CIRCLE_CENTRE {x_mm:.1f} {y_mm:.1f}'
+        self.pub_serial_cmd.publish(cmd_cc)
+
+        # 发布目标信息 (mm坐标)
         target_msg = Float64MultiArray()
         target_msg.data = [
-            float(target['cx']), float(target['cy']),
-            offset_x, offset_y, distance,
+            x_mm, y_mm, z_mm, distance_mm,
             float(self.target_color_id),
         ]
         self.pub_target.publish(target_msg)
 
-        # 判断对准
-        if distance < self.approach_threshold:
+        # 判断对准 (mm距离 < 阈值)
+        if distance_mm < self.approach_threshold:
             self.approach_count += 1
         else:
             self.approach_count = 0
@@ -672,28 +751,34 @@ class TaskManagerNode(Node):
                          f"{self.approach_confirm_frames})",
                          (10, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
         else:
-            cv2.putText(display, f"Approaching d={distance:.1f}",
+            cv2.putText(display,
+                        f"Approach d={distance_mm:.1f}mm "
+                        f"z={z_mm:.0f}mm",
                         (10, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
         self._publish_image(display)
         self._publish_status(
-            f'b{self.current_batch}_approach: d={distance:.1f} '
+            f'b{self.current_batch}_approach: '
+            f'd={distance_mm:.1f}mm z={z_mm:.0f}mm '
             f'cnt={self.approach_count}'
         )
 
         # 连续N帧对准 → 等car_reached → 抓取
         if self.approach_count >= self.approach_confirm_frames:
             if self._car_reached:
-                self.get_logger().info('物料对准且车体到位, 开始抓取')
+                self.get_logger().info(
+                    f'物料对准且车体到位, 开始抓取 '
+                    f'(x={x_mm:.1f}, y={y_mm:.1f}, z={z_mm:.0f}mm)'
+                )
                 self.action_time = time.time()
                 if self.current_batch == 1:
                     self.state = STATE_B1_GRAB
                 else:
                     self.state = STATE_B2_GRAB
             else:
-                # 对准完成, 发送最终偏移等STM32确认到位
+                # 对准完成, 发送最终坐标等STM32确认到位
                 cmd2 = String()
-                cmd2.data = f'CIRCLE_CENTRE {offset_x:.1f} {offset_y:.1f}'
+                cmd2.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} {z_mm:.0f}'
                 self.pub_serial_cmd.publish(cmd2)
                 self._publish_status(
                     f'b{self.current_batch}_approach: '
@@ -849,6 +934,23 @@ class TaskManagerNode(Node):
             self.get_logger().info(
                 f'视觉微调完成, ring d={self._ring_offset["distance"]:.1f}'
             )
+            # 角度修正: 偏航角超过阈值则原地旋转校正
+            if abs(self._yaw_angle) >= self.angle_threshold:
+                if not self._rotate_reached:
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    self._car_reached = False
+                    self._rotate_reached = False
+                    self._publish_status(
+                        f'place{self.current_batch}_approach: '
+                        f'correcting angle {self._yaw_angle:.1f}°'
+                    )
+                    return
+                # 旋转完成, 等一帧让偏移更新后关闭检测
+                self.get_logger().info(
+                    f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+                )
             self._set_ring_detect(False)
             self.action_time = time.time()
             if self.current_batch == 1:
@@ -1016,6 +1118,22 @@ class TaskManagerNode(Node):
                 f'取回圆环视觉微调完成, '
                 f'ring d={self._ring_offset["distance"]:.1f}'
             )
+            # 角度修正
+            if abs(self._yaw_angle) >= self.angle_threshold:
+                if not self._rotate_reached:
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    self._car_reached = False
+                    self._rotate_reached = False
+                    self._publish_status(
+                        f'pick_rings: correcting angle '
+                        f'{self._yaw_angle:.1f}°'
+                    )
+                    return
+                self.get_logger().info(
+                    f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+                )
             self._set_ring_detect(False)
             self.action_time = time.time()
             self.state = STATE_B1_GRAB
@@ -1085,6 +1203,22 @@ class TaskManagerNode(Node):
             )
             return
         if self._car_reached:
+            # 角度修正
+            if abs(self._yaw_angle) >= self.angle_threshold:
+                if not self._rotate_reached:
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    self._car_reached = False
+                    self._rotate_reached = False
+                    self._publish_status(
+                        f'repo1_approach: correcting angle '
+                        f'{self._yaw_angle:.1f}°'
+                    )
+                    return
+                self.get_logger().info(
+                    f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+                )
             self._set_ring_detect(False)
             self.get_logger().info(
                 f'暂存区视觉微调完成, '
@@ -1228,6 +1362,22 @@ class TaskManagerNode(Node):
             )
             return
         if self._car_reached:
+            # 角度修正
+            if abs(self._yaw_angle) >= self.angle_threshold:
+                if not self._rotate_reached:
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    self._car_reached = False
+                    self._rotate_reached = False
+                    self._publish_status(
+                        f'pick_rings2: correcting angle '
+                        f'{self._yaw_angle:.1f}°'
+                    )
+                    return
+                self.get_logger().info(
+                    f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+                )
             self._set_ring_detect(False)
             self.get_logger().info(
                 f'取回圆环(batch2)视觉微调完成, '
@@ -1306,6 +1456,22 @@ class TaskManagerNode(Node):
             )
             return
         if self._car_reached:
+            # 角度修正
+            if abs(self._yaw_angle) >= self.angle_threshold:
+                if not self._rotate_reached:
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    self._car_reached = False
+                    self._rotate_reached = False
+                    self._publish_status(
+                        f'repo2_approach: correcting angle '
+                        f'{self._yaw_angle:.1f}°'
+                    )
+                    return
+                self.get_logger().info(
+                    f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+                )
             self._set_ring_detect(False)
             self.get_logger().info(
                 f'码垛视觉微调完成, '

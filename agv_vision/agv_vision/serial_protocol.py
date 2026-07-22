@@ -8,8 +8,9 @@ STM32 串口通信协议 - AGV底盘控制
 支持的功能码:
   0x21 - CarMove_Abs 绝对移动
   0x22 - CarMove_Rel 相对移动
-  0x31 - Circle_Centre_Send 发送圆心偏移(用于微调)
+  0x31 - Circle_Centre_Send 发送圆心偏移(mm, 用于微调)
   0x32 - Start/Stop位置校准
+  0x33 - RawData 发送三维坐标(x,y,z mm, 物料检测用)
   0x51 - 清除陀螺仪误差
   0x61 - 车体旋转
   0x71 - LED控制
@@ -39,6 +40,7 @@ class STM32Protocol:
     CMD_MOVE_REL = 0x22
     CMD_CIRCLE_CENTRE = 0x31
     CMD_POS_CALI = 0x32
+    CMD_RAWDATA = 0x33
     CMD_CLEAR_GYRO = 0x51
     CMD_ROTATE = 0x61
     CMD_LED = 0x71
@@ -212,17 +214,29 @@ class STM32Protocol:
 
     def circle_centre_send(self, offset_x, offset_y):
         """
-        发送圆心偏移量 - 用于视觉微调定位
+        发送圆心偏移量 - 用于视觉微调定位 (mm单位)
 
-        :param offset_x: X偏移(像素*10, int16)
-        :param offset_y: Y偏移(像素*10, int16)
+        :param offset_x: X偏移(mm, int16)
+        :param offset_y: Y偏移(mm, int16)
         """
-        # 乘以10提高精度
-        ox = int(offset_x * 10)
-        oy = int(offset_y * 10)
+        ox = int(offset_x)
+        oy = int(offset_y)
         payload = struct.pack('<hh', ox, oy)
         payload += bytes([0x00, 0x00])
         return self._send_frame(self.CMD_CIRCLE_CENTRE, payload)
+
+    def rawdata_send(self, x_mm, y_mm, z_mm):
+        """
+        发送三维坐标原始数据 - 物料检测用
+
+        载荷格式: 3×int16 LE (x, y, z), 恰好6字节填满载荷区
+
+        :param x_mm: X坐标(mm), int16, 范围 -32768~32767
+        :param y_mm: Y坐标(mm), int16
+        :param z_mm: Z坐标(mm), int16 (深度/距离)
+        """
+        payload = struct.pack('<hhh', int(x_mm), int(y_mm), int(z_mm))
+        return self._send_frame(self.CMD_RAWDATA, payload)
 
     def start_pos_cali(self, enable=True, direction=0):
         """

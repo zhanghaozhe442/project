@@ -29,6 +29,7 @@ class RingDetector:
         cfg = config or {}
 
         # 画面中心 (准心位置)
+        #  根据实际情况改
         self.center_x = cfg.get('center_x', 320)
         self.center_y = cfg.get('center_y', 240)
 
@@ -73,9 +74,11 @@ class RingDetector:
         self._history_x = []
         self._history_y = []
         self._history_r = []
+        self._history_angle = []
         self._stable = False
         self._locked_center = None
         self._locked_radius = None
+        self._locked_angle = None
 
         # 蓝色补偿 (经验值，蓝色在HSV空间中检测偏差)
         self.blue_offset_x = -2
@@ -91,29 +94,37 @@ class RingDetector:
         self._history_x.clear()
         self._history_y.clear()
         self._history_r.clear()
+        self._history_angle.clear()
         self._stable = False
         self._locked_center = None
         self._locked_radius = None
+        self._locked_angle = None
 
     def process_frame(self, frame, detect_color=True):
         """
         处理一帧，检测同心圆环
+
+        优先尝试检测3个圆环目标并计算偏航角;
+        若检测到的环不足3个，退化为单环模式(仅偏移，无角度)。
 
         :param frame: BGR图像
         :param detect_color: 是否检测圆环颜色
         :return: dict 包含检测结果
             {
                 'detected': bool,
-                'center_x': float,    # 圆心X
-                'center_y': float,    # 圆心Y
+                'center_x': float,    # 质心X (3环质心 或 单环圆心)
+                'center_y': float,    # 质心Y
                 'radius': float,      # 最大圆半径
+                'min_radius': float,  # 最内圈半径 (深度估算用, 内圈最稳定)
                 'offset_x': float,    # 相对准心X偏移
                 'offset_y': float,    # 相对准心Y偏移
                 'distance': float,    # 偏移距离
-                'ring_count': int,    # 同心圆环数量
+                'ring_count': int,    # 检测到的环目标数量
                 'color': str,         # 检测到的颜色
                 'stable': bool,       # 是否稳定
                 'circles': list,      # 所有检测到的圆 [(x,y,r), ...]
+                'yaw_angle': float,   # 偏航角(度), 正=右偏
+                'centers_3': list,    # 三个环的圆心 [(x,y), ...] 按x排序
             }
         """
         result = {
@@ -121,6 +132,7 @@ class RingDetector:
             'center_x': 0.0,
             'center_y': 0.0,
             'radius': 0.0,
+            'min_radius': 0.0,
             'offset_x': 0.0,
             'offset_y': 0.0,
             'distance': 0.0,
@@ -128,6 +140,8 @@ class RingDetector:
             'color': 'unknown',
             'stable': False,
             'circles': [],
+            'yaw_angle': 0.0,
+            'centers_3': [],
         }
 
         # 转灰度 + 高斯模糊降噪
@@ -153,41 +167,47 @@ class RingDetector:
         # 整理圆数据
         raw_circles = [(int(c[0]), int(c[1]), int(c[2])) for c in circles[0]]
 
-        # 过滤同心圆: 按圆心位置聚类，保留最大的圆
+        # 按圆心位置聚类分组
         concentric_groups = self._group_concentric(raw_circles)
 
         if not concentric_groups:
             self.reset_stability()
             return result
 
-        # 选择最佳圆环组 (优先选最大的、最靠近画面中心的)
-        best_group = self._select_best_group(concentric_groups, frame.shape)
+        # 选择最佳 N 个环目标 (按评分排序)
+        ring_groups = self._select_ring_groups(
+            concentric_groups, frame.shape, max_groups=3
+        )
 
-        if not best_group:
+        if not ring_groups:
             self.reset_stability()
             return result
 
-        # 取最大圆作为定位基准
+        # --- 三环模式 ---
+        if len(ring_groups) >= 3:
+            return self._process_three_rings(
+                frame, ring_groups[:3], detect_color, result
+            )
+
+        # --- 单环退化模式 ---
+        best_group = ring_groups[0]
         largest_circle = max(best_group, key=lambda c: c[2])
+        smallest_circle = min(best_group, key=lambda c: c[2])
         cx, cy, r = largest_circle
+        min_r = smallest_circle[2]
         ring_count = len(best_group)
 
-        # 颜色检测
         color = 'unknown'
         if detect_color and self.color_detect:
             color = self._detect_ring_color(frame, cx, cy, r)
-
-            # 蓝色补偿
             if color == 'blue':
                 cx += self.blue_offset_x
                 cy += self.blue_offset_y
 
-        # 计算偏移
         offset_x = cx - self.center_x
         offset_y = cy - self.center_y
         distance = math.sqrt(offset_x ** 2 + offset_y ** 2)
 
-        # 更新稳定性跟踪
         self._update_stability(cx, cy, r)
 
         result.update({
@@ -195,6 +215,7 @@ class RingDetector:
             'center_x': float(cx),
             'center_y': float(cy),
             'radius': float(r),
+            'min_radius': float(min_r),
             'offset_x': float(offset_x),
             'offset_y': float(offset_y),
             'distance': float(distance),
@@ -202,6 +223,81 @@ class RingDetector:
             'color': color,
             'stable': self._stable,
             'circles': best_group,
+        })
+
+        return result
+
+    def _process_three_rings(self, frame, ring_groups, detect_color, result):
+        """
+        三环模式: 取3个环目标的圆心，计算质心偏移和偏航角。
+
+        圆心按 x 坐标排序: left, center, right。
+        偏航角 = atan2(right.y - left.y, right.x - left.x)，
+        水平时 angle=0，正值表示车体右偏(顺时针)。
+        """
+        # 每个 group 取最大圆的圆心
+        centers = []
+        all_circles = []
+        colors_3 = []
+
+        for group in ring_groups:
+            largest = max(group, key=lambda c: c[2])
+            cx, cy, r = largest
+            all_circles.extend(group)
+
+            if detect_color and self.color_detect:
+                color = self._detect_ring_color(frame, cx, cy, r)
+                if color == 'blue':
+                    cx += self.blue_offset_x
+                    cy += self.blue_offset_y
+                colors_3.append(color)
+            else:
+                colors_3.append('unknown')
+
+            centers.append((float(cx), float(cy)))
+
+        # 按 x 坐标排序: left, center, right
+        indexed = sorted(enumerate(centers), key=lambda p: p[1][0])
+        sorted_centers = [p[1] for p in indexed]
+        sorted_colors = [colors_3[p[0]] for p in indexed]
+
+        left, mid, right = sorted_centers
+
+        # 质心 (作为位置偏移基准)
+        centroid_x = (left[0] + mid[0] + right[0]) / 3.0
+        centroid_y = (left[1] + mid[1] + right[1]) / 3.0
+
+        offset_x = centroid_x - self.center_x
+        offset_y = centroid_y - self.center_y
+        distance = math.sqrt(offset_x ** 2 + offset_y ** 2)
+
+        # 偏航角: 左→右 连线与水平线的夹角
+        angle = self._compute_angle(left, right)
+
+        # 取最大半径作为参考 (可视化)
+        max_r = max(c[2] for group in ring_groups for c in group)
+        # 取最小半径 (最内圈, 用于深度估算, 内圈识别最稳定)
+        min_r = min(c[2] for group in ring_groups for c in group)
+
+        # 更新稳定性 (含角度)
+        self._update_stability(centroid_x, centroid_y, max_r, angle)
+
+        result.update({
+            'detected': True,
+            'center_x': centroid_x,
+            'center_y': centroid_y,
+            'radius': float(max_r),
+            'min_radius': float(min_r),
+            'offset_x': float(offset_x),
+            'offset_y': float(offset_y),
+            'distance': float(distance),
+            'ring_count': 3,
+            'color': sorted_colors[1],  # 中间环的颜色
+            'stable': self._stable,
+            'circles': all_circles,
+            'yaw_angle': float(angle),
+            'centers_3': sorted_centers,
+            'colors_3': sorted_colors,
         })
 
         return result
@@ -268,6 +364,43 @@ class RingDetector:
 
         return best_group
 
+    def _select_ring_groups(self, groups, frame_shape, max_groups=3):
+        """
+        选择多个环目标组，按评分排序。
+
+        评分规则同 _select_best_group: 同心圆数量多、半径大、靠近画面中心的组优先。
+        返回按评分降序排列的前 max_groups 个组。
+        """
+        h, w = frame_shape[:2]
+        fcx, fcy = w / 2, h / 2
+
+        scored = []
+        for group in groups:
+            if not group:
+                continue
+            largest = max(group, key=lambda c: c[2])
+            cx, cy, r = largest
+            dist = math.sqrt((cx - fcx) ** 2 + (cy - fcy) ** 2)
+            score = len(group) * 100 + r * 2 - dist * 0.5
+            scored.append((score, group))
+
+        scored.sort(key=lambda p: p[0], reverse=True)
+        return [g for _, g in scored[:max_groups]]
+
+    def _compute_angle(self, left, right):
+        """
+        计算 left→right 连线与图像水平方向的夹角(度)。
+
+        :param left:  (x, y) 左侧环圆心
+        :param right: (x, y) 右侧环圆心
+        :return: 角度(度), 正=顺时针(右偏), 负=逆时针(左偏)
+        """
+        dx = right[0] - left[0]
+        dy = right[1] - left[1]
+        if abs(dx) < 1.0:
+            return 0.0
+        return math.degrees(math.atan2(dy, dx))
+
     def _detect_ring_color(self, frame, cx, cy, radius):
         """
         在圆环ROI区域内检测主色调
@@ -320,11 +453,13 @@ class RingDetector:
 
         return 'unknown'
 
-    def _update_stability(self, cx, cy, r):
-        """更新位置稳定性跟踪"""
+    def _update_stability(self, cx, cy, r, angle=None):
+        """更新位置稳定性跟踪 (含可选角度)"""
         self._history_x.append(cx)
         self._history_y.append(cy)
         self._history_r.append(r)
+        if angle is not None:
+            self._history_angle.append(angle)
 
         # 保持最近N帧
         max_len = self.stability_frames * 2
@@ -332,6 +467,8 @@ class RingDetector:
             self._history_x = self._history_x[-max_len:]
             self._history_y = self._history_y[-max_len:]
             self._history_r = self._history_r[-max_len:]
+        if len(self._history_angle) > max_len:
+            self._history_angle = self._history_angle[-max_len:]
 
         # 判定稳定性: 最近N帧的位置标准差 < 阈值
         if len(self._history_x) >= self.stability_frames:
@@ -341,7 +478,16 @@ class RingDetector:
             std_x = np.std(recent_x)
             std_y = np.std(recent_y)
 
-            if std_x < self.stability_threshold and std_y < self.stability_threshold:
+            # 角度稳定性 (阈值 2.0 度)
+            angle_stable = True
+            if len(self._history_angle) >= self.stability_frames:
+                recent_a = self._history_angle[-self.stability_frames:]
+                std_a = np.std(recent_a)
+                angle_stable = std_a < 2.0
+
+            if (std_x < self.stability_threshold
+                    and std_y < self.stability_threshold
+                    and angle_stable):
                 self._stable = True
                 self._locked_center = (
                     np.mean(recent_x),
@@ -350,9 +496,14 @@ class RingDetector:
                 self._locked_radius = np.mean(
                     self._history_r[-self.stability_frames:]
                 )
+                if len(self._history_angle) >= self.stability_frames:
+                    self._locked_angle = np.mean(
+                        self._history_angle[-self.stability_frames:]
+                    )
             else:
                 self._stable = False
                 self._locked_center = None
+                self._locked_angle = None
 
     def get_locked_position(self):
         """获取锁定的稳定圆心位置"""
@@ -380,7 +531,7 @@ class RingDetector:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
             return
 
-        # 绘制所有检测到的同心圆
+        # 颜色映射
         colors_draw = {
             'red': (0, 0, 255),
             'green': (0, 255, 0),
@@ -391,25 +542,73 @@ class RingDetector:
         }
         draw_color = colors_draw.get(result['color'], (255, 255, 0))
 
-        for (x, y, r) in result['circles']:
-            cv2.circle(frame, (x, y), r, draw_color, 2)
+        # --- 三环模式可视化 ---
+        centers_3 = result.get('centers_3', [])
+        colors_3 = result.get('colors_3', [])
 
-        # 绘制圆心
+        if len(centers_3) == 3:
+            # 绘制三个环的圆心 (不同颜色标记)
+            ring_colors_draw = [
+                colors_draw.get(c, (255, 255, 0)) for c in colors_3
+            ] if len(colors_3) == 3 else [(0, 255, 255)] * 3
+
+            for i, (px, py) in enumerate(centers_3):
+                ix, iy = int(px), int(py)
+                cv2.circle(frame, (ix, iy), 5, ring_colors_draw[i], -1)
+                # 标签 (L/C/R)
+                label = ['L', 'C', 'R'][i]
+                cv2.putText(frame, label, (ix + 8, iy - 5),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                            ring_colors_draw[i], 1)
+
+            # 连线: left → center → right
+            for i in range(len(centers_3) - 1):
+                p1 = (int(centers_3[i][0]), int(centers_3[i][1]))
+                p2 = (int(centers_3[i + 1][0]), int(centers_3[i + 1][1]))
+                cv2.line(frame, p1, p2, (255, 255, 255), 2)
+
+            # 角度指示线 (从质心向右延伸, 倾斜角度=yaw_angle)
+            cx_q, cy_q = result['center_x'], result['center_y']
+            angle_rad = math.radians(result.get('yaw_angle', 0.0))
+            line_len = 80
+            end_x = int(cx_q + line_len * math.cos(angle_rad))
+            end_y = int(cy_q + line_len * math.sin(angle_rad))
+            cv2.line(frame, (int(cx_q), int(cy_q)), (end_x, end_y),
+                     (0, 0, 255), 2)
+
+        # 绘制所有同心圆轮廓
+        for (x, y, r) in result['circles']:
+            cv2.circle(frame, (x, y), r, draw_color, 1)
+
+        # 绘制质心/圆心
         cx, cy = int(result['center_x']), int(result['center_y'])
         cv2.circle(frame, (cx, cy), 3, (0, 255, 255), -1)
 
-        # 绘制偏移线
-        cv2.line(frame, (self.center_x, self.center_y), (cx, cy), (0, 255, 255), 2)
+        # 偏移线 (准心 → 质心)
+        cv2.line(frame, (self.center_x, self.center_y), (cx, cy),
+                 (0, 255, 255), 2)
 
         # 文本信息
         info_y = 30
         cv2.putText(frame,
-                     f"Ring x{result['ring_count']} {result['color']}",
-                     (10, info_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, draw_color, 2)
+                    f"Ring x{result['ring_count']} {result['color']}",
+                    (10, info_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                    draw_color, 2)
         info_y += 25
         cv2.putText(frame,
-                     f"Offset: ({result['offset_x']:.1f}, {result['offset_y']:.1f}) d={result['distance']:.1f}",
-                     (10, info_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+                    f"Offset: ({result['offset_x']:.1f}, "
+                    f"{result['offset_y']:.1f}) d={result['distance']:.1f}",
+                    (10, info_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (255, 255, 255), 1)
+
+        if result.get('yaw_angle', 0.0) != 0.0 or len(centers_3) == 3:
+            info_y += 25
+            angle_color = (0, 255, 0) if abs(result['yaw_angle']) < 3.0 \
+                else (0, 0, 255)
+            cv2.putText(frame,
+                        f"Angle: {result['yaw_angle']:.2f} deg",
+                        (10, info_y), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        angle_color, 2)
 
         if result['stable']:
             info_y += 25
