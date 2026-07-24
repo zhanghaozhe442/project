@@ -39,6 +39,7 @@ class SerialBridgeNode(Node):
         # 设置回调
         self.stm32.on_car_reached = self._on_car_reached
         self.stm32.on_rotate_reached = self._on_rotate_reached
+        self.stm32.on_crane_done = self._on_crane_done
 
         # 订阅
         self.sub_cmd = self.create_subscription(
@@ -49,6 +50,7 @@ class SerialBridgeNode(Node):
         self.pub_status = self.create_publisher(String, '/serial_bridge/status', 10)
         self.pub_car_reached = self.create_publisher(Bool, '/serial_bridge/car_reached', 10)
         self.pub_rotate_reached = self.create_publisher(Bool, '/serial_bridge/rotate_reached', 10)
+        self.pub_crane_done = self.create_publisher(Bool, '/serial_bridge/crane_done', 10)
 
         # 状态发布定时器
         self.status_timer = self.create_timer(0.5, self.status_timer_callback)
@@ -138,6 +140,10 @@ class SerialBridgeNode(Node):
                 self.stm32.rawdata_send(x, y, z)
                 self.get_logger().info(f'发送RAWDATA(mm): ({x}, {y}, {z})')
 
+            elif cmd == 'RESET_CRANE':
+                self.stm32.reset_crane_done()
+                self.get_logger().info('重置塔吊完成标志')
+
             elif cmd == 'CONNECT':
                 self._connect()
 
@@ -170,6 +176,13 @@ class SerialBridgeNode(Node):
         msg = Bool()
         msg.data = True
         self.pub_rotate_reached.publish(msg)
+
+    def _on_crane_done(self):
+        """塔吊抓取/放置完毕回调"""
+        self.get_logger().info('塔吊动作完毕!')
+        msg = Bool()
+        msg.data = True
+        self.pub_crane_done.publish(msg)
 
     def destroy_node(self):
         self.stm32.disconnect()

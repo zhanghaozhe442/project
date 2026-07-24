@@ -5,41 +5,43 @@
 完整比赛流程 (对应状态机):
 
   阶段0 - 导航到二维码板:
-    IDLE -> QR_RECEIVED -> GOTO_QR (导航到二维码板位置, 到达后开始扫码)
+    IDLE -> GOTO_QR (导航到二维码板位置)
 
-  阶段1 - 扫码:
-    GOTO_QR -> B1_WAIT_TT (二维码已在GOTO_QR阶段获取)
+  阶段0.5 - 导航到原料区:
+    GOTO_QR (到达后触发扫码, 回调收到结果) -> GOTO_MATERIAL (导航到原料区转盘)
 
   阶段2 - 第一批次从转盘抓取 (3个物料):
-    BATCH1_WAIT_TURNTABLE -> BATCH1_SEARCH -> BATCH1_APPROACH -> BATCH1_GRAB
-    -> BATCH1_NEXT (循环, 直到3个全抓完)
+    GOTO_MATERIAL -> B1_WAIT_TT -> B1_SEARCH -> B1_APPROACH -> B1_GRAB
+    -> B1_NEXT (循环, 直到3个全抓完)
 
   阶段3 - 前往粗加工区放置:
-    GOTO_PROCESS_1 -> PLACE_APPROACH_1 -> PLACE_DO_1 -> PLACE_NEXT_1 (循环3个位置)
+    GOTO_PROC1 -> P1_APPROACH -> P1_DO -> P1_NEXT (循环3个位置)
 
-  阶段4 - 取回粗加工区物料:
-    GOTO_PICK_RINGS -> PICK_RINGS (取回3个, 装上小车)
+  阶段4 - 粗加工区原地取回物料 (车已在粗加工区, 无需导航):
+    PICK_RINGS (取回3个, 装上小车)
 
   阶段5 - 前往暂存区 + 放置:
-    GOTO_REPOSITORY_1 -> REPO1_APPROACH -> REPO1_DO -> REPO1_NEXT (循环3个位置)
-    放置完毕后直接回转盘拿第二批 (不取回)
+    GOTO_REPO1 -> R1_APPROACH -> R1_DO -> R1_NEXT (循环3个位置)
+    放置完毕后导航回原料区拿第二批
 
   阶段6 - 第二批次从转盘抓取:
-    BATCH2_WAIT_TURNTABLE -> BATCH2_SEARCH -> BATCH2_APPROACH -> BATCH2_GRAB
-    -> BATCH2_NEXT (循环)
+    GOTO_MATERIAL -> B2_WAIT_TT -> B2_SEARCH -> B2_APPROACH -> B2_GRAB
+    -> B2_NEXT (循环)
 
   阶段7 - 前往粗加工区放置:
-    GOTO_PROCESS_2 -> PLACE_APPROACH_2 -> PLACE_DO_2 -> PLACE_NEXT_2
+    GOTO_PROC2 -> P2_APPROACH -> P2_DO -> P2_NEXT
 
-  阶段7.5 - 取回粗加工区物料:
-    GOTO_PICK_RINGS_2 -> PICK_RINGS_2 (取回3个)
+  阶段7.5 - 粗加工区原地取回物料 (车已在粗加工区, 无需导航):
+    PICK_RINGS2 (取回3个)
 
   阶段8 - 前往暂存区 + 码垛放置:
-    GOTO_REPOSITORY_2 -> REPO2_APPROACH -> REPO2_DO -> REPO2_NEXT
+    GOTO_REPO2 -> R2_APPROACH -> R2_DO -> R2_NEXT
     (batch2同色物料叠放在batch1上方, 使用color_to_ring映射)
 
   阶段9 - 回到起点:
     GOTO_START -> ALL_DONE
+
+导航路线: 起点→二维码板→原料区→粗加工区→(原地取回)→暂存区→原料区→粗加工区→(原地取回)→暂存区→起点
 
 圆环操作核心逻辑:
   车到达区域后停着不动(无环间MOVE_REL), 发送 CAR_TURNTABLE {ring_pos}
@@ -50,6 +52,7 @@
   /camera/image_raw          - 主摄像头
   /qr_scan/result            - 二维码结果
   /serial_bridge/car_reached - STM32移动到位反馈
+  /serial_bridge/crane_done  - STM32塔吊动作完毕反馈
 
 发布:
   /task/status                - 任务状态文本
@@ -80,9 +83,11 @@ from agv_vision.detection_filter import DetectionFilter
 # --- 阶段0: 导航到二维码板 ---
 STATE_GOTO_QR = 'goto_qr'                    # 导航到二维码板位置
 
+# --- 阶段0.5: 导航到原料区(转盘) ---
+STATE_GOTO_MATERIAL = 'goto_material'        # 导航到原料区转盘
+
 # --- 阶段1: 扫码 ---
 STATE_IDLE = 'idle'
-STATE_QR_RECEIVED = 'qr_received'
 
 # --- 阶段2: 第一批次 - 从转盘抓取 ---
 STATE_B1_WAIT_TT = 'b1_wait_turntable'      # 等转盘停稳
@@ -97,8 +102,7 @@ STATE_P1_APPROACH = 'place1_approach'        # 塔吊放置到圆环
 STATE_P1_DO = 'place1_do'                    # 放置后等待稳定
 STATE_P1_NEXT = 'place1_next'                # 切换到下一个位置
 
-# --- 阶段4: 回到圆环区取回物料 ---
-STATE_GOTO_PICK = 'goto_pick_rings'          # 导航到圆环区
+# --- 阶段4: 粗加工区原地取回物料 ---
 STATE_PICK_RINGS = 'pick_rings'              # 塔吊取回三个物块
 
 # --- 阶段5: 前往暂存区 + 放置 ---
@@ -120,8 +124,7 @@ STATE_P2_APPROACH = 'place2_approach'
 STATE_P2_DO = 'place2_do'
 STATE_P2_NEXT = 'place2_next'
 
-# --- 阶段7.5: 第二批次 - 取回粗加工区物料 ---
-STATE_GOTO_PICK2 = 'goto_pick_rings_2'       # 导航到粗加工区取回
+# --- 阶段7.5: 第二批次 - 粗加工区原地取回 ---
 STATE_PICK_RINGS2 = 'pick_rings_2'           # 塔吊取回batch2三个物块
 
 # --- 阶段8: 前往暂存区 + 码垛放置 ---
@@ -172,6 +175,7 @@ class TaskManagerNode(Node):
         self.declare_parameter('nav_start_point', [0, 0, 50])
         self.declare_parameter('nav_qr_board', [0, 0, 50])
         self.declare_parameter('nav_return_point', [0, 0, 50])
+        self.declare_parameter('nav_material_area', [0, 0, 50])
 
         # 读取参数
         self.approach_threshold = self.get_parameter('approach_threshold').value
@@ -193,6 +197,7 @@ class TaskManagerNode(Node):
             'start': self.get_parameter('nav_start_point').value,
             'qr': self.get_parameter('nav_qr_board').value,
             'return': self.get_parameter('nav_return_point').value,
+            'material': self.get_parameter('nav_material_area').value,
         }
 
         # ==================== 模块初始化 ====================
@@ -256,6 +261,7 @@ class TaskManagerNode(Node):
 
         # 塔吊指令状态
         self._goto_qr_nav_sent = False      # 导航到二维码板指令已发送
+        self._qr_trigger_sent = False        # 扫码触发已发送
         self._crane_cmd_sent = False        # 塔吊指令已发送 (圆环操作)
 
         self._picking_rings = False          # 取回圆环模式标记
@@ -266,8 +272,10 @@ class TaskManagerNode(Node):
         self._ring_offset = None             # 最新圆环偏移 {offset_x, offset_y, distance}
         self._ring_aligned = False           # 圆环对准标志
         self._ring_detect_enabled = False    # 圆环检测trigger状态
+        self._target_ring_pos = 0            # 当前目标环号(1/2/3), 0=未指定
         self._yaw_angle = 0.0               # 偏航角 (度)
         self._rotate_reached = False         # STM32旋转到位标志
+        self._crane_done = False             # STM32塔吊动作完毕标志
 
         # ==================== 订阅 ====================
         self.sub_image = self.create_subscription(
@@ -287,6 +295,10 @@ class TaskManagerNode(Node):
             Float64MultiArray, '/ring_detect/offset',
             self.ring_offset_callback, 10
         )
+        self.sub_crane_done = self.create_subscription(
+            Bool, '/serial_bridge/crane_done',
+            self.crane_done_callback, 10
+        )
 
         # ==================== 发布 ====================
         self.pub_status = self.create_publisher(String, '/task/status', 10)
@@ -302,6 +314,9 @@ class TaskManagerNode(Node):
         self.pub_ring_trigger = self.create_publisher(
             Bool, '/ring_detect/trigger', 10
         )
+        self.pub_qr_trigger = self.create_publisher(
+            Bool, '/qr_scan/trigger', 10
+        )
 
         # 状态机定时器 (30Hz)
         self.timer = self.create_timer(1.0 / 30.0, self.state_machine_tick)
@@ -313,8 +328,8 @@ class TaskManagerNode(Node):
     # ================================================================
 
     def qr_result_callback(self, msg):
-        """接收二维码扫描结果"""
-        if self.state != STATE_IDLE or not msg.detected:
+        """接收二维码扫描结果 (到达二维码板后触发)"""
+        if self.state != STATE_GOTO_QR or not msg.detected:
             return
 
         self.get_logger().info(f'收到二维码结果: {msg.data}')
@@ -331,18 +346,34 @@ class TaskManagerNode(Node):
         self.batch2_colors = parsed['batch2_colors']
         self.batch2_positions = parsed['batch2_positions']
 
+        if not self.batch1_colors or not self.batch2_colors:
+            self.get_logger().warn('任务码解析结果批次数组为空')
+            self._publish_status('qr_empty_batch')
+            return
+
         # 建立 颜色->暂存区圆环 映射 (batch1的放置位置就是暂存区位置)
         # batch2码垛时, 同色物料必须放在batch1同一圆环上方
         self.color_to_ring = {}
         for color, pos in zip(self.batch1_colors, self.batch1_positions):
             self.color_to_ring[color] = pos
 
-        self.state = STATE_QR_RECEIVED
+        self.current_batch = 1
+        self.current_material_idx = 0
+        self.target_color_id = self.batch1_colors[0]
+        self._picking_rings = False
+        self._picking_batch2 = False
+
+        target_name = COLOR_NAMES.get(self.target_color_id, '?')
         self.get_logger().info(
             f'任务码解析成功: '
             f'批次1颜色={self.batch1_colors} 位置={self.batch1_positions}, '
-            f'批次2颜色={self.batch2_colors} 位置={self.batch2_positions}'
+            f'批次2颜色={self.batch2_colors} 位置={self.batch2_positions}, '
+            f'第一个目标={target_name}({self.target_color_id})'
         )
+
+        # 导航到原料区(转盘), 到达后开始检测
+        self._send_navigate('material')
+        self.state = STATE_GOTO_MATERIAL
 
     def image_callback(self, msg):
         """接收摄像头图像"""
@@ -363,21 +394,44 @@ class TaskManagerNode(Node):
             self._rotate_reached = True
             self.get_logger().info('收到旋转到位信号')
 
+    def crane_done_callback(self, msg):
+        """STM32塔吊动作完毕 (抓取/放置完成)"""
+        if msg.data:
+            self._crane_done = True
+            self.get_logger().info('收到塔吊动作完毕信号')
+
     def ring_offset_callback(self, msg):
-        """接收圆环检测偏移 (用于视觉微调对准)"""
+        """接收圆环检测偏移 (用于视觉微调对准)
+
+        消息格式:
+          [0-3]: 质心 x, y, dist, yaw
+          [4-9]: ring1_x, ring1_y, ring2_x, ring2_y, ring3_x, ring3_y (三环模式)
+        当 _target_ring_pos 有效且三环数据存在时, 选用目标环的偏移。
+        """
+        if not self._ring_detect_enabled:
+            return
         if len(msg.data) >= 3:
             if math.isnan(msg.data[0]) or math.isnan(msg.data[2]):
                 self._ring_offset = None
                 self._ring_aligned = False
                 return
+
+            # 默认用质心
+            ox, oy = msg.data[0], msg.data[1]
+
+            # 三环模式 + 指定了目标环 → 选对应环的偏移
+            if len(msg.data) >= 10 and self._target_ring_pos in (1, 2, 3):
+                idx = 4 + (self._target_ring_pos - 1) * 2
+                if not math.isnan(msg.data[idx]):
+                    ox, oy = msg.data[idx], msg.data[idx + 1]
+
+            dist = math.sqrt(ox ** 2 + oy ** 2)
             self._ring_offset = {
-                'offset_x': msg.data[0],
-                'offset_y': msg.data[1],
-                'distance': msg.data[2],
+                'offset_x': ox,
+                'offset_y': oy,
+                'distance': dist,
             }
-            self._ring_aligned = (
-                msg.data[2] < self.approach_threshold
-            )
+            self._ring_aligned = dist < self.approach_threshold
         if len(msg.data) >= 4 and not math.isnan(msg.data[3]):
             self._yaw_angle = msg.data[3]
 
@@ -420,8 +474,8 @@ class TaskManagerNode(Node):
         else:
             return self.batch2_colors, self.batch2_positions
 
-    def _set_ring_detect(self, enabled):
-        """开关圆环检测 (按需触发)"""
+    def _set_ring_detect(self, enabled, target_ring=0):
+        """开关圆环检测 (按需触发), target_ring指定目标环号(1/2/3)"""
         if enabled == self._ring_detect_enabled:
             return
         msg = Bool()
@@ -430,11 +484,31 @@ class TaskManagerNode(Node):
         self._ring_detect_enabled = enabled
         self._ring_offset = None
         self._ring_aligned = False
+        if enabled:
+            self._rotate_reached = False
+            self._target_ring_pos = target_ring
         if not enabled:
             self._yaw_angle = 0.0
+            self._target_ring_pos = 0
         self.get_logger().info(
             f'圆环检测 {"开启" if enabled else "关闭"}'
+            + (f', 目标环={target_ring}' if enabled and target_ring else '')
         )
+
+    def _reset_crane(self):
+        """重置塔吊完成标志 (进入抓取/放置动作前调用)"""
+        self._crane_done = False
+        cmd = String()
+        cmd.data = 'RESET_CRANE'
+        self.pub_serial_cmd.publish(cmd)
+
+    def _send_car_turntable(self, ring_pos):
+        """发送CAR_TURNTABLE指令, 连发10帧防丢包 (间隔50ms)"""
+        for i in range(10):
+            cmd = String()
+            cmd.data = f'CAR_TURNTABLE {ring_pos}'
+            self.pub_serial_cmd.publish(cmd)
+            time.sleep(0.05)
 
     # ================================================================
     #                      状态机主循环
@@ -443,13 +517,13 @@ class TaskManagerNode(Node):
     def state_machine_tick(self):
         """状态机分发器 (30Hz)"""
 
-        # --- 阶段1: 扫码 ---
+        # --- 阶段0/1: 导航到二维码板 + 扫码 ---
         if self.state == STATE_IDLE:
             self._state_idle()
-        elif self.state == STATE_QR_RECEIVED:
-            self._state_qr_received()
         elif self.state == STATE_GOTO_QR:
             self._handle_goto_qr()
+        elif self.state == STATE_GOTO_MATERIAL:
+            self._handle_goto_material()
 
         # --- 阶段2: 第一批次抓取 ---
         elif self.state == STATE_B1_WAIT_TT:
@@ -473,9 +547,7 @@ class TaskManagerNode(Node):
         elif self.state == STATE_P1_NEXT:
             self._handle_place_next()
 
-        # --- 阶段4: 取回圆环上物料 ---
-        elif self.state == STATE_GOTO_PICK:
-            self._handle_goto_pick_rings()
+        # --- 阶段4: 粗加工区原地取回物料 ---
         elif self.state == STATE_PICK_RINGS:
             self._handle_pick_rings()
 
@@ -511,9 +583,7 @@ class TaskManagerNode(Node):
         elif self.state == STATE_P2_NEXT:
             self._handle_place_next()
 
-        # --- 阶段7.5: 第二批次取回粗加工区物料 ---
-        elif self.state == STATE_GOTO_PICK2:
-            self._handle_goto_pick2()
+        # --- 阶段7.5: 第二批次粗加工区原地取回 ---
         elif self.state == STATE_PICK_RINGS2:
             self._handle_pick_rings2()
 
@@ -538,40 +608,48 @@ class TaskManagerNode(Node):
     # ================================================================
 
     def _state_idle(self):
-        """等待二维码"""
-        self._publish_status('idle: waiting for QR code')
-
-    def _state_qr_received(self):
-        """解析任务码, 导航到二维码板扫码"""
-        self.current_batch = 1
-        self.current_material_idx = 0
-        self.target_color_id = self.batch1_colors[0]
-
-        target_name = COLOR_NAMES.get(self.target_color_id, '?')
-        self.get_logger().info(
-            f'任务解析完成: 批次1颜色='
-            f'{[COLOR_NAMES.get(c, "?") for c in self.batch1_colors]}, '
-            f'第一个目标={target_name}({self.target_color_id})'
-        )
-
-        # 导航到二维码板位置
+        """初始状态, 直接导航到二维码板"""
+        self._publish_status('idle: starting, navigating to QR board')
         self._goto_qr_nav_sent = False
+        self._qr_trigger_sent = False
         self.state = STATE_GOTO_QR
 
     def _handle_goto_qr(self):
-        """导航到二维码板位置, 到达后开始扫码流程"""
+        """导航到二维码板, 到达后触发扫码, 等回调转入GOTO_MATERIAL"""
         if not self._goto_qr_nav_sent:
             self._send_navigate('qr')
             self._goto_qr_nav_sent = True
 
         arrived = self._check_nav_arrived()
-        self._publish_status('goto_qr: navigating to QR board...')
 
-        if arrived:
-            self.get_logger().info('到达二维码板位置, 开始扫码')
-            self.turntable_monitor.reset()
-            self.approach_count = 0
+        if arrived and not self._qr_trigger_sent:
+            # 到达二维码板, 触发扫码 (只发一次)
+            self._qr_trigger_sent = True
+            msg = Bool()
+            msg.data = True
+            self.pub_qr_trigger.publish(msg)
+            self._publish_status('goto_qr: arrived, scanning QR code...')
+            self.get_logger().info('到达二维码板位置, 已触发扫码, 等待结果...')
+        elif not arrived:
+            self._publish_status('goto_qr: navigating to QR board...')
+        # else: 已触发扫码, 等待 qr_result_callback 回调转入 GOTO_MATERIAL
+
+    def _handle_goto_material(self):
+        """导航到原料区(转盘), 到达后开始检测转盘"""
+        arrived = self._check_nav_arrived()
+        if not arrived:
+            self._publish_status('goto_material: navigating to turntable...')
+            return
+
+        self.get_logger().info(
+            f'到达原料区, 开始批次{self.current_batch}转盘检测'
+        )
+        self.turntable_monitor.reset()
+        self.approach_count = 0
+        if self.current_batch == 1:
             self.state = STATE_B1_WAIT_TT
+        else:
+            self.state = STATE_B2_WAIT_TT
 
     # ================================================================
     #           阶段2/6: 从转盘抓取物料 (批次1和批次2共用)
@@ -639,6 +717,7 @@ class TaskManagerNode(Node):
             )
             self.approach_count = 0
             self.mat_filter.reset('material')
+            self._car_reached = False
             if self.current_batch == 1:
                 self.state = STATE_B1_APPROACH
             else:
@@ -749,6 +828,7 @@ class TaskManagerNode(Node):
                     f'(x={x_mm:.1f}, y={y_mm:.1f}, z={z_mm:.0f}mm)'
                 )
                 self.action_time = time.time()
+                self._reset_crane()
                 if self.current_batch == 1:
                     self.state = STATE_B1_GRAB
                 else:
@@ -764,27 +844,42 @@ class TaskManagerNode(Node):
                 )
 
     def _handle_grab(self):
-        """执行抓取动作 (批次1/2共用, 场地转盘->车上)"""
+        """执行抓取动作 (批次1/2共用, 场地转盘->车上)
+        夹爪关闭后等待STM32塔吊完毕信号再切换状态
+        """
         elapsed = time.time() - self.action_time
 
         if elapsed < self.grab_delay * 0.5:
             cmd = String()
             cmd.data = 'SERVO 1 255.0'
             self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'b{self.current_batch}_grab: '
+                f'#{self.current_material_idx+1} closing gripper (micro)'
+            )
         elif elapsed < self.grab_delay:
             cmd = String()
             cmd.data = 'SERVO 1 263.0'
             self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'b{self.current_batch}_grab: '
+                f'#{self.current_material_idx+1} closing gripper (full)'
+            )
+        elif not self._crane_done:
+            self._publish_status(
+                f'b{self.current_batch}_grab: '
+                f'#{self.current_material_idx+1} waiting crane_done...'
+            )
         else:
             if self._picking_rings:
                 self.current_material_idx += 1
                 self._picking_rings = False
-                batch_label = 2 if getattr(self, '_picking_batch2', False) else 1
+                batch_label = 2 if self._picking_batch2 else 1
                 self.get_logger().info(
                     f'取回圆环 #{self.current_material_idx}/3 完成 '
                     f'(批次{batch_label})'
                 )
-                if getattr(self, '_picking_batch2', False):
+                if self._picking_batch2:
                     self.state = STATE_PICK_RINGS2
                 else:
                     self.state = STATE_PICK_RINGS
@@ -797,11 +892,6 @@ class TaskManagerNode(Node):
                     self.state = STATE_B1_NEXT
                 else:
                     self.state = STATE_B2_NEXT
-
-        self._publish_status(
-            f'b{self.current_batch}_grab: '
-            f'#{self.current_material_idx+1} closing gripper'
-        )
 
     def _handle_next_material(self):
         """切换下一个物料或进入放置阶段 (批次1/2共用)"""
@@ -869,11 +959,9 @@ class TaskManagerNode(Node):
         )
 
         if not self._crane_cmd_sent:
-            cmd = String()
-            cmd.data = f'CAR_TURNTABLE {ring_pos}'
-            self.pub_serial_cmd.publish(cmd)
+            self._send_car_turntable(ring_pos)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True)
+            self._set_ring_detect(True, target_ring=ring_pos)
             self.get_logger().info(
                 f'place{self.current_batch}: 塔吊放置到环{ring_pos}, '
                 f'{color_name}'
@@ -895,6 +983,7 @@ class TaskManagerNode(Node):
             self._crane_cmd_sent = False
             self._fine_tune_start_time = 0.0
             self.action_time = time.time()
+            self._reset_crane()
             if self.current_batch == 1:
                 self.state = STATE_P1_DO
             else:
@@ -940,6 +1029,7 @@ class TaskManagerNode(Node):
             self._crane_cmd_sent = False
             self._fine_tune_start_time = 0.0
             self.action_time = time.time()
+            self._reset_crane()
             if self.current_batch == 1:
                 self.state = STATE_P1_DO
             else:
@@ -960,12 +1050,19 @@ class TaskManagerNode(Node):
         )
 
     def _handle_place_do(self):
-        """放置后等待稳定, 然后切换下一个"""
+        """放置后等待稳定 + 塔吊完毕信号, 然后切换下一个"""
         elapsed = time.time() - self.action_time
         if elapsed < self.place_delay:
             self._publish_status(
                 f'place{self.current_batch}_do: '
                 f'settling {elapsed:.1f}s'
+            )
+            return
+
+        if not self._crane_done:
+            self._publish_status(
+                f'place{self.current_batch}_do: '
+                f'waiting crane_done...'
             )
             return
 
@@ -981,15 +1078,14 @@ class TaskManagerNode(Node):
 
         if self.current_material_idx >= len(positions):
             self.get_logger().info(
-                f'批次{self.current_batch} 粗加工区放置完成, 取回物料'
+                f'批次{self.current_batch} 粗加工区放置完成, 原地取回物料'
             )
             self.current_material_idx = 0
             self._crane_cmd_sent = False
-            self._send_navigate('ring')
             if self.current_batch == 1:
-                self.state = STATE_GOTO_PICK
+                self.state = STATE_PICK_RINGS
             else:
-                self.state = STATE_GOTO_PICK2
+                self.state = STATE_PICK_RINGS2
         else:
             target_pos = positions[self.current_material_idx]
             target_color = colors[self.current_material_idx]
@@ -1006,19 +1102,8 @@ class TaskManagerNode(Node):
                 self.state = STATE_P2_APPROACH
 
     # ================================================================
-    #               阶段4: 回到圆环区取回物料
+    #               阶段4: 粗加工区原地取回物料
     # ================================================================
-
-    def _handle_goto_pick_rings(self):
-        """等待到达圆环区"""
-        arrived = self._check_nav_arrived()
-        self._publish_status('goto_pick_rings: navigating...')
-
-        if arrived:
-            self.get_logger().info('到达圆环区, 开始取回物料')
-            self.current_material_idx = 0
-            self._crane_cmd_sent = False
-            self.state = STATE_PICK_RINGS
 
     def _handle_pick_rings(self):
         """
@@ -1040,11 +1125,9 @@ class TaskManagerNode(Node):
         ring_pos = positions[self.current_material_idx]
 
         if not self._crane_cmd_sent:
-            cmd = String()
-            cmd.data = f'CAR_TURNTABLE {ring_pos}'
-            self.pub_serial_cmd.publish(cmd)
+            self._send_car_turntable(ring_pos)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True)
+            self._set_ring_detect(True, target_ring=ring_pos)
             self.get_logger().info(
                 f'pick_rings: 塔吊从环{ring_pos}取回 '
                 f'#{self.current_material_idx+1}/3'
@@ -1066,6 +1149,7 @@ class TaskManagerNode(Node):
             self._fine_tune_start_time = 0.0
             self._picking_rings = True
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_B1_GRAB
             return
 
@@ -1106,6 +1190,7 @@ class TaskManagerNode(Node):
             self._crane_cmd_sent = False
             self._fine_tune_start_time = 0.0
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_B1_GRAB
             return
 
@@ -1144,11 +1229,9 @@ class TaskManagerNode(Node):
         )
 
         if not self._crane_cmd_sent:
-            cmd = String()
-            cmd.data = f'CAR_TURNTABLE {ring_pos}'
-            self.pub_serial_cmd.publish(cmd)
+            self._send_car_turntable(ring_pos)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True)
+            self._set_ring_detect(True, target_ring=ring_pos)
             self.get_logger().info(
                 f'repo1: 塔吊放置到环{ring_pos}, {color_name}'
             )
@@ -1166,6 +1249,7 @@ class TaskManagerNode(Node):
             self._crane_cmd_sent = False
             self._fine_tune_start_time = 0.0
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_R1_DO
             return
 
@@ -1207,6 +1291,7 @@ class TaskManagerNode(Node):
                 f'ring d={self._ring_offset["distance"]:.1f}'
             )
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_R1_DO
             return
 
@@ -1221,11 +1306,17 @@ class TaskManagerNode(Node):
         self._publish_status('repo1_approach: fine-tuning...')
 
     def _handle_repo1_do(self):
-        """暂存区放置后等待稳定 - 批次1"""
+        """暂存区放置后等待稳定 + 塔吊完毕信号 - 批次1"""
         elapsed = time.time() - self.action_time
         if elapsed < self.place_delay:
             self._publish_status(
                 f'repo1_do: settling {elapsed:.1f}s'
+            )
+            return
+
+        if not self._crane_done:
+            self._publish_status(
+                'repo1_do: waiting crane_done...'
             )
             return
 
@@ -1245,7 +1336,7 @@ class TaskManagerNode(Node):
 
         if self.current_material_idx >= len(self.batch1_positions):
             self.get_logger().info(
-                '暂存区批次1放置完成, 回原料区拿第二批'
+                '暂存区批次1放置完成, 导航回原料区拿第二批'
             )
             self.current_batch = 2
             self.current_material_idx = 0
@@ -1256,9 +1347,8 @@ class TaskManagerNode(Node):
                 f'开始批次2: 第一个目标={target_name}'
                 f'({self.target_color_id})'
             )
-            self.turntable_monitor.reset()
-            self.approach_count = 0
-            self.state = STATE_B2_WAIT_TT
+            self._send_navigate('material')
+            self.state = STATE_GOTO_MATERIAL
         else:
             target_pos = self.batch1_positions[self.current_material_idx]
             target_color = self.batch1_colors[self.current_material_idx]
@@ -1272,19 +1362,8 @@ class TaskManagerNode(Node):
             self.state = STATE_R1_APPROACH
 
     # ================================================================
-    #       阶段7.5: 第二批次 - 取回粗加工区物料
+    #       阶段7.5: 第二批次 - 粗加工区原地取回
     # ================================================================
-
-    def _handle_goto_pick2(self):
-        """等待到达粗加工区圆环 (批次2取回)"""
-        arrived = self._check_nav_arrived()
-        self._publish_status('goto_pick2: navigating...')
-
-        if arrived:
-            self.get_logger().info('到达粗加工区, 开始取回批次2物料')
-            self.current_material_idx = 0
-            self._crane_cmd_sent = False
-            self.state = STATE_PICK_RINGS2
 
     def _handle_pick_rings2(self):
         """塔吊取回批次2粗加工区的三个物块"""
@@ -1301,11 +1380,9 @@ class TaskManagerNode(Node):
         ring_pos = positions[self.current_material_idx]
 
         if not self._crane_cmd_sent:
-            cmd = String()
-            cmd.data = f'CAR_TURNTABLE {ring_pos}'
-            self.pub_serial_cmd.publish(cmd)
+            self._send_car_turntable(ring_pos)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True)
+            self._set_ring_detect(True, target_ring=ring_pos)
             self.get_logger().info(
                 f'pick_rings2: 塔吊从环{ring_pos}取回 '
                 f'#{self.current_material_idx+1}/3'
@@ -1328,6 +1405,7 @@ class TaskManagerNode(Node):
             self._picking_rings = True
             self._picking_batch2 = True
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_B2_GRAB
             return
 
@@ -1367,6 +1445,7 @@ class TaskManagerNode(Node):
                 f'ring d={self._ring_offset["distance"]:.1f}'
             )
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_B2_GRAB
             return
 
@@ -1407,11 +1486,9 @@ class TaskManagerNode(Node):
         target_ring = self.color_to_ring.get(target_color, 0)
 
         if not self._crane_cmd_sent:
-            cmd = String()
-            cmd.data = f'CAR_TURNTABLE {target_ring}'
-            self.pub_serial_cmd.publish(cmd)
+            self._send_car_turntable(target_ring)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True)
+            self._set_ring_detect(True, target_ring=target_ring)
             self.get_logger().info(
                 f'repo2: 塔吊码垛到环{target_ring}, {color_name}'
             )
@@ -1429,6 +1506,7 @@ class TaskManagerNode(Node):
             self._crane_cmd_sent = False
             self._fine_tune_start_time = 0.0
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_R2_DO
             return
 
@@ -1470,6 +1548,7 @@ class TaskManagerNode(Node):
                 f'ring d={self._ring_offset["distance"]:.1f}'
             )
             self.action_time = time.time()
+            self._reset_crane()
             self.state = STATE_R2_DO
             return
 
@@ -1484,11 +1563,17 @@ class TaskManagerNode(Node):
         self._publish_status('repo2_approach: fine-tuning...')
 
     def _handle_repo2_do(self):
-        """码垛后等待稳定 - 批次2"""
+        """码垛后等待稳定 + 塔吊完毕信号 - 批次2"""
         elapsed = time.time() - self.action_time
         if elapsed < self.place_delay:
             self._publish_status(
                 f'repo2_do: settling {elapsed:.1f}s'
+            )
+            return
+
+        if not self._crane_done:
+            self._publish_status(
+                'repo2_do: waiting crane_done...'
             )
             return
 
@@ -1528,16 +1613,14 @@ class TaskManagerNode(Node):
     # ================================================================
 
     def _handle_goto_start(self):
-        """导航回起点 (使用return导航点)"""
-        if not self._car_reached and self._nav_start_time == 0.0:
-            self._send_navigate('return')
-
+        """导航回起点 (导航已由 _handle_repo2_next 发出)"""
         arrived = self._check_nav_arrived()
-        self._publish_status('goto_start: navigating back...')
+        if not arrived:
+            self._publish_status('goto_start: navigating back...')
+            return
 
-        if arrived:
-            self.get_logger().info('回到起点, 任务完成!')
-            self.state = STATE_ALL_DONE
+        self.get_logger().info('回到起点, 任务完成!')
+        self.state = STATE_ALL_DONE
 
     def _state_all_done(self):
         """全部完成"""

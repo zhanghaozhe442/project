@@ -183,13 +183,28 @@ class RingDetectNode(Node):
 
             dist_mm = math.sqrt(filtered['x'] ** 2 + filtered['y'] ** 2)
 
-            offset_msg = Float64MultiArray()
-            offset_msg.data = [
+            offset_data = [
                 filtered['x'],
                 filtered['y'],
                 dist_mm,
                 filtered['yaw'],
             ]
+
+            # 三环模式: 追加每个环单独的偏移(mm)
+            # 格式: [..., ring1_x, ring1_y, ring2_x, ring2_y, ring3_x, ring3_y]
+            # ring1=左, ring2=中, ring3=右 (按x排序)
+            centers_3 = result.get('centers_3', [])
+            if len(centers_3) == 3:
+                for px, py in centers_3:
+                    rx_mm, ry_mm, _ = self.converter.ring_offset_to_mm(
+                        px - self.ring_detector.center_x,
+                        py - self.ring_detector.center_y,
+                        result['min_radius'],
+                    )
+                    offset_data.extend([rx_mm, ry_mm])
+
+            offset_msg = Float64MultiArray()
+            offset_msg.data = offset_data
             self.pub_offset.publish(offset_msg)
         else:
             # 未检测到: 发布NaN表示无有效数据, 重置滤波器

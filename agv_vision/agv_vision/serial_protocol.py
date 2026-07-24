@@ -20,6 +20,7 @@ STM32 串口通信协议 - AGV底盘控制
 接收 (4字节):
   0x39 0xFF 0xFF 0x39 → 移动到位
   0x40 0xFF 0xFF 0x40 → 旋转到位
+  0x43 0xFF 0xFF 0x43 → 抓取/放置完毕 (塔吊动作完成)
 """
 
 import struct
@@ -50,6 +51,7 @@ class STM32Protocol:
     # 接收响应
     RESP_MOVE_DONE = bytes([0x39, 0xFF, 0xFF, 0x39])
     RESP_ROTATE_DONE = bytes([0x40, 0xFF, 0xFF, 0x40])
+    RESP_CRANE_DONE = bytes([0x43, 0xFF, 0xFF, 0x43])
 
     def __init__(self, port='/dev/ttyUSB0', baud=115200, timeout=0.1):
         """
@@ -72,10 +74,12 @@ class STM32Protocol:
         # 状态标志
         self.is_car_reached = False
         self.is_rotate_reached = False
+        self.is_crane_done = False
 
         # 回调
         self.on_car_reached = None
         self.on_rotate_reached = None
+        self.on_crane_done = None
 
     def connect(self):
         """连接串口"""
@@ -142,6 +146,13 @@ class STM32Protocol:
                         self.is_rotate_reached = True
                         if self.on_rotate_reached:
                             self.on_rotate_reached()
+                        buffer.clear()
+                        continue
+
+                    if buffer[-4:] == bytearray(self.RESP_CRANE_DONE):
+                        self.is_crane_done = True
+                        if self.on_crane_done:
+                            self.on_crane_done()
                         buffer.clear()
                         continue
 
@@ -312,6 +323,19 @@ class STM32Protocol:
         """阻塞等待旋转到位"""
         start = time.time()
         while not self.is_rotate_reached:
+            if time.time() - start > timeout:
+                return False
+            time.sleep(0.01)
+        return True
+
+    def reset_crane_done(self):
+        """重置塔吊完成标志 (在开始抓取/放置动作前调用)"""
+        self.is_crane_done = False
+
+    def wait_for_crane(self, timeout=10.0):
+        """阻塞等待抓取/放置完毕"""
+        start = time.time()
+        while not self.is_crane_done:
             if time.time() - start > timeout:
                 return False
             time.sleep(0.01)
