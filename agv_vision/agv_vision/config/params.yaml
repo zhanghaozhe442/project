@@ -30,7 +30,7 @@ ring_detect_node:
     min_dist: 30                # 圆心最小间距 (像素)
     stability_frames: 8         # 稳定判定帧数
     stability_threshold: 5.0    # 稳定判定标准差阈值 (像素)
-    color_detect: true          # 是否启用颜色识别
+    color_detect: True          # 是否启用颜色识别
     # 注: PID由STM32下位机处理，上位机只发原始像素偏移
 
 # ========== 串口通信参数 ==========

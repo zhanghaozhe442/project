@@ -107,7 +107,7 @@ def test_qr_camera(camera_index=2):
     cap.release()
     cv2.destroyAllWindows()
 
-
+i=0
 def test_qr_image(image_path):
     """从图片文件测试二维码扫描"""
     print(f"=== 二维码扫描测试 (图片: {image_path}) ===")
@@ -127,6 +127,8 @@ def test_qr_image(image_path):
         parsed = QRDetector.parse_qr_data(data)
         if parsed:
             print(f"  解析结果: {parsed}")
+            print(i)
+            i=i+1
     else:
         print("[失败] 未能识别二维码")
 
@@ -155,8 +157,8 @@ def test_ring_camera(camera_index=0):
     detector = RingDetector(config)
 
     cap = cv2.VideoCapture(camera_index)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 320)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 240)
 
     if not cap.isOpened():
         print(f"无法打开摄像头 {camera_index}")
