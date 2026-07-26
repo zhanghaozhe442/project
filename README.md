@@ -62,7 +62,7 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 | 0x31 | Circle_Centre | 视觉偏移微调(mm) |
 | 0x32 | Pos_Cali | 位置校准 |
 | 0x33 | RawData | 三维坐标(mm, 物料检测用) |
-| 0x42 | Car_Turntable | 车上小转盘选槽位(1/2/3) |
+| 0x42 | Car_Turntable | 粗加工区暂存区圆环选槽位(1/2/3) |
 | 0x51 | Clear_Gyro | 清除陀螺仪误差 |
 | 0x61 | Rotate | 车体旋转 |
 | 0x71 | LED | LED控制 |
