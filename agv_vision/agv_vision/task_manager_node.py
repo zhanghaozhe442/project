@@ -1170,8 +1170,8 @@ class TaskManagerNode(Node):
 
     def _handle_place_approach(self):
         """
-        放置到圆环 - CAR_TURNTABLE选环, 直接执行放置
-        (ring2已在goto阶段居中, 不再做CIRCLE_CENTRE微调循环)
+        放置到圆环 - CAR_TURNTABLE选环 + ring视觉微调 + 角度修正
+        车不动(无环间MOVE_REL), 塔吊执行放置, 视觉微调对准
         """
         colors, positions = self._get_batch_data()
         ring_pos = positions[self.current_material_idx]
@@ -1179,29 +1179,85 @@ class TaskManagerNode(Node):
             colors[self.current_material_idx], '?'
         )
 
-        # 发送CAR_TURNTABLE选环
-        self._send_car_turntable(ring_pos)
-        self.get_logger().info(
-            f'place{self.current_batch}: 塔吊放置到环{ring_pos}, '
-            f'{color_name}'
-        )
-        self._publish_status(
-            f'place{self.current_batch}_approach: '
-            f'crane placing to ring {ring_pos}'
-        )
-
-        # 发送当前偏移给STM32 (仅供参考, 不阻塞)
-        if self._ring_offset is not None:
-            cmd = String()
-            cmd.data = (
-                f'CIRCLE_CENTRE '
-                f'{self._ring_offset["offset_x"]:.1f} '
-                f'{self._ring_offset["offset_y"]:.1f}'
+        if not self._crane_cmd_sent:
+            self._send_car_turntable(ring_pos)
+            self._crane_cmd_sent = True
+            self._set_ring_detect(True, target_ring=ring_pos)
+            self._fine_tune_start_time = 0.0
+            self.get_logger().info(
+                f'place{self.current_batch}: 塔吊放置到环{ring_pos}, '
+                f'{color_name}'
             )
-            self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'crane placing to ring {ring_pos}'
+            )
+            return
 
-        # 直接进入放置动作
+        # 微调超时保护
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn(
+                f'place{self.current_batch}_approach 微调超时，跳过'
+            )
+            self._set_ring_detect(False)
+            self._crane_cmd_sent = False
+            self._fine_tune_start_time = 0.0
+            self.action_time = time.time()
+            self._reset_crane()
+            if self.current_batch == 1:
+                self.state = STATE_P1_DO
+            else:
+                self.state = STATE_P2_DO
+            return
+
+        if self._ring_offset is None:
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'waiting for ring detect...'
+            )
+            return
+
+        # 发送CIRCLE_CENTRE给STM32进行微调
+        self._car_reached = False
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+
+        # 偏航角>5°时发送ROTATE修正
+        if abs(self._yaw_angle) > 5.0:
+            if not self._rotate_reached:
+                cmd2 = String()
+                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                self.pub_serial_cmd.publish(cmd2)
+                self._car_reached = False
+                self._rotate_reached = False
+                self._publish_status(
+                    f'place{self.current_batch}_approach: '
+                    f'correcting angle {self._yaw_angle:.1f}°'
+                )
+                return
+            self.get_logger().info(
+                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+            )
+
+        if not self._car_reached:
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'fine-tuning ring {ring_pos} '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+
+        # 微调+角度修正全部完成
+        self._set_ring_detect(False)
         self._crane_cmd_sent = False
+        self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
         if self.current_batch == 1:
@@ -1267,9 +1323,7 @@ class TaskManagerNode(Node):
 
     def _handle_pick_rings(self):
         """
-        取回圆环上的物块 (批次1)
-
-        CAR_TURNTABLE {ring_pos} 选环, 直接取回
+        取回圆环上的物块 (批次1) - CAR_TURNTABLE选环 + ring视觉微调 + 角度修正
         完成后切下一个, 3个全取回后前往暂存区
         """
         if self.current_material_idx >= 3:
@@ -1284,29 +1338,81 @@ class TaskManagerNode(Node):
         _, positions = self._get_batch_data()
         ring_pos = positions[self.current_material_idx]
 
-        # 发送CAR_TURNTABLE选环
-        self._send_car_turntable(ring_pos)
-        self.get_logger().info(
-            f'pick_rings: 塔吊从环{ring_pos}取回 '
-            f'#{self.current_material_idx+1}/3'
-        )
-        self._publish_status(
-            f'pick_rings: crane picking from ring {ring_pos}'
-        )
-
-        # 发送当前偏移给STM32 (仅供参考, 不阻塞)
-        if self._ring_offset is not None:
-            cmd = String()
-            cmd.data = (
-                f'CIRCLE_CENTRE '
-                f'{self._ring_offset["offset_x"]:.1f} '
-                f'{self._ring_offset["offset_y"]:.1f}'
+        if not self._crane_cmd_sent:
+            self._send_car_turntable(ring_pos)
+            self._crane_cmd_sent = True
+            self._set_ring_detect(True, target_ring=ring_pos)
+            self._fine_tune_start_time = 0.0
+            self.get_logger().info(
+                f'pick_rings: 塔吊从环{ring_pos}取回 '
+                f'#{self.current_material_idx+1}/3'
             )
-            self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'pick_rings: crane picking from ring {ring_pos}'
+            )
+            return
 
-        # 直接进入取回动作
+        # 微调超时保护
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn(
+                f'pick_rings #{self.current_material_idx+1}/3 微调超时，跳过'
+            )
+            self._set_ring_detect(False)
+            self._crane_cmd_sent = False
+            self._fine_tune_start_time = 0.0
+            self._picking_rings = True
+            self.action_time = time.time()
+            self._reset_crane()
+            self.state = STATE_B1_GRAB
+            return
+
+        if self._ring_offset is None:
+            self._publish_status(
+                f'pick_rings: waiting for ring detect...'
+            )
+            return
+
+        # 发送CIRCLE_CENTRE给STM32进行微调
+        self._car_reached = False
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+
+        # 偏航角>5°时发送ROTATE修正
+        if abs(self._yaw_angle) > 5.0:
+            if not self._rotate_reached:
+                cmd2 = String()
+                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                self.pub_serial_cmd.publish(cmd2)
+                self._car_reached = False
+                self._rotate_reached = False
+                self._publish_status(
+                    f'pick_rings: correcting angle '
+                    f'{self._yaw_angle:.1f}°'
+                )
+                return
+            self.get_logger().info(
+                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+            )
+
+        if not self._car_reached:
+            self._publish_status(
+                f'pick_rings: fine-tuning #{self.current_material_idx+1}/3 '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+
+        # 微调+角度修正全部完成
         self._picking_rings = True
+        self._set_ring_detect(False)
         self._crane_cmd_sent = False
+        self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
         self.state = STATE_B1_GRAB
@@ -1338,33 +1444,80 @@ class TaskManagerNode(Node):
         self.state = STATE_R1_APPROACH
 
     def _handle_repo1_approach(self):
-        """暂存区放置 - 批次1, CAR_TURNTABLE选环, 直接放置"""
+        """暂存区放置 - 批次1, CAR_TURNTABLE选环 + ring视觉微调 + 角度修正"""
         ring_pos = self.batch1_positions[self.current_material_idx]
         color_name = COLOR_NAMES.get(
             self.batch1_colors[self.current_material_idx], '?'
         )
 
-        # 发送CAR_TURNTABLE选环
-        self._send_car_turntable(ring_pos)
-        self.get_logger().info(
-            f'repo1: 塔吊放置到环{ring_pos}, {color_name}'
-        )
-        self._publish_status(
-            f'repo1_approach: crane placing to ring {ring_pos}'
-        )
-
-        # 发送当前偏移给STM32 (仅供参考, 不阻塞)
-        if self._ring_offset is not None:
-            cmd = String()
-            cmd.data = (
-                f'CIRCLE_CENTRE '
-                f'{self._ring_offset["offset_x"]:.1f} '
-                f'{self._ring_offset["offset_y"]:.1f}'
+        if not self._crane_cmd_sent:
+            self._send_car_turntable(ring_pos)
+            self._crane_cmd_sent = True
+            self._set_ring_detect(True, target_ring=ring_pos)
+            self._fine_tune_start_time = 0.0
+            self.get_logger().info(
+                f'repo1: 塔吊放置到环{ring_pos}, {color_name}'
             )
-            self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'repo1_approach: crane placing to ring {ring_pos}'
+            )
+            return
 
-        # 直接进入放置动作
+        # 微调超时保护
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn(f'repo1_approach 微调超时，跳过')
+            self._set_ring_detect(False)
+            self._crane_cmd_sent = False
+            self._fine_tune_start_time = 0.0
+            self.action_time = time.time()
+            self._reset_crane()
+            self.state = STATE_R1_DO
+            return
+
+        if self._ring_offset is None:
+            self._publish_status('repo1_approach: waiting for ring detect...')
+            return
+
+        # 发送CIRCLE_CENTRE给STM32进行微调
+        self._car_reached = False
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+
+        # 偏航角>5°时发送ROTATE修正
+        if abs(self._yaw_angle) > 5.0:
+            if not self._rotate_reached:
+                cmd2 = String()
+                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                self.pub_serial_cmd.publish(cmd2)
+                self._car_reached = False
+                self._rotate_reached = False
+                self._publish_status(
+                    f'repo1_approach: correcting angle '
+                    f'{self._yaw_angle:.1f}°'
+                )
+                return
+            self.get_logger().info(
+                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+            )
+
+        if not self._car_reached:
+            self._publish_status(
+                f'repo1_approach: fine-tuning ring {ring_pos} '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+
+        # 微调+角度修正全部完成
+        self._set_ring_detect(False)
         self._crane_cmd_sent = False
+        self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
         self.state = STATE_R1_DO
@@ -1431,7 +1584,7 @@ class TaskManagerNode(Node):
     # ================================================================
 
     def _handle_pick_rings2(self):
-        """塔吊取回批次2粗加工区的三个物块"""
+        """塔吊取回批次2粗加工区的三个物块 - CAR_TURNTABLE选环 + ring视觉微调 + 角度修正"""
         if self.current_material_idx >= 3:
             self.get_logger().info('批次2三个物块已取回, 前往暂存区码垛')
             self._picking_rings = False
@@ -1444,30 +1597,81 @@ class TaskManagerNode(Node):
         _, positions = self._get_batch_data()
         ring_pos = positions[self.current_material_idx]
 
-        # 发送CAR_TURNTABLE选环
-        self._send_car_turntable(ring_pos)
-        self.get_logger().info(
-            f'pick_rings2: 塔吊从环{ring_pos}取回 '
-            f'#{self.current_material_idx+1}/3'
-        )
-        self._publish_status(
-            f'pick_rings2: crane picking from ring {ring_pos}'
-        )
-
-        # 发送当前偏移给STM32 (仅供参考, 不阻塞)
-        if self._ring_offset is not None:
-            cmd = String()
-            cmd.data = (
-                f'CIRCLE_CENTRE '
-                f'{self._ring_offset["offset_x"]:.1f} '
-                f'{self._ring_offset["offset_y"]:.1f}'
+        if not self._crane_cmd_sent:
+            self._send_car_turntable(ring_pos)
+            self._crane_cmd_sent = True
+            self._set_ring_detect(True, target_ring=ring_pos)
+            self._fine_tune_start_time = 0.0
+            self.get_logger().info(
+                f'pick_rings2: 塔吊从环{ring_pos}取回 '
+                f'#{self.current_material_idx+1}/3'
             )
-            self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'pick_rings2: crane picking from ring {ring_pos}'
+            )
+            return
 
-        # 直接进入取回动作
+        # 微调超时保护
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn(
+                f'pick_rings2 #{self.current_material_idx+1}/3 微调超时，跳过'
+            )
+            self._set_ring_detect(False)
+            self._crane_cmd_sent = False
+            self._fine_tune_start_time = 0.0
+            self._picking_rings = True
+            self._picking_batch2 = True
+            self.action_time = time.time()
+            self._reset_crane()
+            self.state = STATE_B2_GRAB
+            return
+
+        if self._ring_offset is None:
+            self._publish_status('pick_rings2: waiting for ring detect...')
+            return
+
+        # 发送CIRCLE_CENTRE给STM32进行微调
+        self._car_reached = False
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+
+        # 偏航角>5°时发送ROTATE修正
+        if abs(self._yaw_angle) > 5.0:
+            if not self._rotate_reached:
+                cmd2 = String()
+                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                self.pub_serial_cmd.publish(cmd2)
+                self._car_reached = False
+                self._rotate_reached = False
+                self._publish_status(
+                    f'pick_rings2: correcting angle '
+                    f'{self._yaw_angle:.1f}°'
+                )
+                return
+            self.get_logger().info(
+                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+            )
+
+        if not self._car_reached:
+            self._publish_status(
+                f'pick_rings2: fine-tuning #{self.current_material_idx+1}/3 '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+
+        # 微调+角度修正全部完成
         self._picking_rings = True
         self._picking_batch2 = True
+        self._set_ring_detect(False)
         self._crane_cmd_sent = False
+        self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
         self.state = STATE_B2_GRAB
@@ -1500,34 +1704,81 @@ class TaskManagerNode(Node):
 
     def _handle_repo2_approach(self):
         """
-        暂存区码垛 - 批次2, CAR_TURNTABLE选环, 直接码垛
+        暂存区码垛 - 批次2, CAR_TURNTABLE选环 + ring视觉微调 + 角度修正
         根据color_to_ring映射, 同色物料叠放在batch1的圆环位置
         """
         target_color = self.batch2_colors[self.current_material_idx]
         color_name = COLOR_NAMES.get(target_color, '?')
         target_ring = self.color_to_ring.get(target_color, 0)
 
-        # 发送CAR_TURNTABLE选环
-        self._send_car_turntable(target_ring)
-        self.get_logger().info(
-            f'repo2: 塔吊码垛到环{target_ring}, {color_name}'
-        )
-        self._publish_status(
-            f'repo2_approach: crane stacking to ring {target_ring}'
-        )
-
-        # 发送当前偏移给STM32 (仅供参考, 不阻塞)
-        if self._ring_offset is not None:
-            cmd = String()
-            cmd.data = (
-                f'CIRCLE_CENTRE '
-                f'{self._ring_offset["offset_x"]:.1f} '
-                f'{self._ring_offset["offset_y"]:.1f}'
+        if not self._crane_cmd_sent:
+            self._send_car_turntable(target_ring)
+            self._crane_cmd_sent = True
+            self._set_ring_detect(True, target_ring=target_ring)
+            self._fine_tune_start_time = 0.0
+            self.get_logger().info(
+                f'repo2: 塔吊码垛到环{target_ring}, {color_name}'
             )
-            self.pub_serial_cmd.publish(cmd)
+            self._publish_status(
+                f'repo2_approach: crane stacking to ring {target_ring}'
+            )
+            return
 
-        # 直接进入码垛动作
+        # 微调超时保护
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn('repo2_approach 微调超时，跳过')
+            self._set_ring_detect(False)
+            self._crane_cmd_sent = False
+            self._fine_tune_start_time = 0.0
+            self.action_time = time.time()
+            self._reset_crane()
+            self.state = STATE_R2_DO
+            return
+
+        if self._ring_offset is None:
+            self._publish_status('repo2_approach: waiting for ring detect...')
+            return
+
+        # 发送CIRCLE_CENTRE给STM32进行微调
+        self._car_reached = False
+        cmd = String()
+        cmd.data = (
+            f'CIRCLE_CENTRE '
+            f'{self._ring_offset["offset_x"]:.1f} '
+            f'{self._ring_offset["offset_y"]:.1f}'
+        )
+        self.pub_serial_cmd.publish(cmd)
+
+        # 偏航角>5°时发送ROTATE修正
+        if abs(self._yaw_angle) > 5.0:
+            if not self._rotate_reached:
+                cmd2 = String()
+                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                self.pub_serial_cmd.publish(cmd2)
+                self._car_reached = False
+                self._rotate_reached = False
+                self._publish_status(
+                    f'repo2_approach: correcting angle '
+                    f'{self._yaw_angle:.1f}°'
+                )
+                return
+            self.get_logger().info(
+                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
+            )
+
+        if not self._car_reached:
+            self._publish_status(
+                f'repo2_approach: fine-tuning ring {target_ring} '
+                f'd={self._ring_offset["distance"]:.1f}'
+            )
+            return
+
+        # 微调+角度修正全部完成
+        self._set_ring_detect(False)
         self._crane_cmd_sent = False
+        self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
         self.state = STATE_R2_DO
