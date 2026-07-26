@@ -64,7 +64,7 @@ task_manager_node:
     place_delay_sec: 0.8         # 放置动作延时 (秒)
     # --- 检测区域 ---
     material_roi: [0, 0, 640, 480]  # 物料检测ROI [x,y,w,h]
-    turntable_roi: [0, 0, 640, 480] # 转盘检测ROI [x,y,w,h]
+    turntable_roi: [0, 240, 640, 240] # 转盘检测ROI [x,y,w,h]
     # --- 转盘停止检测 ---
     turntable_stable_frames: 10  # 转盘停止判定帧数
     turntable_settle_delay: 0.3  # 转盘停止后额外等待 (秒)
