@@ -92,10 +92,10 @@ class SerialBridgeNode(Node):
         cmd = parts[0].upper()
 
         try:
-            if cmd == 'MOVE_ABS' and len(parts) >= 4:
-                x, y, t = int(parts[1]), int(parts[2]), int(parts[3])
-                self.stm32.car_move_abs(x, y, t)
-                self.get_logger().info(f'绝对移动: ({x}, {y}) 时间={t}')
+            if cmd == 'MOVE_ABS' and len(parts) >= 2:
+                zone_id = int(parts[1])
+                self.stm32.car_move_to_zone(zone_id)
+                self.get_logger().info(f'导航到区域: {zone_id}')
 
             elif cmd == 'MOVE_REL' and len(parts) >= 4:
                 x, y, t = int(parts[1]), int(parts[2]), int(parts[3])

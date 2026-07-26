@@ -505,14 +505,15 @@ class TaskManagerNode(Node):
         发送导航指令到STM32, 开始移动并重置到位标志
 
         :param zone_id: 区域编号 0=起点 1=二维码区 2=原料区 3=粗加工区 4=暂存区
+        STM32 根据区域编号自行映射实际地图坐标, MOVE_ABS 只发索引。
         """
-        target = self.nav_targets.get(zone_id, [0, 0, 50])
         cmd = String()
-        cmd.data = f'MOVE_ABS {target[0]} {target[1]} {target[2]}'
+        cmd.data = f'MOVE_ABS {zone_id}'
         self.pub_serial_cmd.publish(cmd)
         self._car_reached = False
         self._nav_start_time = time.time()
         zone_names = {0: '起点', 1: '二维码区', 2: '原料区', 3: '粗加工区', 4: '暂存区'}
+        target = self.nav_targets.get(zone_id, [0, 0, 50])
         self.get_logger().info(
             f'导航 -> {zone_names.get(zone_id, zone_id)}: {target}'
         )

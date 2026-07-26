@@ -321,6 +321,26 @@ class STM32Protocol:
         payload = bytes([0x01 if on else 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
         return self._send_frame(self.CMD_LED, payload)
 
+    def car_move_to_zone(self, zone_id):
+        """
+        根据区域索引导航到地图指定位置
+
+        区域编号:
+          0 = 起点
+          1 = 二维码区
+          2 = 原料区(转盘)
+          3 = 粗加工区
+          4 = 暂存区
+
+        STM32 根据区域编号查表, 自行映射实际地图坐标。
+        :param zone_id: 区域编号 0-4
+        """
+        self.is_car_reached = False
+        # 区域编号直接作为载荷发送, STM32 查表映射坐标
+        payload = bytes([zone_id & 0xFF])
+        payload += bytes(5)
+        return self._send_frame(self.CMD_MOVE_ABS, payload)
+
     def servo_move(self, servo_id, angle):
         """
         舵机控制
