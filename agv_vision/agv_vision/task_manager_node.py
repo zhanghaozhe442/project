@@ -389,10 +389,12 @@ class TaskManagerNode(Node):
             f'第一个目标={target_name}({self.target_color_id})'
         )
 
-        # 发送任务码到STM32屏幕显示
-        cmd = String()
-        cmd.data = f'QRCODE {msg.data}'
-        self.pub_serial_cmd.publish(cmd)
+        # 发送任务码到STM32屏幕显示 (连发10帧防丢包)
+        for i in range(10):
+            cmd = String()
+            cmd.data = f'QRCODE {msg.data}'
+            self.pub_serial_cmd.publish(cmd)
+            time.sleep(0.05)
         self.get_logger().info(f'已发送任务码到下位机: {msg.data}')
 
         # 导航到原料区(转盘), 到达后开始检测
@@ -506,10 +508,13 @@ class TaskManagerNode(Node):
 
         :param zone_id: 区域编号 0=起点 1=二维码区 2=原料区 3=粗加工区 4=暂存区
         STM32 根据区域编号自行映射实际地图坐标, MOVE_ABS 只发索引。
+        连发10帧防丢包 (间隔50ms)
         """
-        cmd = String()
-        cmd.data = f'MOVE_ABS {zone_id}'
-        self.pub_serial_cmd.publish(cmd)
+        for i in range(10):
+            cmd = String()
+            cmd.data = f'MOVE_ABS {zone_id}'
+            self.pub_serial_cmd.publish(cmd)
+            time.sleep(0.05)
         self._car_reached = False
         self._nav_start_time = time.time()
         zone_names = {0: '起点', 1: '二维码区', 2: '原料区', 3: '粗加工区', 4: '暂存区'}
@@ -563,15 +568,12 @@ class TaskManagerNode(Node):
     def _reset_crane(self):
         """重置塔吊完成标志 (进入抓取/放置动作前调用)"""
         self._crane_done = False
-        cmd = String()
-        cmd.data = 'RESET_CRANE'
-        self.pub_serial_cmd.publish(cmd)
 
     def _send_car_turntable(self, ring_pos):
         """发送CAR_TURNTABLE指令, 连发10帧防丢包 (间隔50ms)"""
         for i in range(10):
             cmd = String()
-            cmd.data = f'CAR_TURNTABLE {ring_pos}'
+            cmd.data = f'CAR_TURNTABLE {ring_pos}' #要放置的环数
             self.pub_serial_cmd.publish(cmd)
             time.sleep(0.05)
 
@@ -620,7 +622,7 @@ class TaskManagerNode(Node):
         oy = self._ring_offset['offset_y']
         dist = self._ring_offset['distance']
 
-        if dist < self.vision_center_threshold:
+        if dist < self.vision_center_threshold:   ##可能加一个三环的判定
             return True
 
         # 发送补偿
@@ -1094,53 +1096,36 @@ class TaskManagerNode(Node):
 
     def _handle_grab(self):
         """执行抓取动作 (批次1/2共用, 场地转盘->车上)
-        夹爪关闭后等待STM32塔吊完毕信号再切换状态
+        夹爪由下位机自己控制, 上位机只等crane_done信号确认
         """
-        elapsed = time.time() - self.action_time
-
-        if elapsed < self.grab_delay * 0.5:
-            cmd = String()
-            cmd.data = 'SERVO 1 255.0'
-            self.pub_serial_cmd.publish(cmd)
-            self._publish_status(
-                f'b{self.current_batch}_grab: '
-                f'#{self.current_material_idx+1} closing gripper (micro)'
-            )
-        elif elapsed < self.grab_delay:
-            cmd = String()
-            cmd.data = 'SERVO 1 263.0'
-            self.pub_serial_cmd.publish(cmd)
-            self._publish_status(
-                f'b{self.current_batch}_grab: '
-                f'#{self.current_material_idx+1} closing gripper (full)'
-            )
-        elif not self._crane_done:
+        if not self._crane_done:
             self._publish_status(
                 f'b{self.current_batch}_grab: '
                 f'#{self.current_material_idx+1} waiting crane_done...'
             )
-        else:
-            if self._picking_rings:
-                self.current_material_idx += 1
-                self._picking_rings = False
-                batch_label = 2 if self._picking_batch2 else 1
-                self.get_logger().info(
-                    f'取回圆环 #{self.current_material_idx}/3 完成 '
-                    f'(批次{batch_label})'
-                )
-                if self._picking_batch2:
-                    self.state = STATE_PICK_RINGS2
-                else:
-                    self.state = STATE_PICK_RINGS
+            return
+
+        if self._picking_rings:
+            self.current_material_idx += 1
+            self._picking_rings = False
+            batch_label = 2 if self._picking_batch2 else 1
+            self.get_logger().info(
+                f'取回圆环 #{self.current_material_idx}/3 完成 '
+                f'(批次{batch_label})'
+            )
+            if self._picking_batch2:
+                self.state = STATE_PICK_RINGS2
             else:
-                self.get_logger().info(
-                    f'批次{self.current_batch} '
-                    f'第{self.current_material_idx+1}个物料抓取完成'
-                )
-                if self.current_batch == 1:
-                    self.state = STATE_B1_NEXT
-                else:
-                    self.state = STATE_B2_NEXT
+                self.state = STATE_PICK_RINGS
+        else:
+            self.get_logger().info(
+                f'批次{self.current_batch} '
+                f'第{self.current_material_idx+1}个物料抓取完成'
+            )
+            if self.current_batch == 1:
+                self.state = STATE_B1_NEXT
+            else:
+                self.state = STATE_B2_NEXT
 
     def _handle_next_material(self):
         """切换下一个物料或进入放置阶段 (批次1/2共用)"""
@@ -1273,12 +1258,14 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正
+        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
-                cmd2 = String()
-                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                self.pub_serial_cmd.publish(cmd2)
+                for j in range(3):
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    time.sleep(0.05)
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
@@ -1428,12 +1415,14 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正
+        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
-                cmd2 = String()
-                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                self.pub_serial_cmd.publish(cmd2)
+                for j in range(3):
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    time.sleep(0.05)
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
@@ -1534,12 +1523,14 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正
+        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
-                cmd2 = String()
-                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                self.pub_serial_cmd.publish(cmd2)
+                for j in range(3):
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    time.sleep(0.05)
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
@@ -1686,12 +1677,14 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正
+        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
-                cmd2 = String()
-                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                self.pub_serial_cmd.publish(cmd2)
+                for j in range(3):
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    time.sleep(0.05)
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
@@ -1795,12 +1788,14 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正
+        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
-                cmd2 = String()
-                cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                self.pub_serial_cmd.publish(cmd2)
+                for j in range(3):
+                    cmd2 = String()
+                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
+                    self.pub_serial_cmd.publish(cmd2)
+                    time.sleep(0.05)
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(

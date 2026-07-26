@@ -15,7 +15,7 @@ STM32 串口通信协议 - AGV底盘控制
   0x61 - 车体旋转
   0x71 - LED控制
   0x41 - 舵机控制
-  0x42 - Car_Turntable 车上小转盘旋转(槽位1/2/3)
+  0x42 - Car_Turntable 目标环数(槽位1/2/3)
 
 接收 (4字节):
   0x39 0xFF 0xFF 0x39 → 移动到位
@@ -383,10 +383,6 @@ class STM32Protocol:
                 return False
             time.sleep(0.01)
         return True
-
-    def reset_crane_done(self):
-        """重置塔吊完成标志 (在开始抓取/放置动作前调用)"""
-        self.is_crane_done = False
 
     def wait_for_crane(self, timeout=10.0):
         """阻塞等待抓取/放置完毕"""
