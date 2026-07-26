@@ -34,7 +34,7 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 
 | 模块 | 功能 |
 |------|------|
-| serial_protocol.py | STM32 串口协议（9 字节定长帧，115200 波特率） |
+| serial_protocol.py | STM32 串口协议（9 字节定长帧 + 二维码原始ASCII，115200 波特率） |
 | material_detector.py | 物料颜色识别（HSV 阈值 + 轮廓检测，6 色） |
 | ring_detector.py | 同心圆环检测（HoughCircles + 同心圆过滤 + 颜色识别） |
 | qr_detector.py | 二维码扫码（OpenCV 快速 + 透视变换深度管线） |
@@ -45,7 +45,7 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 
 ## STM32 串口协议
 
-### 帧格式（上位机 → STM32，固定 9 字节）
+### 9字节帧格式（上位机 → STM32，固定 9 字节）
 
 ```
 字节位置:  [0]     [1]        [2]  [3]  [4]  [5]  [6]  [7]    [8]
@@ -53,7 +53,22 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 固定值:    0x39    见下表      小端序 (Little-Endian)           0xFF
 ```
 
-### 各指令载荷详解
+### 9字节帧指令列表
+
+| 功能码 | 名称 | 说明 |
+|--------|------|------|
+| 0x21 | CarMove_Abs | 绝对坐标移动 |
+| 0x22 | CarMove_Rel | 相对坐标移动 |
+| 0x31 | Circle_Centre | 视觉偏移微调(mm) |
+| 0x32 | Pos_Cali | 位置校准 |
+| 0x33 | RawData | 三维坐标(mm, 物料检测用) |
+| 0x41 | Servo | 舵机控制(夹爪) |
+| 0x42 | Car_Turntable | 车上小转盘选槽位(1/2/3) |
+| 0x51 | Clear_Gyro | 清除陀螺仪误差 |
+| 0x61 | Rotate | 车体旋转 |
+| 0x71 | LED | LED控制 |
+
+### 9字节帧各指令载荷详解
 
 #### 0x21 CarMove_Abs — 绝对坐标移动
 
@@ -72,7 +87,7 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 
 载荷结构与 0x21 完全相同，但 x/y 为相对位移量。
 
-#### 0x31 Circle_Centre_Send — 视觉偏移微调
+#### 0x31 Circle_Centre — 视觉偏移微调
 
 ```
 [0x39][0x31][ ox_lo ox_hi | oy_lo oy_hi | 0x00 | 0x00 ][0xFF]
@@ -81,10 +96,10 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| offset_x | int16 LE | X 偏移 = 像素偏移 × 10（放大 10 倍提高精度） |
-| offset_y | int16 LE | Y 偏移 = 像素偏移 × 10 |
+| offset_x | int16 LE | X 偏移 (mm) |
+| offset_y | int16 LE | Y 偏移 (mm) |
 
-上位机每 20ms 发送一次最新偏移，下位机需实时响应。偏移为 0 时表示已对准。
+上位机每 30Hz 发送一次最新偏移，下位机需实时响应。偏移为 0 时表示已对准。
 
 #### 0x32 位置校准
 
@@ -158,6 +173,49 @@ uint8       ← uint16 LE →
 [0x39][0x71][ on_off | 0x00 × 5 ][0xFF]
 ```
 
+### 二维码协议（原始 ASCII 格式）
+
+二维码字符串长度超过 9 字节帧的 6 字节载荷限制，因此使用独立通道 **原始 ASCII 发送**。
+
+#### 格式
+
+```
+上位机发送: "QR:452+321+254+312\n"
+             │    └────────────┘ │
+             │         └─ 二维码原始字符串 (15字符)
+             └───────────── "QR:" 前缀, STM32 检测到后进入接收模式
+                            '\n' 结束符
+```
+
+#### STM32 接收逻辑
+
+1. UART 接收中断检测到 `'Q'` → 进入 `QR_WAITING_COLON` 状态
+2. 继续收到 `'R'` → 等待 `':'`
+3. 收到 `':'` → 进入 `QR_READING` 状态，开始缓存后续 ASCII 字符
+4. 收到 `'\n'` → 结束接收，设置 `new_data = 1` 标志
+5. 主循环轮询 `new_data`，将 `buf` 中的内容显示到屏幕
+
+#### 示例
+
+```
+上位机发送: QR:452+321+254+312\n
+STM32 收到的字节: [0x51][0x52][0x3A][0x34][0x35][0x32][0x2B][0x33][0x32][0x31][0x2B][0x32][0x35][0x34][0x2B][0x33][0x31][0x32][0x0A]
+                  Q     R     :     4     5     2     +     3     2     1     +     2     5     4     +     3     1     2    \n
+```
+
+#### 与 9 字节帧的兼容性
+
+二维码原始数据不包含 `0x39`（帧头），且前缀以 `Q` 开头，不会与字节帧的 `0x39` 帧头冲突。两者共用同一串口，互不干扰。
+
+### 指令码发送规则
+
+同一时刻只发一种指令码，不混发：
+
+- **物块抓取**（转盘）：发 RAWDATA（3D 坐标 mm）
+- **圆环微调**（粗加工区/暂存区）：发 CIRCLE_CENTRE（2D 偏移 mm）
+- **二维码显示**（扫码成功后）：发 QRCODE（原始 ASCII）
+- serial_bridge 纯转发，不自动发送任何指令
+
 ### 响应帧（STM32 → 上位机，固定 4 字节）
 
 ```
@@ -191,13 +249,14 @@ STM32 完成后回传: 39 FF FF 39
 发送: 39 31 99 00 A9 FF 00 00 FF
 ```
 
-### 指令码发送规则
+上位机发送二维码任务码到 STM32 屏幕显示：
 
-同一时刻只发一种指令码，不混发：
-
-- **物块抓取**（转盘）：发 RAWDATA（3D 坐标 mm）
-- **圆环微调**（粗加工区/暂存区）：发 CIRCLE_CENTRE（2D 偏移 mm）
-- serial_bridge 纯转发，不自动发送任何指令
+```
+发送: QR:452+321+254+312\n
+      │ └───────────────┘│
+      └─ 原始ASCII, 不走帧封装
+STM32 接收: 检测 "QR:" 前缀, 提取内容, 显示到屏幕
+```
 
 ## 比赛流程（状态机）
 
@@ -224,10 +283,11 @@ STM32 完成后回传: 39 FF FF 39
 1. 发送 CAR_TURNTABLE {ring_pos} 告诉 STM32 操作第几个环位（1/2/3）
 2. 开启 ring_detect_node 检测同心圆环
 3. 检测到偏移后，每 30Hz 发送 CIRCLE_CENTRE (mm) 给 STM32 PID 微调
-4. 偏移小于阈值 → 判定对准
-5. 偏航角超 2 度 → 发送 ROTATE 修正角度
-6. 关闭 ring_detect_node，进入放置/取回动作
-7. 放置/取回动作完成后等待 crane_done 信号确认，再切换到下一个
+4. 视野中可见环数自动选择：1环用单环质心，2环用总体质心(中点)，3环用目标环
+5. 两环可见时自动计算两环连线角度作为 yaw，用于 ROTATE 修正
+6. 偏航角超 5 度 → 发送 ROTATE 修正角度
+7. 关闭 ring_detect_node，进入放置/取回动作
+8. 放置/取回动作完成后等待 crane_done 信号确认，再切换到下一个
 
 未检测到时 ring_detect_node 发布 NaN，task_manager 收到 NaN 重置状态不发指令。
 
@@ -240,11 +300,22 @@ STM32 完成后回传: 39 FF FF 39
 3. coord_converter 将像素坐标转为 mm 坐标（利用物料已知直径 50mm 估算深度）
 4. detection_filter 平滑 mm 坐标（指数加权移动平均，防抖）
 5. 每 30Hz 发送 RAWDATA (x, y, z) mm 给 STM32
-6. 连续 5 帧偏移小于阈值 → 判定对准
-7. 等待 car_reached → 发送 SERVO 闭合夹爪 → 等待 crane_done 确认抓取完毕
+6. 发送 RAWDATA 后直接判定对准（物料已在 WAIT_TT 阶段视觉居中）
+7. 发送 SERVO 闭合夹爪 → 等待 crane_done 确认抓取完毕
 8. 切换下一个物料，循环直到 3 个抓完
 
 颜色判定：任务码指定每批 3 个颜色编号，只检测目标颜色的物块。
+
+## 二维码解析格式
+
+任务码格式：`"452+321+254+312"`（4组3位数，用 `+` 连接）
+
+| 组 | 含义 |
+|----|------|
+| batch1_colors(452) | 批次1的3个物料颜色编号 |
+| batch1_positions(321) | 批次1的3个放置位置(环号) |
+| batch2_colors(254) | 批次2的3个物料颜色编号 |
+| batch2_positions(312) | 批次2的3个放置位置(环号) |
 
 ## 环境依赖
 
