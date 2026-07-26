@@ -21,6 +21,12 @@ STM32 串口通信协议 - AGV底盘控制
   0x39 0xFF 0xFF 0x39 → 移动到位
   0x40 0xFF 0xFF 0x40 → 旋转到位
   0x43 0xFF 0xFF 0x43 → 抓取/放置完毕 (塔吊动作完成)
+
+特殊指令 (原始ASCII格式, 不走帧封装):
+  "QR:文本内容\n" → 二维码任务码, 用于STM32屏幕显示
+    上位机发送: stm32.send_qrcode("452+321+254+312")
+    STM32接收: UART中断检测到 "QR:" 前缀, 提取后续内容到屏幕显示
+    注意: 使用原始ASCII发送而非9字节帧, 因为字符串长度超过6字节载荷限制
 """
 
 import struct
@@ -197,6 +203,24 @@ class STM32Protocol:
                 self._connected = False
                 return False
 
+    def _send_raw(self, data):
+        """
+        发送原始数据 (不经过帧封装)
+
+        :param data: bytes 数据
+        """
+        if not self.is_connected:
+            return False
+        with self._lock:
+            try:
+                self._serial.write(data)
+                self._serial.flush()
+                return True
+            except serial.SerialException as e:
+                print(f"[串口] 发送原始数据失败: {e}")
+                self._connected = False
+                return False
+
     # ========== 高层指令接口 ==========
 
     def car_move_abs(self, x_mm, y_mm, time_ds=50):
@@ -309,6 +333,18 @@ class STM32Protocol:
         payload += struct.pack('<H', angle_int)
         payload += bytes([0x00, 0x00, 0x00])
         return self._send_frame(self.CMD_SERVO, payload)
+
+    def send_qrcode(self, text):
+        """
+        发送二维码任务码到STM32屏幕显示
+
+        以原始ASCII格式发送, 格式: "QR:文本内容\n"
+        STM32的UART接收中断检测到 "QR:" 前缀后提取内容显示在屏幕上。
+
+        :param text: 二维码原始字符串, 例如 "452+321+254+312"
+        """
+        data = f'QR:{text}\n'.encode('ascii', errors='ignore')
+        return self._send_raw(data)
 
     def wait_for_car(self, timeout=10.0):
         """阻塞等待移动到位"""

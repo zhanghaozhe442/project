@@ -144,6 +144,12 @@ class SerialBridgeNode(Node):
                 self.stm32.reset_crane_done()
                 self.get_logger().info('重置塔吊完成标志')
 
+            elif cmd == 'QRCODE' and len(parts) >= 2:
+                # 提取 "QRCODE " 后面的全部内容
+                qr_text = msg.data[7:].strip()
+                self.stm32.send_qrcode(qr_text)
+                self.get_logger().info(f'发送二维码任务码: {qr_text}')
+
             elif cmd == 'CONNECT':
                 self._connect()
 

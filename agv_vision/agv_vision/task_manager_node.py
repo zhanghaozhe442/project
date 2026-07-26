@@ -389,6 +389,12 @@ class TaskManagerNode(Node):
             f'第一个目标={target_name}({self.target_color_id})'
         )
 
+        # 发送任务码到STM32屏幕显示
+        cmd = String()
+        cmd.data = f'QRCODE {msg.data}'
+        self.pub_serial_cmd.publish(cmd)
+        self.get_logger().info(f'已发送任务码到下位机: {msg.data}')
+
         # 导航到原料区(转盘), 到达后开始检测
         self._send_navigate(2)
         self.state = STATE_GOTO_MATERIAL
@@ -424,7 +430,11 @@ class TaskManagerNode(Node):
         消息格式:
           [0-3]: 质心 x, y, dist, yaw
           [4-9]: ring1_x, ring1_y, ring2_x, ring2_y, ring3_x, ring3_y (三环模式)
-        当 _target_ring_pos 有效且三环数据存在时, 选用目标环的偏移。
+
+        根据视野中可见环的数量自动选择偏移和yaw:
+          - 1环: 用该环单独质心 + ring_detect提供的yaw
+          - 2环: 用总体质心(msg.data[0:2]) + 两环连线自行计算yaw
+          - 3环: 用_target_ring_pos选的目标环 + ring_detect提供的yaw
         """
         if not self._ring_detect_enabled:
             return
@@ -434,14 +444,49 @@ class TaskManagerNode(Node):
                 self._ring_aligned = False
                 return
 
-            # 默认用质心
+            # 默认用质心 (msg.data[0:2])
             ox, oy = msg.data[0], msg.data[1]
 
-            # 三环模式 + 指定了目标环 → 选对应环的偏移
-            if len(msg.data) >= 10 and self._target_ring_pos in (1, 2, 3):
-                idx = 4 + (self._target_ring_pos - 1) * 2
-                if not math.isnan(msg.data[idx]):
-                    ox, oy = msg.data[idx], msg.data[idx + 1]
+            # 统计有几个环可见
+            valid_rings = []
+            for i in range(3):
+                idx = 4 + i * 2
+                if len(msg.data) >= idx + 2 and not math.isnan(msg.data[idx]):
+                    valid_rings.append(i + 1)
+
+            if len(valid_rings) == 2:
+                # == 两环模式 ==
+                # 位置: 用总体质心 (msg.data[0:2])
+                ox, oy = msg.data[0], msg.data[1]
+
+                # yaw: 用两环连线自行计算 (覆盖ring_detect的yaw)
+                centers = []
+                for i in range(3):
+                    idx = 4 + i * 2
+                    if len(msg.data) >= idx + 2 and not math.isnan(msg.data[idx]):
+                        centers.append((msg.data[idx], msg.data[idx + 1]))
+                if len(centers) >= 2:
+                    dx = centers[1][0] - centers[0][0]
+                    dy = centers[1][1] - centers[0][1]
+                    self._yaw_angle = math.degrees(math.atan2(dy, dx))
+
+            elif len(valid_rings) >= 3:
+                # == 三环模式 + 指定了目标环 → 选对应环的偏移 (原逻辑, 不动) ==
+                if len(msg.data) >= 10 and self._target_ring_pos in (1, 2, 3):
+                    idx = 4 + (self._target_ring_pos - 1) * 2
+                    if not math.isnan(msg.data[idx]):
+                        ox, oy = msg.data[idx], msg.data[idx + 1]
+                # yaw: 用 ring_detect 提供的
+                if len(msg.data) >= 4 and not math.isnan(msg.data[3]):
+                    self._yaw_angle = msg.data[3]
+            else:
+                # == 单环模式 (原逻辑) ==
+                if len(msg.data) >= 10 and self._target_ring_pos in (1, 2, 3):
+                    idx = 4 + (self._target_ring_pos - 1) * 2
+                    if not math.isnan(msg.data[idx]):
+                        ox, oy = msg.data[idx], msg.data[idx + 1]
+                if len(msg.data) >= 4 and not math.isnan(msg.data[3]):
+                    self._yaw_angle = msg.data[3]
 
             dist = math.sqrt(ox ** 2 + oy ** 2)
             self._ring_offset = {
@@ -450,8 +495,6 @@ class TaskManagerNode(Node):
                 'distance': dist,
             }
             self._ring_aligned = dist < self.approach_threshold
-        if len(msg.data) >= 4 and not math.isnan(msg.data[3]):
-            self._yaw_angle = msg.data[3]
 
     # ================================================================
     #                        导航辅助
