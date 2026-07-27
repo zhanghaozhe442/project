@@ -2,31 +2,25 @@
 """
 STM32 串口通信协议 - AGV底盘控制
 
-帧格式 (固定9字节):
-  [0x39] [功能码] [载荷6字节] [0xFF]
+帧格式说明:
 
-支持的功能码:
-  0x21 - CarMove_Abs 绝对移动
-  0x22 - CarMove_Rel 相对移动
-  0x31 - Circle_Centre_Send 发送圆心偏移(mm, 用于微调)
-  0x32 - Start/Stop位置校准
-  0x33 - RawData 发送三维坐标(x,y,z mm, 物料检测用)
-  0x51 - 清除陀螺仪误差
-  0x61 - 车体旋转
-  0x71 - LED控制
-  0x41 - 舵机控制
-  0x42 - Car_Turntable 目标环数(槽位1/2/3)
+=== 指令帧 (上位机 → STM32) ===
 
-接收 (4字节):
-  0x39 0xFF 0xFF 0x39 → 移动到位
-  0x40 0xFF 0xFF 0x40 → 旋转到位
-  0x43 0xFF 0xFF 0x43 → 抓取/放置完毕 (塔吊动作完成)
+普通指令帧 (固定10字节):
+  [0x39] [功能码] [载荷6字节] [XOR校验] [0xFF]
+   帧头    1B       6B         1B      帧尾
 
-特殊指令 (原始ASCII格式, 不走帧封装):
-  "QR:文本内容\n" → 二维码任务码, 用于STM32屏幕显示
-    上位机发送: stm32.send_qrcode("452+321+254+312")
-    STM32接收: UART中断检测到 "QR:" 前缀, 提取后续内容到屏幕显示
-    注意: 使用原始ASCII发送而非9字节帧, 因为字符串长度超过6字节载荷限制
+二维码帧 (变长, 最大64字节):
+  [0x3A] [0x81] [数据长度] [数据区] [XOR校验] [0xFF]
+   帧头    固定    N字节     1B       1B      帧尾
+
+XOR校验: 从功能码/帧类型到数据区末尾所有字节的异或和
+
+=== 响应帧 (STM32 → 上位机) ===
+
+移动到位:   [0x39] [0xFF] [0xFF] [0x39]
+旋转到位:   [0x40] [0xFF] [0xFF] [0x40]
+抓取/放置:  [0x43] [0xFF] [0xFF] [0x43]
 """
 
 import struct
@@ -39,8 +33,9 @@ class STM32Protocol:
     """STM32底盘串口通信"""
 
     # 帧标识
-    FRAME_HEAD = 0x39
-    FRAME_TAIL = 0xFF
+    FRAME_HEAD = 0x39          # 普通指令帧头
+    QR_FRAME_HEAD = 0x3A       # 二维码帧头
+    FRAME_TAIL = 0xFF          # 帧尾
 
     # 功能码
     CMD_SERVO = 0x41
@@ -52,7 +47,9 @@ class STM32Protocol:
     CMD_RAWDATA = 0x33
     CMD_CLEAR_GYRO = 0x51
     CMD_ROTATE = 0x61
+    CMD_CRANE_EXECUTE = 0x44
     CMD_LED = 0x71
+    CMD_QRCODE = 0x81          # 二维码专用功能码
 
     # 接收响应
     RESP_MOVE_DONE = bytes([0x39, 0xFF, 0xFF, 0x39])
@@ -119,6 +116,14 @@ class STM32Protocol:
     def is_connected(self):
         return self._connected and self._serial and self._serial.is_open
 
+    @staticmethod
+    def _calc_xor(data_bytes):
+        """异或校验: 所有字节异或"""
+        csum = 0
+        for b in data_bytes:
+            csum ^= b
+        return csum & 0xFF
+
     def _start_rx_thread(self):
         """启动接收线程"""
         self._rx_running = True
@@ -170,7 +175,9 @@ class STM32Protocol:
 
     def _send_frame(self, func_code, payload_bytes):
         """
-        发送9字节帧
+        发送10字节帧 (含XOR校验)
+
+        格式: [0x39] [功能码] [6字节载荷] [XOR] [0xFF]
 
         :param func_code: 功能码 (1字节)
         :param payload_bytes: 载荷 (6字节，不足补0)
@@ -179,7 +186,7 @@ class STM32Protocol:
             return False
 
         # 构造帧
-        frame = bytearray(9)
+        frame = bytearray(10)
         frame[0] = self.FRAME_HEAD
         frame[1] = func_code
 
@@ -191,7 +198,10 @@ class STM32Protocol:
             else:
                 frame[2 + i] = 0x00
 
-        frame[8] = self.FRAME_TAIL
+        # XOR校验: 从功能码到载荷末尾
+        xor_data = frame[1:8]  # 功能码 + 6字节载荷
+        frame[8] = self._calc_xor(xor_data)
+        frame[9] = self.FRAME_TAIL
 
         with self._lock:
             try:
@@ -205,7 +215,7 @@ class STM32Protocol:
 
     def _send_raw(self, data):
         """
-        发送原始数据 (不经过帧封装)
+        发送原始数据 (不经过帧封装, 仅保留作兼容)
 
         :param data: bytes 数据
         """
@@ -321,6 +331,20 @@ class STM32Protocol:
         payload = bytes([0x01 if on else 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
         return self._send_frame(self.CMD_LED, payload)
 
+    def crane_execute(self, action):
+        """
+        发送指令触发STM32执行塔吊抓取/放置动作
+
+        微调完成后调用, STM32收到后执行夹爪+升降动作。
+        动作完成后回传 0x43 响应。
+
+        :param action: 0=放置(张开夹爪放下), 1=抓取(闭合夹爪提起)
+        """
+        self.is_crane_done = False
+        payload = bytes([action & 0xFF])
+        payload += bytes(5)
+        return self._send_frame(self.CMD_CRANE_EXECUTE, payload)
+
     def car_move_to_zone(self, zone_id):
         """
         根据区域索引导航到地图指定位置
@@ -358,13 +382,41 @@ class STM32Protocol:
         """
         发送二维码任务码到STM32屏幕显示
 
-        以原始ASCII格式发送, 格式: "QR:文本内容\n"
-        STM32的UART接收中断检测到 "QR:" 前缀后提取内容显示在屏幕上。
+        使用独立的二维码帧格式:
+          [0x3A] [0x81] [数据长度] [数据区] [XOR] [0xFF]
 
         :param text: 二维码原始字符串, 例如 "452+321+254+312"
         """
-        data = f'QR:{text}\n'.encode('ascii', errors='ignore')
-        return self._send_raw(data)
+        if not self.is_connected:
+            return False
+
+        data_bytes = text.encode('ascii', errors='ignore')
+        data_len = len(data_bytes)
+
+        if data_len > 60:
+            print(f"[串口] 二维码数据过长 ({data_len}), 截断到60字节")
+            data_bytes = data_bytes[:60]
+            data_len = 60
+
+        # 构造二维码帧
+        frame = bytearray(5 + data_len)  # 头 + 功能码 + 长度 + 数据 + XOR + 尾
+        frame[0] = self.QR_FRAME_HEAD    # 0x3A
+        frame[1] = self.CMD_QRCODE       # 0x81
+        frame[2] = data_len & 0xFF       # 数据长度
+        frame[3:3 + data_len] = data_bytes  # 数据区
+        xor_data = frame[1:3 + data_len]  # 功能码 + 长度 + 数据
+        frame[3 + data_len] = self._calc_xor(xor_data)  # XOR校验
+        frame[4 + data_len] = self.FRAME_TAIL  # 0xFF
+
+        with self._lock:
+            try:
+                self._serial.write(frame)
+                self._serial.flush()
+                return True
+            except serial.SerialException as e:
+                print(f"[串口] 发送二维码数据失败: {e}")
+                self._connected = False
+                return False
 
     def wait_for_car(self, timeout=10.0):
         """阻塞等待移动到位"""

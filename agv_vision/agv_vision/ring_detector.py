@@ -125,6 +125,8 @@ class RingDetector:
                 'circles': list,      # 所有检测到的圆 [(x,y,r), ...]
                 'yaw_angle': float,   # 偏航角(度), 正=右偏
                 'centers_3': list,    # 三个环的圆心 [(x,y), ...] 按x排序
+                'centers_2': list,    # 两个环的圆心 [(x,y), ...] 按x排序(两环模式)
+                'colors_2': list,     # 两个环的颜色(两环模式)
             }
         """
         result = {
@@ -187,6 +189,12 @@ class RingDetector:
         if len(ring_groups) >= 3:
             return self._process_three_rings(
                 frame, ring_groups[:3], detect_color, result
+            )
+
+        # --- 两环模式 ---
+        if len(ring_groups) == 2:
+            return self._process_two_rings(
+                frame, ring_groups[:2], detect_color, result
             )
 
         # --- 单环退化模式 ---
@@ -298,6 +306,79 @@ class RingDetector:
             'yaw_angle': float(angle),
             'centers_3': sorted_centers,
             'colors_3': sorted_colors,
+        })
+
+        return result
+
+    def _process_two_rings(self, frame, ring_groups, detect_color, result):
+        """
+        两环模式: 取2个环目标的圆心，以两环圆心中点作为位置基准，
+        并用两环连线计算偏航角。
+
+        圆心按 x 坐标排序: left, right。
+        偏航角 = atan2(right.y - left.y, right.x - left.x)，
+        水平时 angle=0，正值表示车体右偏(顺时针)。
+        """
+        centers = []
+        all_circles = []
+        colors_2 = []
+
+        for group in ring_groups:
+            largest = max(group, key=lambda c: c[2])
+            cx, cy, r = largest
+            all_circles.extend(group)
+
+            if detect_color and self.color_detect:
+                color = self._detect_ring_color(frame, cx, cy, r)
+                if color == 'blue':
+                    cx += self.blue_offset_x
+                    cy += self.blue_offset_y
+                colors_2.append(color)
+            else:
+                colors_2.append('unknown')
+
+            centers.append((float(cx), float(cy)))
+
+        # 按 x 坐标排序: left, right
+        indexed = sorted(enumerate(centers), key=lambda p: p[1][0])
+        sorted_centers = [p[1] for p in indexed]
+        sorted_colors = [colors_2[p[0]] for p in indexed]
+
+        left, right = sorted_centers
+
+        # 两环圆心中点 (作为位置偏移基准)
+        mid_x = (left[0] + right[0]) / 2.0
+        mid_y = (left[1] + right[1]) / 2.0
+
+        offset_x = mid_x - self.center_x
+        offset_y = mid_y - self.center_y
+        distance = math.sqrt(offset_x ** 2 + offset_y ** 2)
+
+        # 偏航角: 左→右 连线与水平线的夹角
+        angle = self._compute_angle(left, right)
+
+        max_r = max(c[2] for group in ring_groups for c in group)
+        min_r = min(c[2] for group in ring_groups for c in group)
+
+        # 更新稳定性 (含角度)
+        self._update_stability(mid_x, mid_y, max_r, angle)
+
+        result.update({
+            'detected': True,
+            'center_x': mid_x,
+            'center_y': mid_y,
+            'radius': float(max_r),
+            'min_radius': float(min_r),
+            'offset_x': float(offset_x),
+            'offset_y': float(offset_y),
+            'distance': float(distance),
+            'ring_count': 2,
+            'color': sorted_colors[0],  # 左环颜色
+            'stable': self._stable,
+            'circles': all_circles,
+            'yaw_angle': float(angle),
+            'centers_2': sorted_centers,
+            'colors_2': sorted_colors,
         })
 
         return result
@@ -545,6 +626,8 @@ class RingDetector:
         # --- 三环模式可视化 ---
         centers_3 = result.get('centers_3', [])
         colors_3 = result.get('colors_3', [])
+        centers_2 = result.get('centers_2', [])
+        colors_2 = result.get('colors_2', [])
 
         if len(centers_3) == 3:
             # 绘制三个环的圆心 (不同颜色标记)
@@ -568,6 +651,34 @@ class RingDetector:
                 cv2.line(frame, p1, p2, (255, 255, 255), 2)
 
             # 角度指示线 (从质心向右延伸, 倾斜角度=yaw_angle)
+            cx_q, cy_q = result['center_x'], result['center_y']
+            angle_rad = math.radians(result.get('yaw_angle', 0.0))
+            line_len = 80
+            end_x = int(cx_q + line_len * math.cos(angle_rad))
+            end_y = int(cy_q + line_len * math.sin(angle_rad))
+            cv2.line(frame, (int(cx_q), int(cy_q)), (end_x, end_y),
+                     (0, 0, 255), 2)
+
+        elif len(centers_2) == 2:
+            # 绘制两个环的圆心 (L/R 标签)
+            ring_colors_draw = [
+                colors_draw.get(c, (255, 255, 0)) for c in colors_2
+            ] if len(colors_2) == 2 else [(0, 255, 255)] * 2
+
+            for i, (px, py) in enumerate(centers_2):
+                ix, iy = int(px), int(py)
+                cv2.circle(frame, (ix, iy), 5, ring_colors_draw[i], -1)
+                label = ['L', 'R'][i]
+                cv2.putText(frame, label, (ix + 8, iy - 5),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                            ring_colors_draw[i], 1)
+
+            # 连线: left → right
+            p1 = (int(centers_2[0][0]), int(centers_2[0][1]))
+            p2 = (int(centers_2[1][0]), int(centers_2[1][1]))
+            cv2.line(frame, p1, p2, (255, 255, 255), 2)
+
+            # 角度指示线 (从中点向右延伸, 倾斜角度=yaw_angle)
             cx_q, cy_q = result['center_x'], result['center_y']
             angle_rad = math.radians(result.get('yaw_angle', 0.0))
             line_len = 80
@@ -601,7 +712,8 @@ class RingDetector:
                     (10, info_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (255, 255, 255), 1)
 
-        if result.get('yaw_angle', 0.0) != 0.0 or len(centers_3) == 3:
+        if (result.get('yaw_angle', 0.0) != 0.0
+                or len(centers_3) == 3 or len(centers_2) == 2):
             info_y += 25
             angle_color = (0, 255, 0) if abs(result['yaw_angle']) < 3.0 \
                 else (0, 0, 255)

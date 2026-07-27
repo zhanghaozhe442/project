@@ -569,6 +569,74 @@ class TaskManagerNode(Node):
         """重置塔吊完成标志 (进入抓取/放置动作前调用)"""
         self._crane_done = False
 
+    def _approach_by_material(self, target_color):
+        """
+        基于物料颜色检测的视觉微调 (替代ring_detect)
+        用于粗加工区取回和暂存区码垛时检测物块而非圆环。
+
+        :param target_color: 目标颜色编号 (1-6)
+        :return: True=微调完成, False=仍在微调中或未检测到
+        """
+        # 微调超时保护
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn(f'material_approach 微调超时，跳过')
+            return True  # 超时强制完成
+
+        if self._current_frame is None:
+            return False
+
+        target = self.material_detector.find_target(self._current_frame, target_color)
+        if target is None:
+            self._publish_status(
+                f'material_approach: looking for color {target_color}...'
+            )
+            return False
+
+        # 像素→mm (利用物料已知直径50mm估算深度)
+        mm_result = self.coord_converter.material_contour_to_mm(
+            target['contour'],
+            self.material_detector.center_x,
+            self.material_detector.center_y,
+        )
+        if mm_result is None:
+            return False
+
+        x_mm, y_mm, _ = mm_result
+        dist = math.sqrt(x_mm ** 2 + y_mm ** 2)
+
+        # 发送CIRCLE_CENTRE给STM32微调
+        self._car_reached = False
+        cmd = String()
+        cmd.data = f'CIRCLE_CENTRE {x_mm:.1f} {y_mm:.1f}'
+        self.pub_serial_cmd.publish(cmd)
+
+        self._publish_status(
+            f'material_approach: color={target_color} '
+            f'd={dist:.1f}mm'
+        )
+
+        # 判断是否对准
+        aligned = dist < self.approach_threshold
+        if aligned:
+            self.get_logger().info(
+                f'物料对齐完成, color={target_color}, '
+                f'd={dist:.1f}mm'
+            )
+        return aligned
+
+    def _send_crane_execute(self, action):
+        """发送CRANE_EXECUTE指令触发STM32执行塔吊动作, 连发10帧防丢包 (间隔50ms)
+
+        :param action: 0=放置, 1=抓取
+        """
+        for i in range(10):
+            cmd = String()
+            cmd.data = f'CRANE_EXECUTE {action}'
+            self.pub_serial_cmd.publish(cmd)
+            time.sleep(0.05)
+
     def _send_car_turntable(self, ring_pos):
         """发送CAR_TURNTABLE指令, 连发10帧防丢包 (间隔50ms)"""
         for i in range(10):
@@ -1088,7 +1156,7 @@ class TaskManagerNode(Node):
             f'(x={x_mm:.1f}, y={y_mm:.1f}, z={z_mm:.0f}mm)'
         )
         self.action_time = time.time()
-        self._reset_crane()
+        self._send_crane_execute(1)
         if self.current_batch == 1:
             self.state = STATE_B1_GRAB
         else:
@@ -1285,12 +1353,12 @@ class TaskManagerNode(Node):
             )
             return
 
-        # 微调+角度修正全部完成
+        # 微调+角度修正全部完成, 发CRANE_EXECUTE触发STM32执行放置
         self._set_ring_detect(False)
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._reset_crane()
+        self._send_crane_execute(0)
         if self.current_batch == 1:
             self.state = STATE_P1_DO
         else:
@@ -1354,100 +1422,48 @@ class TaskManagerNode(Node):
 
     def _handle_pick_rings(self):
         """
-        取回圆环上的物块 (批次1) - CAR_TURNTABLE选环 + ring视觉微调 + 角度修正
-        完成后切下一个, 3个全取回后前往暂存区
+        取回粗加工区圆环上的物块 (批次1)
+        改用物料颜色检测(不依赖圆环), 放置后圆环特征被物块遮挡。
+        按任务码颜色顺序取回3个物块, 颜色筛选增强鲁棒性。
         """
         if self.current_material_idx >= 3:
             self.get_logger().info('三个物块已取回, 前往暂存区')
             self._picking_rings = False
             self._crane_cmd_sent = False
-            self._set_ring_detect(False)
             self._send_navigate(4)
             self.state = STATE_GOTO_REPO1
             return
 
-        _, positions = self._get_batch_data()
+        colors, positions = self._get_batch_data()
         ring_pos = positions[self.current_material_idx]
+        target_color = colors[self.current_material_idx]
 
         if not self._crane_cmd_sent:
             self._send_car_turntable(ring_pos)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True, target_ring=ring_pos)
             self._fine_tune_start_time = 0.0
             self.get_logger().info(
-                f'pick_rings: 塔吊从环{ring_pos}取回 '
-                f'#{self.current_material_idx+1}/3'
+                f'pick_rings: 从环{ring_pos}取回 '
+                f'#{self.current_material_idx+1}/3 '
+                f'颜色={COLOR_NAMES.get(target_color, "?")}({target_color})'
             )
             self._publish_status(
-                f'pick_rings: crane picking from ring {ring_pos}'
+                f'pick_rings: crane picking from ring {ring_pos} '
+                f'color={target_color}'
             )
             return
 
-        # 微调超时保护
-        if self._fine_tune_start_time == 0.0:
-            self._fine_tune_start_time = time.time()
-        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn(
-                f'pick_rings #{self.current_material_idx+1}/3 微调超时，跳过'
-            )
-            self._set_ring_detect(False)
-            self._crane_cmd_sent = False
-            self._fine_tune_start_time = 0.0
-            self._picking_rings = True
-            self.action_time = time.time()
-            self._reset_crane()
-            self.state = STATE_B1_GRAB
+        # 基于物料颜色检测进行微调 (替代ring_detect)
+        aligned = self._approach_by_material(target_color)
+        if not aligned:
             return
 
-        if self._ring_offset is None:
-            self._publish_status(
-                f'pick_rings: waiting for ring detect...'
-            )
-            return
-
-        # 发送CIRCLE_CENTRE给STM32进行微调
-        self._car_reached = False
-        cmd = String()
-        cmd.data = (
-            f'CIRCLE_CENTRE '
-            f'{self._ring_offset["offset_x"]:.1f} '
-            f'{self._ring_offset["offset_y"]:.1f}'
-        )
-        self.pub_serial_cmd.publish(cmd)
-
-        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
-        if abs(self._yaw_angle) > 5.0:
-            if not self._rotate_reached:
-                for j in range(3):
-                    cmd2 = String()
-                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                    self.pub_serial_cmd.publish(cmd2)
-                    time.sleep(0.05)
-                self._car_reached = False
-                self._rotate_reached = False
-                self._publish_status(
-                    f'pick_rings: correcting angle '
-                    f'{self._yaw_angle:.1f}°'
-                )
-                return
-            self.get_logger().info(
-                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
-            )
-
-        if not self._car_reached:
-            self._publish_status(
-                f'pick_rings: fine-tuning #{self.current_material_idx+1}/3 '
-                f'd={self._ring_offset["distance"]:.1f}'
-            )
-            return
-
-        # 微调+角度修正全部完成
+        # 微调完成, 发CRANE_EXECUTE触发STM32执行抓取
         self._picking_rings = True
-        self._set_ring_detect(False)
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._reset_crane()
+        self._send_crane_execute(1)
         self.state = STATE_B1_GRAB
 
     # ================================================================
@@ -1549,12 +1565,12 @@ class TaskManagerNode(Node):
             )
             return
 
-        # 微调+角度修正全部完成
+        # 微调+角度修正全部完成, 发CRANE_EXECUTE触发STM32执行放置
         self._set_ring_detect(False)
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._reset_crane()
+        self._send_crane_execute(0)
         self.state = STATE_R1_DO
 
     def _handle_repo1_do(self):
@@ -1619,98 +1635,50 @@ class TaskManagerNode(Node):
     # ================================================================
 
     def _handle_pick_rings2(self):
-        """塔吊取回批次2粗加工区的三个物块 - CAR_TURNTABLE选环 + ring视觉微调 + 角度修正"""
+        """
+        取回粗加工区圆环上的物块 (批次2)
+        改用物料颜色检测(不依赖圆环), 放置后圆环特征被物块遮挡。
+        按任务码颜色顺序取回3个物块。
+        """
         if self.current_material_idx >= 3:
             self.get_logger().info('批次2三个物块已取回, 前往暂存区码垛')
             self._picking_rings = False
             self._crane_cmd_sent = False
-            self._set_ring_detect(False)
             self._send_navigate(4)
             self.state = STATE_GOTO_REPO2
             return
 
-        _, positions = self._get_batch_data()
+        colors, positions = self._get_batch_data()
         ring_pos = positions[self.current_material_idx]
+        target_color = colors[self.current_material_idx]
 
         if not self._crane_cmd_sent:
             self._send_car_turntable(ring_pos)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True, target_ring=ring_pos)
             self._fine_tune_start_time = 0.0
             self.get_logger().info(
-                f'pick_rings2: 塔吊从环{ring_pos}取回 '
-                f'#{self.current_material_idx+1}/3'
+                f'pick_rings2: 从环{ring_pos}取回 '
+                f'#{self.current_material_idx+1}/3 '
+                f'颜色={COLOR_NAMES.get(target_color, "?")}({target_color})'
             )
             self._publish_status(
-                f'pick_rings2: crane picking from ring {ring_pos}'
+                f'pick_rings2: crane picking from ring {ring_pos} '
+                f'color={target_color}'
             )
             return
 
-        # 微调超时保护
-        if self._fine_tune_start_time == 0.0:
-            self._fine_tune_start_time = time.time()
-        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn(
-                f'pick_rings2 #{self.current_material_idx+1}/3 微调超时，跳过'
-            )
-            self._set_ring_detect(False)
-            self._crane_cmd_sent = False
-            self._fine_tune_start_time = 0.0
-            self._picking_rings = True
-            self._picking_batch2 = True
-            self.action_time = time.time()
-            self._reset_crane()
-            self.state = STATE_B2_GRAB
+        # 基于物料颜色检测进行微调 (替代ring_detect)
+        aligned = self._approach_by_material(target_color)
+        if not aligned:
             return
 
-        if self._ring_offset is None:
-            self._publish_status('pick_rings2: waiting for ring detect...')
-            return
-
-        # 发送CIRCLE_CENTRE给STM32进行微调
-        self._car_reached = False
-        cmd = String()
-        cmd.data = (
-            f'CIRCLE_CENTRE '
-            f'{self._ring_offset["offset_x"]:.1f} '
-            f'{self._ring_offset["offset_y"]:.1f}'
-        )
-        self.pub_serial_cmd.publish(cmd)
-
-        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
-        if abs(self._yaw_angle) > 5.0:
-            if not self._rotate_reached:
-                for j in range(3):
-                    cmd2 = String()
-                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                    self.pub_serial_cmd.publish(cmd2)
-                    time.sleep(0.05)
-                self._car_reached = False
-                self._rotate_reached = False
-                self._publish_status(
-                    f'pick_rings2: correcting angle '
-                    f'{self._yaw_angle:.1f}°'
-                )
-                return
-            self.get_logger().info(
-                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
-            )
-
-        if not self._car_reached:
-            self._publish_status(
-                f'pick_rings2: fine-tuning #{self.current_material_idx+1}/3 '
-                f'd={self._ring_offset["distance"]:.1f}'
-            )
-            return
-
-        # 微调+角度修正全部完成
+        # 微调完成, 发CRANE_EXECUTE触发STM32执行抓取
         self._picking_rings = True
         self._picking_batch2 = True
-        self._set_ring_detect(False)
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._reset_crane()
+        self._send_crane_execute(1)
         self.state = STATE_B2_GRAB
 
     # ================================================================
@@ -1741,7 +1709,8 @@ class TaskManagerNode(Node):
 
     def _handle_repo2_approach(self):
         """
-        暂存区码垛 - 批次2, CAR_TURNTABLE选环 + ring视觉微调 + 角度修正
+        暂存区码垛 - 批次2
+        CAR_TURNTABLE选环 + 物料颜色检测视觉微调(替代ring_detect)
         根据color_to_ring映射, 同色物料叠放在batch1的圆环位置
         """
         target_color = self.batch2_colors[self.current_material_idx]
@@ -1751,75 +1720,26 @@ class TaskManagerNode(Node):
         if not self._crane_cmd_sent:
             self._send_car_turntable(target_ring)
             self._crane_cmd_sent = True
-            self._set_ring_detect(True, target_ring=target_ring)
             self._fine_tune_start_time = 0.0
             self.get_logger().info(
                 f'repo2: 塔吊码垛到环{target_ring}, {color_name}'
             )
             self._publish_status(
-                f'repo2_approach: crane stacking to ring {target_ring}'
+                f'repo2_approach: crane stacking to ring {target_ring} '
+                f'color={target_color}'
             )
             return
 
-        # 微调超时保护
-        if self._fine_tune_start_time == 0.0:
-            self._fine_tune_start_time = time.time()
-        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn('repo2_approach 微调超时，跳过')
-            self._set_ring_detect(False)
-            self._crane_cmd_sent = False
-            self._fine_tune_start_time = 0.0
-            self.action_time = time.time()
-            self._reset_crane()
-            self.state = STATE_R2_DO
+        # 基于物料颜色检测进行微调 (替代ring_detect)
+        aligned = self._approach_by_material(target_color)
+        if not aligned:
             return
 
-        if self._ring_offset is None:
-            self._publish_status('repo2_approach: waiting for ring detect...')
-            return
-
-        # 发送CIRCLE_CENTRE给STM32进行微调
-        self._car_reached = False
-        cmd = String()
-        cmd.data = (
-            f'CIRCLE_CENTRE '
-            f'{self._ring_offset["offset_x"]:.1f} '
-            f'{self._ring_offset["offset_y"]:.1f}'
-        )
-        self.pub_serial_cmd.publish(cmd)
-
-        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
-        if abs(self._yaw_angle) > 5.0:
-            if not self._rotate_reached:
-                for j in range(3):
-                    cmd2 = String()
-                    cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
-                    self.pub_serial_cmd.publish(cmd2)
-                    time.sleep(0.05)
-                self._car_reached = False
-                self._rotate_reached = False
-                self._publish_status(
-                    f'repo2_approach: correcting angle '
-                    f'{self._yaw_angle:.1f}°'
-                )
-                return
-            self.get_logger().info(
-                f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
-            )
-
-        if not self._car_reached:
-            self._publish_status(
-                f'repo2_approach: fine-tuning ring {target_ring} '
-                f'd={self._ring_offset["distance"]:.1f}'
-            )
-            return
-
-        # 微调+角度修正全部完成
-        self._set_ring_detect(False)
+        # 微调完成, 发CRANE_EXECUTE触发STM32执行放置
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._reset_crane()
+        self._send_crane_execute(0)
         self.state = STATE_R2_DO
 
     def _handle_repo2_do(self):

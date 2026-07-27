@@ -140,6 +140,11 @@ class SerialBridgeNode(Node):
                 self.stm32.rawdata_send(x, y, z)
                 self.get_logger().info(f'发送RAWDATA(mm): ({x}, {y}, {z})')
 
+            elif cmd == 'CRANE_EXECUTE' and len(parts) >= 2:
+                action = int(parts[1])
+                self.stm32.crane_execute(action)
+                self.get_logger().info(f'触发塔吊动作: {"放置" if action == 0 else "抓取"}')
+
             elif cmd == 'QRCODE' and len(parts) >= 2:
                 # 提取 "QRCODE " 后面的全部内容
                 qr_text = msg.data[7:].strip()
