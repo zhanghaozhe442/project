@@ -26,13 +26,13 @@ from agv_vision.ring_detector import RingDetector
 
 def main():
     # 摄像头索引
-    cam_idx = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    cam_idx = 1
 
     # 检测器配置 (与 params.yaml 一致)
     config = {
         'center_x': 320,
         'center_y': 240,
-        'min_radius': 15,
+        'min_radius': 10,
         'max_radius': 180,
         'hough_param1': 100.0,
         'hough_param2': 0.75,
@@ -40,6 +40,8 @@ def main():
         'stability_frames': 8,
         'stability_threshold': 5.0,
         'color_detect': True,
+        'black_thresh': 60,  # 黑环灰度阈值, 光照偏亮可调大
+        'min_group_circles': 3,  # 同心圆圈数<此值的组当噪声丢弃, 真环常只2圈可调2
     }
     detector = RingDetector(config)
 
@@ -80,9 +82,11 @@ def main():
         # ---- 绘制叠加 ----
         detector.draw_overlay(frame, result)
 
-        # 额外绘制: 三个环的圆心 + 连线 + 角度大数字
+        # 额外绘制: 环的圆心 + 连线 + 角度大数字
         centers_3 = result.get('centers_3', [])
         colors_3 = result.get('colors_3', [])
+        centers_2 = result.get('centers_2', [])
+        colors_2 = result.get('colors_2', [])
 
         if len(centers_3) == 3:
             # 圆心标记
@@ -118,9 +122,52 @@ def main():
                         cv2.FONT_HERSHEY_SIMPLEX, 1.2,
                         angle_color, 3)
 
+        elif len(centers_2) == 2:
+            # 两环: L/R 圆心标记
+            ring_draw_colors = [(0, 0, 255), (255, 0, 0)]  # R, B
+            labels = ['L', 'R']
+            for i, (px, py) in enumerate(centers_2):
+                ix, iy = int(px), int(py)
+                cv2.line(frame, (ix - 12, iy), (ix + 12, iy),
+                         ring_draw_colors[i], 2)
+                cv2.line(frame, (ix, iy - 12), (ix, iy + 12),
+                         ring_draw_colors[i], 2)
+                cv2.putText(frame,
+                            f'{labels[i]}({ix},{iy})',
+                            (ix + 14, iy - 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.35,
+                            ring_draw_colors[i], 1)
+
+            # 连线 (白线) left → right
+            p1 = (int(centers_2[0][0]), int(centers_2[0][1]))
+            p2 = (int(centers_2[1][0]), int(centers_2[1][1]))
+            cv2.line(frame, p1, p2, (255, 255, 255), 2)
+
+            # 两环中点 (微调对齐目标, 青色菱形)
+            mid_x = int((centers_2[0][0] + centers_2[1][0]) / 2)
+            mid_y = int((centers_2[0][1] + centers_2[1][1]) / 2)
+            cv2.drawMarker(frame, (mid_x, mid_y), (0, 255, 255),
+                           cv2.MARKER_DIAMOND, 20, 2)
+            cv2.putText(frame, 'MID', (mid_x + 12, mid_y + 4),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 255), 1)
+
+            # 角度大数字 (右下角)
+            yaw = result.get('yaw_angle', 0.0)
+            angle_color = (0, 255, 0) if abs(yaw) < 2.0 else (0, 0, 255)
+            cv2.putText(frame, f'{yaw:+.1f}',
+                        (actual_w - 120, actual_h - 20),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.2,
+                        angle_color, 3)
+
         # 右上角显示颜色信息
         if colors_3 and len(colors_3) == 3:
             for i, c in enumerate(colors_3):
+                cv2.putText(frame, f'Ring{i+1}:{c}',
+                            (actual_w - 130, 30 + i * 22),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                            (255, 255, 255), 1)
+        elif colors_2 and len(colors_2) == 2:
+            for i, c in enumerate(colors_2):
                 cv2.putText(frame, f'Ring{i+1}:{c}',
                             (actual_w - 130, 30 + i * 22),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4,

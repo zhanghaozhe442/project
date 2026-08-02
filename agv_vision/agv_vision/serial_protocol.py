@@ -418,7 +418,7 @@ class STM32Protocol:
                 self._connected = False
                 return False
 
-    def wait_for_car(self, timeout=10.0):
+    def wait_for_car(self, timeout=10.0):#无用api
         """阻塞等待移动到位"""
         start = time.time()
         while not self.is_car_reached:

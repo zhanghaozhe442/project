@@ -394,7 +394,7 @@ class TaskManagerNode(Node):
             cmd = String()
             cmd.data = f'QRCODE {msg.data}'
             self.pub_serial_cmd.publish(cmd)
-            time.sleep(0.05)
+            
         self.get_logger().info(f'已发送任务码到下位机: {msg.data}')
 
         # 导航到原料区(转盘), 到达后开始检测
@@ -514,7 +514,7 @@ class TaskManagerNode(Node):
             cmd = String()
             cmd.data = f'MOVE_ABS {zone_id}'
             self.pub_serial_cmd.publish(cmd)
-            time.sleep(0.05)
+            
         self._car_reached = False
         self._nav_start_time = time.time()
         zone_names = {0: '起点', 1: '二维码区', 2: '原料区', 3: '粗加工区', 4: '暂存区'}
@@ -635,7 +635,7 @@ class TaskManagerNode(Node):
             cmd = String()
             cmd.data = f'CRANE_EXECUTE {action}'
             self.pub_serial_cmd.publish(cmd)
-            time.sleep(0.05)
+            
 
     def _send_car_turntable(self, ring_pos):
         """发送CAR_TURNTABLE指令, 连发10帧防丢包 (间隔50ms)"""
@@ -643,7 +643,7 @@ class TaskManagerNode(Node):
             cmd = String()
             cmd.data = f'CAR_TURNTABLE {ring_pos}' #要放置的环数
             self.pub_serial_cmd.publish(cmd)
-            time.sleep(0.05)
+            
 
     def _send_move_rel_offset(self, ox, oy):
         """根据偏移发送MOVE_REL补偿 (比例控制, 限幅到最大步长)
@@ -1333,7 +1333,7 @@ class TaskManagerNode(Node):
                     cmd2 = String()
                     cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
                     self.pub_serial_cmd.publish(cmd2)
-                    time.sleep(0.05)
+                    
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
@@ -1546,7 +1546,7 @@ class TaskManagerNode(Node):
                     cmd2 = String()
                     cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
                     self.pub_serial_cmd.publish(cmd2)
-                    time.sleep(0.05)
+                    
                 self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
