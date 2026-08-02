@@ -107,10 +107,10 @@ class SerialBridgeNode(Node):
                 self.stm32.car_rotate(angle, speed)
                 self.get_logger().info(f'旋转: {angle}度 速度={speed}')
 
-            elif cmd == 'SERVO' and len(parts) >= 3:
-                servo_id, angle = int(parts[1]), float(parts[2])
-                self.stm32.servo_move(servo_id, angle)
-                self.get_logger().info(f'舵机{servo_id}: {angle}度')
+            # elif cmd == 'SERVO' and len(parts) >= 3:
+            #     servo_id, angle = int(parts[1]), float(parts[2])
+            #     self.stm32.servo_move(servo_id, angle)
+            #     self.get_logger().info(f'舵机{servo_id}: {angle}度')
 
             elif cmd == 'CAR_TURNTABLE' and len(parts) >= 2:
                 position = int(parts[1])

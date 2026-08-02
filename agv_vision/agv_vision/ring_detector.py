@@ -44,31 +44,17 @@ class RingDetector:
         self.stability_frames = cfg.get('stability_frames', 8)
         self.stability_threshold = cfg.get('stability_threshold', 5.0)
 
-        # 颜色检测
+        # 颜色检测 (圆环为黑色, 仅做黑色标注用于可视化/状态)
         self.color_detect = cfg.get('color_detect', True)
 
-        # HSV 颜色阈值 (可根据实际环境调整)
-        self.hsv_ranges = {
-            'red': [
-                (np.array([0, 80, 80]), np.array([10, 255, 255])),
-                (np.array([156, 80, 80]), np.array([180, 255, 255])),
-            ],
-            'green': [
-                (np.array([35, 50, 50]), np.array([85, 255, 255])),
-            ],
-            'blue': [
-                (np.array([90, 60, 60]), np.array([135, 255, 255])),
-            ],
-            'yellow': [
-                (np.array([15, 80, 80]), np.array([35, 255, 255])),
-            ],
-            'black': [
-                (np.array([0, 0, 0]), np.array([180, 255, 50])),
-            ],
-        }
+        # 黑环判定阈值: 灰度值低于此值视为黑色像素 (可按光照环境调整)
+        self.black_thresh = cfg.get('black_thresh', 60)
+        # 环带ROI内黑色像素占比超过此值才标注为 'black'
+        self.black_ratio = cfg.get('black_ratio', 0.3)
 
-        # 形态学核
-        self.kernel = np.ones((5, 5), np.uint8)
+        # 噪声过滤: 一组同心圆少于该圈数视为噪声(孤立误检圆)丢弃
+        # 真实环靶标应检出多圈同心圆; 若真环常只检出2圈可调到2
+        self.min_group_circles = cfg.get('min_group_circles', 3)
 
         # 稳定性跟踪状态
         self._history_x = []
@@ -79,10 +65,6 @@ class RingDetector:
         self._locked_center = None
         self._locked_radius = None
         self._locked_angle = None
-
-        # 蓝色补偿 (经验值，蓝色在HSV空间中检测偏差)
-        self.blue_offset_x = -2
-        self.blue_offset_y = 2
 
     def set_center(self, x, y):
         """设置画面准心位置"""
@@ -188,13 +170,13 @@ class RingDetector:
         # --- 三环模式 ---
         if len(ring_groups) >= 3:
             return self._process_three_rings(
-                frame, ring_groups[:3], detect_color, result
+                gray, ring_groups[:3], detect_color, result
             )
 
         # --- 两环模式 ---
         if len(ring_groups) == 2:
             return self._process_two_rings(
-                frame, ring_groups[:2], detect_color, result
+                gray, ring_groups[:2], detect_color, result
             )
 
         # --- 单环退化模式 ---
@@ -207,10 +189,7 @@ class RingDetector:
 
         color = 'unknown'
         if detect_color and self.color_detect:
-            color = self._detect_ring_color(frame, cx, cy, r)
-            if color == 'blue':
-                cx += self.blue_offset_x
-                cy += self.blue_offset_y
+            color = self._detect_ring_color(gray, cx, cy, r)
 
         offset_x = cx - self.center_x
         offset_y = cy - self.center_y
@@ -235,13 +214,15 @@ class RingDetector:
 
         return result
 
-    def _process_three_rings(self, frame, ring_groups, detect_color, result):
+    def _process_three_rings(self, gray, ring_groups, detect_color, result):
         """
         三环模式: 取3个环目标的圆心，计算质心偏移和偏航角。
 
         圆心按 x 坐标排序: left, center, right。
         偏航角 = atan2(right.y - left.y, right.x - left.x)，
         水平时 angle=0，正值表示车体右偏(顺时针)。
+
+        :param gray: 灰度图 (复用process_frame已计算的灰度, 供黑环标注)
         """
         # 每个 group 取最大圆的圆心
         centers = []
@@ -254,10 +235,7 @@ class RingDetector:
             all_circles.extend(group)
 
             if detect_color and self.color_detect:
-                color = self._detect_ring_color(frame, cx, cy, r)
-                if color == 'blue':
-                    cx += self.blue_offset_x
-                    cy += self.blue_offset_y
+                color = self._detect_ring_color(gray, cx, cy, r)
                 colors_3.append(color)
             else:
                 colors_3.append('unknown')
@@ -310,7 +288,7 @@ class RingDetector:
 
         return result
 
-    def _process_two_rings(self, frame, ring_groups, detect_color, result):
+    def _process_two_rings(self, gray, ring_groups, detect_color, result):
         """
         两环模式: 取2个环目标的圆心，以两环圆心中点作为位置基准，
         并用两环连线计算偏航角。
@@ -318,6 +296,8 @@ class RingDetector:
         圆心按 x 坐标排序: left, right。
         偏航角 = atan2(right.y - left.y, right.x - left.x)，
         水平时 angle=0，正值表示车体右偏(顺时针)。
+
+        :param gray: 灰度图 (复用process_frame已计算的灰度, 供黑环标注)
         """
         centers = []
         all_circles = []
@@ -329,10 +309,7 @@ class RingDetector:
             all_circles.extend(group)
 
             if detect_color and self.color_detect:
-                color = self._detect_ring_color(frame, cx, cy, r)
-                if color == 'blue':
-                    cx += self.blue_offset_x
-                    cy += self.blue_offset_y
+                color = self._detect_ring_color(gray, cx, cy, r)
                 colors_2.append(color)
             else:
                 colors_2.append('unknown')
@@ -450,6 +427,8 @@ class RingDetector:
         选择多个环目标组，按评分排序。
 
         评分规则同 _select_best_group: 同心圆数量多、半径大、靠近画面中心的组优先。
+        噪声过滤: 同心圆数量 < min_group_circles 的组视为噪声(孤立误检圆)丢弃,
+        避免噪声单圆被计入环数、污染质心与偏航角。
         返回按评分降序排列的前 max_groups 个组。
         """
         h, w = frame_shape[:2]
@@ -458,6 +437,9 @@ class RingDetector:
         scored = []
         for group in groups:
             if not group:
+                continue
+            # 噪声过滤: 同心圆圈数不足视为误检, 丢弃
+            if len(group) < self.min_group_circles:
                 continue
             largest = max(group, key=lambda c: c[2])
             cx, cy, r = largest
@@ -482,15 +464,18 @@ class RingDetector:
             return 0.0
         return math.degrees(math.atan2(dy, dx))
 
-    def _detect_ring_color(self, frame, cx, cy, radius):
+    def _detect_ring_color(self, gray, cx, cy, radius):
         """
-        在圆环ROI区域内检测主色调
-        使用圆环区域(非圆心区域)的颜色来判断
-        """
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        黑环标注: 圆环实际为黑色, 仅判断环带ROI内暗像素占比。
 
-        # 创建圆环ROI蒙版 (取圆环边缘区域)
-        h, w = frame.shape[:2]
+        复用 process_frame 已计算的灰度图, 无需色彩空间转换。
+        环带 = 外圆挖去内圆(0.6倍半径)。暗像素(gray < black_thresh)
+        占比超过 black_ratio 标注为 'black', 否则 'unknown'。
+
+        :param gray: 灰度图
+        :return: 'black' 或 'unknown' (仅用于可视化/状态, 不参与定位逻辑)
+        """
+        h, w = gray.shape[:2]
         mask = np.zeros((h, w), dtype=np.uint8)
 
         # 外圆
@@ -499,40 +484,21 @@ class RingDetector:
         inner_r = max(int(radius * 0.6), 5)
         cv2.circle(mask, (cx, cy), inner_r, 0, -1)
 
-        # 如果有多个同心圆，也检测中间环
-        roi_pixels = cv2.bitwise_and(hsv, hsv, mask=mask)
         roi_mask = mask > 0
-
-        if not np.any(roi_mask):
-            # 蒙版为空，退化到整个圆区域
+        roi_count = np.count_nonzero(roi_mask)
+        if roi_count == 0:
+            # 环带为空, 退化到整个圆区域
             cv2.circle(mask, (cx, cy), radius, 255, -1)
-            roi_pixels = cv2.bitwise_and(hsv, hsv, mask=mask)
             roi_mask = mask > 0
-
-        if not np.any(roi_mask):
+            roi_count = np.count_nonzero(roi_mask)
+        if roi_count == 0:
             return 'unknown'
 
-        # 对每种颜色计算匹配像素数
-        color_scores = {}
-        for color_name, ranges in self.hsv_ranges.items():
-            total_pixels = 0
-            for lower, upper in ranges:
-                color_mask = cv2.inRange(hsv, lower, upper)
-                combined = cv2.bitwise_and(color_mask, mask)
-                # 形态学去噪
-                combined = cv2.morphologyEx(combined, cv2.MORPH_OPEN, self.kernel)
-                total_pixels += cv2.countNonZero(combined)
-            color_scores[color_name] = total_pixels
+        # 暗像素占比
+        dark = (gray < self.black_thresh) & roi_mask
+        ratio = np.count_nonzero(dark) / roi_count
 
-        # 选择像素最多的颜色
-        if color_scores:
-            best_color = max(color_scores, key=color_scores.get)
-            # 最低阈值: 至少要有足够的像素才算有效
-            min_pixels = max(30, int(np.sum(roi_mask) * 0.05))
-            if color_scores[best_color] >= min_pixels:
-                return best_color
-
-        return 'unknown'
+        return 'black' if ratio >= self.black_ratio else 'unknown'
 
     def _update_stability(self, cx, cy, r, angle=None):
         """更新位置稳定性跟踪 (含可选角度)"""
