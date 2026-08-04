@@ -1,398 +1,462 @@
-# AGV 智能搬运视觉系统
-第一版比较完整的框架 完成于2026.7.27   
+# AGV STM32 开发说明
 
-负责摄像头采集、二维码扫码、物料颜色识别、同心圆环检测，通过串口与 STM32 底盘通信，编排完整的搬运比赛流程。
+> 当前状态：主要模块和数据流框架已经搭建，隔离测试已通过；尚未加入Keil工程、周期任务和实机参数，因此当前代码不能直接作为完整比赛程序上车运行。
 
-## 系统架构
+本文档面向STM32侧开发和调试人员。上位机视觉协议说明见 `../project-main/README.md`。
 
-```
-camera_node ── /camera/image_raw ──┬── task_manager_node ── /serial_bridge/cmd ── serial_bridge_node ── STM32
-                                   ├── ring_detect_node                           │
-                                   └── qr_scan_node                               │
-                                                                                  │
-ring_detect_node ── /ring_detect/offset ── task_manager_node                      │
-serial_bridge    ── /serial_bridge/car_reached ── task_manager_node               │
-serial_bridge    ── /serial_bridge/rotate_reached ── task_manager_node            │
-serial_bridge    ── /serial_bridge/crane_done ── task_manager_node                │
-```
+## 1. 当前架构
 
-双摄像头：主摄像头（index 0）用于物块识别 + 圆环检测，独立扫码摄像头（index 1）用于二维码扫描。
-
-## 节点说明
-
-| 节点 | 文件 | 功能 |
-|------|------|------|
-| camera_node | camera_node.py | USB 摄像头采集，发布图像 |
-| qr_scan_node | qr_scan_node.py | 二维码扫描，解析任务码 |
-| ring_detect_node | ring_detect_node.py | 同心圆环检测，发布 mm 偏移 |
-| serial_bridge_node | serial_bridge_node.py | 串口桥接，纯转发（不自动发送） |
-| task_manager_node | task_manager_node.py | 状态机，编排整个比赛流程 |
-| vision_display_node | vision_display_node.py | 可视化显示（可选） |
-
-## 核心模块
-
-| 模块 | 功能 |
-|------|------|
-| serial_protocol.py | STM32 串口协议（10字节定长帧含XOR校验 + 二维码变长帧含XOR校验，115200 波特率） |
-| material_detector.py | 物料颜色识别（HSV 阈值 + 轮廓检测，6 色） |
-| ring_detector.py | 同心圆环检测（HoughCircles + 同心圆过滤 + 颜色识别） |
-| qr_detector.py | 二维码扫码（OpenCV 快速 + 透视变换深度管线） |
-| coord_converter.py | 像素→mm 转换（针孔模型 + 去畸变） |
-| detection_filter.py | 检测值平滑滤波（指数加权移动平均） |
-| turntable_monitor.py | 转盘停止检测（帧差法 + 运动像素占比） |
-| pid_controller.py | PID 控制器（上位机备用，实际 PID 由 STM32 处理） |
-
-## STM32 串口协议
-
-### 普通指令帧（上位机 → STM32，固定 10 字节，带 XOR 校验）
-
-```
-字节位置:  [0]     [1]        [2]-[7]         [8]       [9]
-内容:      帧头    功能码      载荷 (6 字节)    XOR校验    帧尾
-固定值:    0x39    见下表      小端序          异或和     0xFF
+```text
+视觉串口中断
+    |
+    v
+vision_comm.c       收帧、XOR校验、二维码解析
+    |
+    v
+vision_cmd.c        连续数据解析、一次性命令去重、坐标锁定
+    |
+    v
+vision_exec.c       当前只执行偏航校正、陀螺仪清零、圆环精定位、视觉抓取
+    |                           |
+    v                           v
+action_localization.c      mechanism_control.c
+底盘P2P与视觉微调           云台、伸缩、升降、夹爪、物料盘
+    |                           |
+    +------------+--------------+
+                 v
+             底盘/机构驱动
 ```
 
-XOR 校验 = 功能码 ⊕ 载荷[0] ⊕ 载荷[1] ⊕ ... ⊕ 载荷[5]
+坐标数据链：
 
-### 功能码（一次性指令，指挥下位机执行操作）
-
-| 功能码 | 名称 | 说明 |
-|--------|------|------|
-| 0x21 | CarMove_Abs | 导航到指定区域，下位机查表映射坐标 |
-| 0x22 | CarMove_Rel | 相对位移 (mm) |
-| 0x42 | Car_Turntable | 塔吊转到指定环位 1/2/3（粗定位，车不动） |
-| 0x61 | Rotate | 车体旋转 (度) |
-| 0x32 | Pos_Cali | 位置校准 |
-| 0x51 | Clear_Gyro | 清除陀螺仪误差 |
-| 0x71 | LED | LED 控制 |
-
-### 数据流（持续发送，30Hz，用于塔吊闭环微调）
-
-| 功能码 | 名称 | 说明 |
-|--------|------|------|
-| 0x31 | Circle_Centre | 圆环检测偏移 (mm)，用于放置前精定位 |
-| 0x33 | RawData | 物料检测三维坐标 (mm)，用于码垛/取回精定位 |
-
-数据流与功能码使用相同的帧格式（10字节，XOR校验），区别在于：
-- **功能码**：状态机切换时发一次（实际连发多次防丢包）
-- **数据流**：进入微调状态后以 30Hz 持续发送，下位机实时响应
-
-### 各指令载荷详解（普通指令帧 10 字节）
-
-#### 0x21 CarMove_Abs — 导航到区域
-
-```
-[0x39][0x21][ zone_id | 0x00 × 5 ][XOR][0xFF]
-```
-因为原料区暂存区粗加工区二维码的位置不确定
-改用导航到一个保守的点然后视觉检测到位再停车
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| zone_id | uint8 | 区域编号 0=起点 1=二维码区 2=原料区 3=粗加工区 4=暂存区 |
-
-STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/time。
-注意：推荐下位机第一轮的时候执行抓取时读取当前坐标，为第二次导航提供准确坐标
-      0 对应起点坐标的映射
-      1 对应qr码区的映射
-      2 对应原料区的映射
-      3 对应粗加工区的映射
-      4 对应暂存区的映射
-      注意去重，指令码往往防止丢包，发送多次
-#### 0x22 CarMove_Rel — 相对坐标移动
-
-```
-[0x39][0x22][ x_lo x_hi | y_lo y_hi | time | 0x00 ][XOR][0xFF]
-← int16 LE →  ← int16 LE →   uint8
+```text
+相机坐标
+    -> coord_tf.c
+    -> 云台坐标 / 夹爪误差 / 底盘偏差 / 场地坐标
 ```
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| x | int16 LE | X 方向相对位移 (mm) |
-| y | int16 LE | Y 方向相对位移 (mm) |
-| time | uint8 | 运动时间 (0.1秒/单位, 最大255=25.5秒) |
+导航数据链：
 
-#### 0x31 Circle_Centre — 视觉偏移微调
-
-```
-[0x39][0x31][ ox_lo ox_hi | oy_lo oy_hi | 0x00 | 0x00 ][XOR][0xFF]
-← int16 LE →  ← int16 LE →
+```text
+Action X/Y + 外部陀螺仪Yaw
+    -> action_localization.c
+    -> field_navigation.c
+    -> BaseMove_P2P()
 ```
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| offset_x | int16 LE | X 偏移 (mm) |
-| offset_y | int16 LE | Y 偏移 (mm) |
+## 2. 新增和修改的文件
 
-上位机每 30Hz 发送一次最新偏移，下位机需实时响应。偏移为 0 时表示已对准。
+| 文件 | 当前职责 | 当前完成度 |
+|------|----------|------------|
+| `USER/vision_comm.c/.h` | 115200 8N1视觉串口、普通帧、二维码帧、XOR校验、完成响应 | 已完成，未选串口 |
+| `USER/vision_cmd.c/.h` | 解析功能码、保存连续数据、一次性命令去重、忙碌判断、抓取坐标锁定 | 已完成 |
+| `USER/vision_exec.c` | 执行 `0x51`、`0x61`、`0x31`和 `0x44 action=1` | 部分完成 |
+| `USER/action_localization.c/.h` | Action与陀螺仪位姿、带速度上限的P2P、圆环比例精定位 | 已完成，待实机调参 |
+| `USER/coord_tf.c/.h` | 相机到云台、夹爪、底盘向量和场地坐标转换 | 已完成，外参未标定 |
+| `USER/mechanism_control.c/.h` | 五个机构初始化、视觉抓取、抓取状态机、三环目标保存 | 部分完成，机构参数未标定 |
+| `USER/field_navigation.c/.h` | 节点地图、障碍边、BFS路径和非阻塞导航 | 框架完成，地图是示例 |
+| `USER/localization_record.c/.h` | 记录底盘、Action和陀螺仪数据，保留旧底盘标定P2P | 调试工具 |
+| `RCSLIB/Gyro.c/.h` | 增加 `Gyro_Clear_Z()`，将当前原始Yaw设为软件零点 | 已完成 |
 
-#### 0x32 位置校准
+原有任务文件 `UpctrlTask.c`、`ChassisTask.c` 和工程文件 `F407Practice.uvprojx` 目前尚未接入这些模块。
 
-```
-[0x39][0x32][ enable | direction | 0x00 | 0x00 | 0x00 | 0x00 ][XOR][0xFF]
-```
+## 3. 计划中的调用方式
 
-| 字段 | 值 | 说明 |
-|------|-----|------|
-| enable | 0x01/0x00 | 启动/停止校准 |
-| direction | 0~3 | 校准方向 |
+### 3.1 初始化
 
+实际串口和CAN归属确认后，再把下列初始化放入统一位置：
 
-
-#### 0x42 Car_Turntable — 圆环放置位
-
-```
-[0x39][0x42][ position | 0x00 × 5 ][XOR][0xFF]
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| position | uint8 | 圆环编号 1/2/3 |
-
-#### 0x33 RawData — 三维坐标（物料检测）
-
-```
-[0x39][0x33][ x_lo x_hi | y_lo y_hi | z_lo z_hi ][XOR][0xFF]
-← int16 LE →  ← int16 LE →  ← int16 LE →
+```c
+M_BaseMove_Init();
+Action_Localization_Init();
+Mech_Init();
+Vision_Comm_Init(/* 待确认的视觉串口映射 */);
+Field_Navigation_Init(FIELD_NODE_0);
 ```
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| x | int16 LE | X 坐标 (mm) |
-| y | int16 LE | Y 坐标 (mm) |
-| z | int16 LE | Z 坐标 / 深度 (mm) |
+注意事项：
 
-#### 0x51 清除陀螺仪误差
+- `Action_Localization_Init()`当前占用 `USART6_MAP`。
+- 原工程在 `UpctrlTask_Init()`中使用 `Gyro_Init(USART3_MAP)`。
+- 视觉串口不能与Action、陀螺仪和其他设备冲突。
+- `Mech_Init()`当前会调用共享CAN1的 `Motor_Init()`，最终只能保留一个CAN1初始化入口。
 
-```
-[0x39][0x51][ state | 0x00 × 5 ][XOR][0xFF]
-```
+### 3.2 周期调用
 
-#### 0x61 车体旋转
+建议在同一个200Hz控制任务中按以下顺序执行：
 
-```
-[0x39][0x61][ angle_lo angle_hi | speed | 0x00 | 0x00 | 0x00 ][XOR][0xFF]
-← int16 LE →      uint8
+```c
+Action_Localization_Update();
+VisCmd_Update();
+VisCmd_Run();
 ```
 
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| angle | int16 LE | 旋转角度 (度) |
-| speed | uint8 | 旋转速度 (0~255) |
+`Grab_Update()`内部当前会调用 `Mech_Update()`。如果单独调用 `Gimbal_Move_Rel()`、`Ext_Move_Rel()`或 `Lift_Move_Rel()`，外部任务还需要周期调用 `Mech_Update()`。
 
-#### 0x71 LED 控制
+## 4. 视觉协议支持状态
 
-```
-[0x39][0x71][ on_off | 0x00 × 5 ][XOR][0xFF]
-```
+| 功能码 | 上位机含义 | STM32当前状态 |
+|--------|------------|---------------|
+| `0x21` | 导航到区域 | 只解析和去重，未执行 |
+| `0x22` | 相对移动 | 只解析和去重，未执行 |
+| `0x31` | 圆心/物料平面偏差 | 精定位函数已写，协议稳定字段仍需统一 |
+| `0x32` | 位置校准 | 只解析和去重，未执行 |
+| `0x33` | 物料三维坐标 | 每帧更新，抓取命令到来时锁定 |
+| `0x41` | 舵机控制 | 只解析和去重，未执行 |
+| `0x42` | 选择圆环位置 | 校验并保存 `ring_select`，未驱动机构；当前会保持忙碌 |
+| `0x44 action=1` | 抓取 | 已接 `Grab_Start_Vision()` |
+| `0x44 action=0` | 放置 | 未实现 |
+| `0x51` | 清除陀螺仪累计误差 | 已实现，立即完成，不发送ACK |
+| `0x61` | 相对偏航校正 | 已实现，到位回复旋转完成 |
+| `0x71` | LED控制 | 只解析和去重，未执行 |
+| `0x81` | 二维码字符串 | 已接收并保存，未显示、未解析任务 |
 
-### 二维码帧（上位机 → STM32，变长格式，独立包头 + XOR 校验）
+当前响应：
 
-二维码字符串长度超过普通指令帧的 6 字节载荷限制，因此使用独立的帧格式：
-
-```
-[0x3A] [0x81] [数据长度] [数据区 (N字节)]  [XOR校验] [0xFF]
- 帧头    功能码   N(1B)      变长数据        异或和    帧尾
-```
-
-- 帧头 `0x3A`：区别于普通指令帧的 `0x39`
-- 功能码 `0x81`：二维码专用
-- 数据长度：1 字节，表示数据区的字节数（最大 60）
-- 数据区：二维码字符串的 ASCII 编码
-- XOR 校验 = 功能码 ⊕ 数据长度 ⊕ 数据[0] ⊕ ... ⊕ 数据[N-1]
-
-#### STM32 接收逻辑
-
-1. UART 接收中断检测到 `0x3A` → 进入二维码帧接收模式
-2. 读功能码 `0x81` → 确认是二维码帧
-3. 读数据长度 N → 继续收 N 字节数据 + 1 字节 XOR + 1 字节帧尾
-4. 验证帧尾 `0xFF` 和 XOR 校验
-5. 校验通过 → 提取数据区内容显示到屏幕；失败 → 丢弃整帧
-
-#### 示例
-
-```
-发送 "452+321+254+312" (15字节):
-3A 81 0F 34 35 32 2B 33 32 31 2B 32 35 34 2B 33 31 32 [XOR] FF
-│  │  │  └───────────── 10 Bytes ────────────┘
-│  │  └── 数据长度=15
-│  └── 二维码功能码
-└── 二维码帧头
-
-XOR = 0x81 ⊕ 0x0F ⊕ 0x34 ⊕ 0x35 ⊕ ... ⊕ 0x32
+```text
+移动完成：39 FF FF 39
+旋转完成：40 FF FF 40
+机构完成：43 FF FF 43
 ```
 
-### 指令码发送规则
+上位机没有定义陀螺仪清零完成响应，因此 `0x51`仅调用 `VisCmd_Done(0)`解除忙碌。
 
-同一时刻只发一种指令码，不混发：
+## 5. 已实现流程
 
-- **物块抓取**（转盘）：发 RAWDATA（3D 坐标 mm）
-- **圆环微调**（粗加工区/暂存区）：发 CIRCLE_CENTRE（2D 偏移 mm）
-- **二维码显示**（扫码成功后）：发 QRCODE（0x3A 变长帧）
-- serial_bridge 纯转发，不自动发送任何指令
+### 5.1 偏航校正
 
-### 响应帧（STM32 → 上位机，固定 4 字节）
-
-```
-移动到位: [0x39] [0xFF] [0xFF] [0x39]
-旋转到位: [0x40] [0xFF] [0xFF] [0x40]
-抓取/放置完毕: [0x43] [0xFF] [0xFF] [0x43]
-```
-
-收到后上位机会通过 /serial_bridge/car_reached、/serial_bridge/rotate_reached 或 /serial_bridge/crane_done 话题通知任务管理节点。
-
-### 完整帧示例
-
-上位机发送"导航到原料区(区域2)"：
-
-```
-发送: 39 21 02 00 00 00 00 00 [XOR] FF
-│  │  └─zone_id=2
-│  └─CarMove_Abs
-└─帧头                      XOR校验 └─帧尾
-
-载荷字节: 02 00 00 00 00 00
-XOR = 0x21 ⊕ 0x02 ⊕ 0x00 ⊕ 0x00 ⊕ 0x00 ⊕ 0x00 ⊕ 0x00 = 0x23
-
-实际发送: 39 21 02 00 00 00 00 00 23 FF
-
-STM32 完成后回传: 39 FF FF 39
+```text
+收到0x61
+    -> 读取相对角度和速度
+    -> 锁定当前Action X/Y
+    -> 目标Yaw = 当前Yaw + 相对角度
+    -> Action_Localization_P2P()
+    -> 进入2度误差范围
+    -> 回复rotate_done
 ```
 
-上位机发送"视觉偏移 (15.3, -8.7) mm"：
+上位机已发送 `-yaw_angle`，STM32不再额外反转符号。实机仍需确认陀螺仪正方向和底盘旋转正方向一致。
 
-```
-实际发送值: offset_x = 153, offset_y = -87
-153 的 int16 LE: 99 00
--87 的 int16 LE: A9 FF (补码)
+### 5.2 陀螺仪软件清零
 
-载荷: 99 00 A9 FF 00 00
-XOR = 0x31 ⊕ 0x99 ⊕ 0x00 ⊕ 0xA9 ⊕ 0xFF ⊕ 0x00 ⊕ 0x00 = 0x7A
-
-发送: 39 31 99 00 A9 FF 00 00 7A FF
-```
-
-上位机发送二维码任务码到 STM32 屏幕显示：
-
-```
-数据: "452+321+254+312" (15字节)
-发送: 3A 81 0F 34 35 32 2B 33 32 31 2B 32 35 34 2B 33 31 32 [XOR] FF
-│  │  │  └───────────── 15字节数据 ────────────┘
-│  │  └── 数据长度=0x0F
-│  └── 功能码 0x81
-└── 二维码帧头 0x3A
-
-XOR = 0x81 ⊕ 0x0F ⊕ 0x34 ⊕ 0x35 ⊕ 0x32 ⊕ ... ⊕ 0x32
-STM32 收到 0x3A → 进入二维码帧接收 → 解析出 "452+321+254+312" → 屏幕显示
+```text
+收到0x51且state非零
+    -> Gyro_Clear_Z()
+    -> 当前原始Yaw成为新零点
+    -> action_localization_pose.yaw清零
+    -> 解除cmd_busy
 ```
 
-## 比赛流程（状态机）
+该操作不重启陀螺仪串口，也不向JY901发送硬件复位命令。
 
-导航路线：起点→二维码板→原料区→粗加工区→(原地取回)→暂存区→原料区→粗加工区→(原地取回)→暂存区→起点
+### 5.3 视觉抓取
 
-```
-阶段0   导航到二维码板       IDLE → GOTO_QR
-阶段0.5 导航到原料区         GOTO_QR (扫码回调) → GOTO_MATERIAL → B1_WAIT_TT
-阶段2   转盘抓第一批(x3)     B1_WAIT_TT → SEARCH → APPROACH → GRAB → NEXT (循环)
-阶段3   粗加工区放置(x3)     GOTO_PROC1 → PLACE_APPROACH → PLACE_DO → PLACE_NEXT
-阶段4   粗加工区原地取回(x3) PICK_RINGS (车已在粗加工区, 无需导航)
-阶段5   暂存区放置(x3)       GOTO_REPO1 → REPO1_APPROACH → REPO1_DO → REPO1_NEXT
-阶段6   转盘抓第二批(x3)     GOTO_MATERIAL → B2_WAIT_TT → SEARCH → APPROACH → GRAB → NEXT
-阶段7   粗加工区放置(x3)     GOTO_PROC2 → PLACE_APPROACH → PLACE_DO → PLACE_NEXT
-阶段7.5 粗加工区原地取回(x3) PICK_RINGS2 (车已在粗加工区, 无需导航)
-阶段8   暂存区码垛(x3)       GOTO_REPO2 → REPO2_APPROACH → REPO2_DO → REPO2_NEXT
-阶段9   回起点               GOTO_START → ALL_DONE
+```text
+0x33持续更新obj_cam
+    -> 0x44 action=1到来
+    -> 锁定500ms内的obj_lock
+    -> Cam_To_Gim()
+    -> 计算云台、伸缩、升降目标
+    -> Grab_Start_Vision()
+    -> Grab_Update()
+    -> 回复crane_done
 ```
 
-## 圆环微调流程
+抓取动作开始后不再追逐后续30Hz视觉数据，防止目标在运动过程中跳变。
 
-车到达区域后停着不动，不做环间移动。微调步骤：
+### 5.4 圆环精定位
 
-1. 发送 CAR_TURNTABLE {ring_pos} 告诉 STM32 操作第几个环位（1/2/3）
-2. 开启 ring_detect_node 检测同心圆环
-3. 检测到偏移后，每 30Hz 发送 CIRCLE_CENTRE (mm) 给 STM32 PID 微调
-4. 视野中可见环数自动选择：1环用单环质心，2环用总体质心(中点)，3环用目标环
-5. 两环可见时自动计算两环连线角度作为 yaw，用于 ROTATE 修正
-6. 偏航角超 5 度 → 发送 ROTATE 修正角度
-7. 关闭 ring_detect_node，进入放置/取回动作
-8. 放置/取回动作完成后等待 crane_done 信号确认，再切换到下一个
+```text
+0x31 offset_x/offset_y
+    -> Cam_Vec_To_Base()
+    -> Action_Ring_Align()
+    -> 比例速度和合成速度限幅
+    -> 连续稳定后回复move_done
+```
 
-未检测到时 ring_detect_node 发布 NaN，task_manager 收到 NaN 重置状态不发指令。
+当前上位机实际发送格式仍是 `[x][y][0][0]`，STM32预留格式是 `[x][y][ring_id][stable]`。两侧协议统一前，该完成判断不能直接投入比赛流程。
 
-## 物块抓取流程
+### 5.5 三环目标保存
 
-从转盘抓取物料（阶段2/6），车上转盘自动旋转（1→2→3），无需串口指令。
+视觉能够同时看清左、中、右三个圆心后，计划调用：
 
-1. 等待转盘停稳（turntable_monitor 帧差法检测运动像素，连续N帧低于阈值）
-2. material_detector 在画面中查找目标颜色物块（HSV 阈值分割 + 轮廓检测）
-3. coord_converter 将像素坐标转为 mm 坐标（利用物料已知直径 50mm 估算深度）
-4. detection_filter 平滑 mm 坐标（指数加权移动平均，防抖）
-5. 每 30Hz 发送 RAWDATA (x, y, z) mm 给 STM32
-6. 发送 RAWDATA 后直接判定对准（物料已在 WAIT_TT 阶段视觉居中）
-7. 发送 SERVO 闭合夹爪 → 等待 crane_done 确认抓取完毕
-8. 切换下一个物料，循环直到 3 个抓完
+```c
+Ring_Save_3(ring_scan_cam[0],
+            ring_scan_cam[1],
+            ring_scan_cam[2]);
+```
 
-颜色判定：任务码指定每批 3 个颜色编号，只检测目标颜色的物块。
+该函数只把三个相机偏差换算成 `ring_tar[3]`中的绝对云台、伸缩和升降目标，不会启动任何电机。后续还需实现按任务顺序取料和放置。
 
-## 二维码解析格式
+## 6. 机构硬件假设
 
-任务码格式：`"452+321+254+312"`（4组3位数，用 `+` 连接）
+| 设备 | 当前配置 |
+|------|----------|
+| 云台舵机 | `TIMER2_MAP`通道0，270度 |
+| 物料盘舵机 | `TIMER2_MAP`通道2，270度 |
+| 夹爪舵机 | `TIMER2_MAP`通道3，180度 |
+| 伸缩RM2006 | CAN1，ID 5 |
+| 升降RM2006 | CAN1，ID 6 |
 
-| 组 | 含义 |
+相机假设：
+
+- 相机固定在云台上方，与云台共同旋转。
+- 相机不随伸缩和升降机构移动。
+- 相机绕云台x轴0度、绕y轴90度朝下。
+- 只保留绕云台z轴的小安装偏角 `cam_yaw`。
+
+若实物安装与上述任一项不同，必须先修改坐标模型，再调抓取参数。
+
+## 7. 实机必须标定的参数
+
+### 7.1 相机与坐标转换
+
+| 参数 | 文件 | 含义 | 当前值 |
+|------|------|------|--------|
+| `c2g_t[3]` | `coord_tf.c` | 相机光心在云台系的位置，mm | 0，未标定 |
+| `cam_yaw` | `coord_tf.c` | 相机画面绕云台z轴安装偏角，度 | 0，未标定 |
+| `grip_org[3]` | `coord_tf.c` | 伸缩/升降零位时夹爪中心，mm | 0，未标定 |
+| `ext_k` | `coord_tf.c` | 伸缩电机每度对应位移，mm/deg | 0，未标定 |
+| `lift_k` | `coord_tf.c` | 升降电机每度对应位移，mm/deg | 0，未标定 |
+| `gim_pos[3]` | `coord_tf.c` | 云台转轴在底盘系的位置，mm | 0，未标定 |
+| `gim_zero` | `coord_tf.c` | 云台舵机零度相对车头偏角 | 0，未标定 |
+| `gim_dir` | `coord_tf.c` | 云台角度正方向，通常为1或-1 | 1，待确认 |
+
+### 7.2 机构动作
+
+| 参数 | 含义 | 当前值 |
+|------|------|--------|
+| `dbg_open` | 夹爪张开角 | 0 |
+| `dbg_close` | 夹爪闭合角 | 0 |
+| `dbg_tray` | 物料盘每次转动角 | 0 |
+| `dbg_store_lift` | 向车载物料盘下降量 | 0 |
+| `ring_lift` | 圆环放置绝对升降角 | 0 |
+| `dbg_err` | RM2006角度到位误差 | 10度 |
+
+还需增加或确认：
+
+- 伸缩最小/最大角度。
+- 升降最小/最大角度。
+- 安全抬升高度。
+- 三个物料盘槽位的绝对角度。
+- 第一层放置高度和第二层码垛高度。
+- 机构上电零位和回零方式。
+
+### 7.3 底盘与定位
+
+| 参数 | 当前状态 |
+|------|----------|
+| 四轮电机型号 | `RCS_BaseMove.c`当前按RM3508配置，实物RM2006待统一 |
+| 轮子方向 | 未实机确认 |
+| CAN ID | 未实机确认 |
+| 速度比例 | 未实机确认 |
+| 平移PID | 未实机整定 |
+| 旋转PID | 未实机整定 |
+| Action原点和轴方向 | 未确认 |
+| 陀螺仪Yaw正方向 | 未确认 |
+| `BaseMove_P2P()`旋转输入单位 | 当前实现与注释不完全一致，待实测 |
+
+### 7.4 圆环精定位
+
+| 参数 | 默认值 | 调试目标 |
+|------|--------|----------|
+| `ring_kp` | 1.0 | 偏差到速度的比例 |
+| `ring_spd` | 200 | 最大合成平移速度 |
+| `ring_err` | 10mm | 到位误差范围 |
+
+先确认相机x/y到车体x/y的交换关系和正负号，再调 `ring_kp`，最后收紧 `ring_err`。
+
+## 8. 建议调试顺序
+
+1. 断开机构负载，仅确认所有串口、CAN ID和PWM通道。
+2. 确认底盘四轮方向，分别测试正X、正Y和正旋转。
+3. 静止发送 `0x51`，确认 `Get_Gyro_Z()`回零且后续变化方向正确。
+4. 发送 `0x61 ±10度`，低速确认旋转方向、到位误差和完成响应。
+5. 标定Action X/Y方向和毫米尺度，测试固定点P2P。
+6. 单独调夹爪、云台、伸缩、升降和物料盘，不运行自动抓取。
+7. 标定 `ext_k`、`lift_k`、`grip_org`和相机外参。
+8. 使用静止物料测试 `0x33 -> 0x44 action=1`，逐状态观察 `grab_state`。
+9. 调通当前格式的 `0x31`圆环精定位和完成响应。
+10. 最后接三环保存、按环号放置、第二层码垛和完整比赛状态机。
+
+## 9. Keil Watch建议变量
+
+通信：
+
+```text
+vision_comm_rx.valid_frame_count
+vision_comm_rx.xor_error_count
+vision_comm_rx.format_error_count
+vision_comm_rx.function_code
+vision_comm_rx.payload
+```
+
+命令：
+
+```text
+cmd_new
+cmd_busy
+cmd_code
+cmd_data
+cmd_err
+fail_code
+fail_step
+fail_cnt
+```
+
+视觉数据：
+
+```text
+obj_cam
+obj_lock
+obj_cnt
+obj_us
+ring_off
+ring_scan_cam
+ring_scan_mask
+ring_select
+```
+
+定位和导航：
+
+```text
+action_localization_pose
+localization_record_debug
+field_navigation_debug
+field_blocked_edges
+```
+
+机构：
+
+```text
+grab_state
+grab_done
+gimbal_servo
+tray_servo
+claw_servo
+ext_motor
+lift_motor
+ring_tar
+ring_tar_ok
+```
+
+`grab_state`状态：
+
+| 值 | 状态 |
 |----|------|
-| batch1_colors(452) | 批次1的3个物料颜色编号 |
-| batch1_positions(321) | 批次1的3个放置位置(环号) |
-| batch2_colors(254) | 批次2的3个物料颜色编号 |
-| batch2_positions(312) | 批次2的3个放置位置(环号) |
+| 0 | 空闲 |
+| 1 | 张开夹爪 |
+| 2 | 云台转向物料 |
+| 3 | 伸缩到物料 |
+| 4 | 下降到物料 |
+| 5 | 闭合夹爪 |
+| 6 | 抬升 |
+| 7 | 收回伸缩 |
+| 8 | 云台复位 |
+| 9 | 物料盘转动 |
+| 10 | 向物料盘下降 |
+| 11 | 张开放料 |
+| 12 | 再次抬升 |
+| 13 | 完成 |
 
-## 环境依赖
+## 10. TODO
 
-- Ubuntu 22.04 (WSL2)
-- ROS2 Humble
-- Python 3.10+
-- opencv-python, pyzbar, numpy, pyserial
+### P0：先让工程可编译运行
 
-## 构建与运行
+- [ ] 确认视觉UART及引脚。
+- [ ] 将新增 `.c/.h`加入 `F407Practice.uvprojx`。
+- [ ] 在统一初始化函数中加入视觉、定位和机构初始化。
+- [ ] 在200Hz任务中加入 `Action_Localization_Update()`、`VisCmd_Update()`和 `VisCmd_Run()`。
+- [ ] 停用 `UpctrlTask.c`循环中的 `Servo_Test_Init()`，避免重复占用PWM通道。
+- [ ] 确定CAN1唯一的 `Motor_Init()`调用位置。
+- [ ] 完成一次无警告Keil全量构建。
 
-```bash
-# 构建
-cd ~/ws/src
-colcon build --packages-select agv_vision
-source ~/ws/install/setup.bash
+### P1：底盘和当前视觉校正
 
-# 启动全部节点
-ros2 launch agv_vision vision.launch.py
+- [ ] 统一底盘RM2006电机类型、CAN ID、减速比和PID。
+- [ ] 实测 `BaseMove_P2P()`的平移和旋转单位。
+- [ ] 实机验证 `0x51`软件清零。
+- [ ] 实机验证 `0x61`角度符号、速度和完成响应。
+- [ ] 实现 `0x22 MOVE_REL`，供当前视觉粗校正使用。
+- [ ] 统一当前上位机与STM32的 `0x31`载荷格式。
+- [ ] 修复上位机每周期重置 `_car_reached`导致完成信号丢失的问题。
+- [ ] 将上位机写死的5度偏航阈值改为已声明的参数。
 
-# 指定串口
-ros2 launch agv_vision vision.launch.py serial_port:=/dev/ttyUSB1
+### P2：机构和三环流程
 
-# 不启动可视化
-ros2 launch agv_vision vision.launch.py display:=false
-```
+- [ ] 完成所有机构零位、比例、方向和软限位标定。
+- [ ] 实机验证视觉抓取坐标转换。
+- [ ] 让上位机通过串口发送三个圆心及稳定标志。
+- [ ] 在适当阶段调用 `Ring_Save_3()`。
+- [ ] 实现根据 `ring_select`移动到 `ring_tar[]`。
+- [ ] 实现 `0x44 action=0`放置状态机。
+- [ ] 实现三个物料依次抓取和放置。
+- [ ] 实现第二批码垛高度。
 
-## 配置
+### P3：导航和完整比赛流程
 
-参数文件：config/params.yaml
+- [ ] 用正式场地数据替换 `field_nodes[]`示例坐标。
+- [ ] 确认障碍边编号和赛前配置方法。
+- [ ] 建立区域编号0到4与正式导航节点的映射。
+- [ ] 接入 `0x21`区域导航和完成响应。
+- [ ] 实现 `0x32`、`0x41`、`0x71`剩余命令。
+- [ ] 解析二维码任务码或明确由上位机独占任务编排。
+- [ ] 串联完整比赛流程并进行断电重启测试。
 
-主要参数：
+### P4：失败处理
 
-| 参数 | 默认值 | 说明 |
-|------|--------|------|
-| approach_threshold | 8.0 | 对准判定距离 (mm) |
-| approach_confirm_frames | 5 | 对准确认帧数 |
-| fine_tune_timeout_sec | 30.0 | 微调超时 (秒) |
-| angle_threshold_deg | 2.0 | 角度修正阈值 (度) |
-| grab_delay_sec | 0.5 | 抓取动作延时 (秒) |
-| place_delay_sec | 0.8 | 放置后稳定等待 (秒) |
-| nav_timeout_sec | 30.0 | 导航超时 (秒) |
-| nav_material_area | [0,0,50] | 原料区(转盘)导航坐标 |
+- [ ] 增加底盘、RM2006和抓取步骤超时检测。
+- [ ] 增加目标超行程记录。
+- [ ] 增加视觉数据丢失和不稳定计数。
+- [ ] 明确失败时停车、保持、回零或重试策略。
+- [ ] 若上位机需要失败原因，扩展新的失败响应协议。
 
-## 颜色编号
+## 11. 参数确认后需要修改的位置
 
-| 编号 | 颜色 |
-|------|------|
-| 1 | 红 |
-| 2 | 黄 |
-| 3 | 蓝 |
-| 4 | 绿 |
-| 5 | 黑 |
-| 6 | 浅蓝 |
+| 确认事项 | 修改文件 |
+|----------|----------|
+| 视觉串口 | `UpctrlTask.c`或最终初始化任务、`Vision_Comm_Init()`调用处 |
+| 新增源码加入工程 | `USER/F407Practice.uvprojx` |
+| 相机外参 | `USER/coord_tf.c` |
+| 机构比例和零位 | `USER/coord_tf.c`、`USER/mechanism_control.c` |
+| 舵机通道和角度范围 | `USER/mechanism_control.c`中的 `Mech_Init()` |
+| RM2006 CAN ID | `USER/mechanism_control.c`中的 `Mech_Init()` |
+| 底盘电机型号和减速比 | `RCSLIB/RCS_BaseMove.c/.h` |
+| P2P阈值和默认速度 | `USER/action_localization.h` |
+| 导航速度 | `USER/field_navigation.c`中的 `field_move_speed/field_rotate_speed` |
+| 正式地图 | `USER/field_navigation.c`中的 `field_nodes/field_edges` |
+| 圆环精定位参数 | `USER/vision_exec.c`中的 `ring_kp/ring_spd/ring_err` |
+| 三环串口格式 | `USER/vision_cmd.c`和上位机 `serial_protocol.py/serial_bridge_node.py` |
+| 上位机校正状态机 | 上位机 `task_manager_node.py` |
+
+每次标定后应把最终数值写回源码，不要只保存在Keil Watch或个人笔记中。
+
+## 12. 已知限制
+
+- MG996R没有位置反馈，软件角度到位不代表舵机物理上没有堵转。
+- RM2006目前只有角度误差判断，没有完整掉线和过流处理。
+- 圆环数据过期目前只记录，不主动改变底盘行为。
+- 失败状态目前仅保存在 `fail_code/fail_step/fail_cnt`。
+- `field_navigation`地图和坐标均为示例，不能直接用于正式场地。
+- `0x42`和 `0x44 action=0`未完成，现阶段不要在正式流程中发送。
+- 新模块尚未加入Keil工程，当前测试为PC端GCC桩测试，不等价于ARM目标构建。
+
+## 13. 当前测试结果
+
+已通过的隔离测试：
+
+- 视觉普通数据和一次性命令解析。
+- 重复命令、忙碌冲突和物料坐标过期。
+- 偏航目标锁定、旋转完成响应和陀螺仪清零命令。
+- P2P速度限幅和圆环比例输出。
+- 视觉抓取目标计算和抓取状态机。
+- 三环目标保存。
+- 坐标转换。
+
+尚未完成：
+
+- Keil ARM完整编译。
+- 实际UART/CAN/PWM联调。
+- 底盘悬空和落地测试。
+- 相机、机构和场地联合标定。
+- 完整比赛流程测试。
