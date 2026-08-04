@@ -547,6 +547,10 @@ class TaskManagerNode(Node):
     def _set_ring_detect(self, enabled, target_ring=0):
         """开关圆环检测 (按需触发), target_ring指定目标环号(1/2/3)"""
         if enabled == self._ring_detect_enabled:
+            # 已处于目标使能状态, 但仍更新目标环号
+            # (goto 居中设 ring2 → approach 真实环号的衔接)
+            if enabled and target_ring:
+                self._target_ring_pos = target_ring
             return
         msg = Bool()
         msg.data = enabled
@@ -1316,8 +1320,7 @@ class TaskManagerNode(Node):
             )
             return
 
-        # 发送CIRCLE_CENTRE给STM32进行微调
-        self._car_reached = False
+        # 发送CIRCLE_CENTRE给STM32进行微调 (连续发最新偏移)
         cmd = String()
         cmd.data = (
             f'CIRCLE_CENTRE '
@@ -1326,7 +1329,7 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
+        # 偏航角>5°时发送ROTATE修正
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
                 for j in range(3):
@@ -1334,7 +1337,6 @@ class TaskManagerNode(Node):
                     cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
                     self.pub_serial_cmd.publish(cmd2)
                     
-                self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
                     f'place{self.current_batch}_approach: '
@@ -1345,7 +1347,8 @@ class TaskManagerNode(Node):
                 f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
             )
 
-        if not self._car_reached:
+        # 用视觉对齐判断到位 (ring_offset_callback 每帧更新 _ring_aligned)
+        if not self._ring_aligned:
             self._publish_status(
                 f'place{self.current_batch}_approach: '
                 f'fine-tuning ring {ring_pos} '
@@ -1529,8 +1532,7 @@ class TaskManagerNode(Node):
             self._publish_status('repo1_approach: waiting for ring detect...')
             return
 
-        # 发送CIRCLE_CENTRE给STM32进行微调
-        self._car_reached = False
+        # 发送CIRCLE_CENTRE给STM32进行微调 (连续发最新偏移)
         cmd = String()
         cmd.data = (
             f'CIRCLE_CENTRE '
@@ -1539,7 +1541,7 @@ class TaskManagerNode(Node):
         )
         self.pub_serial_cmd.publish(cmd)
 
-        # 偏航角>5°时发送ROTATE修正 (连发3帧防丢包)
+        # 偏航角>5°时发送ROTATE修正
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
                 for j in range(3):
@@ -1547,7 +1549,6 @@ class TaskManagerNode(Node):
                     cmd2.data = f'ROTATE {-self._yaw_angle:.0f} 30'
                     self.pub_serial_cmd.publish(cmd2)
                     
-                self._car_reached = False
                 self._rotate_reached = False
                 self._publish_status(
                     f'repo1_approach: correcting angle '
@@ -1558,7 +1559,8 @@ class TaskManagerNode(Node):
                 f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
             )
 
-        if not self._car_reached:
+        # 用视觉对齐判断到位 (ring_offset_callback 每帧更新 _ring_aligned)
+        if not self._ring_aligned:
             self._publish_status(
                 f'repo1_approach: fine-tuning ring {ring_pos} '
                 f'd={self._ring_offset["distance"]:.1f}'

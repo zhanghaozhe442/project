@@ -41,7 +41,7 @@ def main():
         'stability_threshold': 5.0,
         'color_detect': True,
         'black_thresh': 60,  # 黑环灰度阈值, 光照偏亮可调大
-        'min_group_circles': 3,  # 同心圆圈数<此值的组当噪声丢弃, 真环常只2圈可调2
+        'min_group_circles': 2,  # 同心圆圈数<此值的组当噪声丢弃, 真环常只2圈可调2
     }
     detector = RingDetector(config)
 
