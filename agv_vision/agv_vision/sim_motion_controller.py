@@ -16,7 +16,7 @@
   MOVE_REL x y t            相对移动(mm): x前进(+) y左(+), 全向直行
   CIRCLE_CENTRE ox oy       圆心微调(mm): 语义同MOVE_REL, <0.5mm视为已对准
   ROTATE angle speed        原地旋转(度), 完成后发rotate_reached
-  其他(CAR_TURNTABLE/RAWDATA/CRANE_EXECUTE/QRCODE/LED等) -> 忽略
+  其他(SELECT_RING/RAWDATA/CRANE_EXECUTE/QRCODE/LED等) -> 忽略
 
 连发10帧防丢包 -> 相同指令0.4s窗口内去重。
 """
@@ -132,7 +132,7 @@ class SimMotionController(Node):
         cmd = parts[0].upper()
 
         # ---- 去重: 连发10帧的指令窗口内只处理一次 ----
-        if cmd in ('MOVE_ABS', 'ROTATE', 'CAR_TURNTABLE', 'QRCODE',
+        if cmd in ('MOVE_ABS', 'ROTATE', 'SELECT_RING', 'QRCODE',
                    'CRANE_EXECUTE', 'CIRCLE_CENTRE', 'MOVE_REL'):
             now = self.get_clock().now().nanoseconds / 1e9
             key = ' '.join(parts)
@@ -173,7 +173,7 @@ class SimMotionController(Node):
                 self._start_rotate(angle_deg)
 
             else:
-                # CAR_TURNTABLE / RAWDATA / CRANE_EXECUTE / QRCODE / LED ...
+                # SELECT_RING / RAWDATA / CRANE_EXECUTE / QRCODE / LED ...
                 # 塔吊与转盘由mock_vision_node处理, 底盘控制器忽略
                 pass
 

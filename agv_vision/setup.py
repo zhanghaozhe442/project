@@ -38,6 +38,8 @@ setup(
             'sim_motion_controller = agv_vision.sim_motion_controller:main',
             'sim_chassis_2d = agv_vision.sim_chassis_2d:main',
             'mock_vision_node = agv_vision.mock_vision_node:main',
+            # 底盘单独测试 (ros2 launch agv_vision chassis_test.launch.py)
+            'chassis_patrol = agv_vision.chassis_patrol_node:main',
         ],
     },
 )

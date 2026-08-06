@@ -72,7 +72,7 @@ class MockVisionNode(Node):
         self.buffer_stacks = [[], [], []]       # 暂存区环上物块 (栈, 码垛)
         self.floor_blocks = []                   # 掉在地上的物块 (兜底)
         self.carried = []                        # 车上携带 (抓取顺序)
-        self.last_turntable_pos = 0              # 最近CAR_TURNTABLE槽位
+        self.last_select_ring = 0                # 最近SELECT_RING环位
         self.last_rawdata_world = None           # 最近RAWDATA世界点
         self._crane_busy_until = 0.0             # 塔吊去重
 
@@ -383,8 +383,8 @@ class MockVisionNode(Node):
         cmd = parts[0].upper()
 
         try:
-            if cmd == 'CAR_TURNTABLE' and len(parts) >= 2:
-                self.last_turntable_pos = int(parts[1])
+            if cmd == 'SELECT_RING' and len(parts) >= 2:
+                self.last_select_ring = int(parts[1])
 
             elif cmd == 'RAWDATA' and len(parts) >= 3:
                 x_mm, y_mm = float(parts[1]), float(parts[2])

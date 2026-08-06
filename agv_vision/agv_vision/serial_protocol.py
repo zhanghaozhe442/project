@@ -39,7 +39,7 @@ class STM32Protocol:
 
     # 功能码
     CMD_SERVO = 0x41
-    CMD_CAR_TURNTABLE = 0x42
+    CMD_SELECT_RING = 0x42
     CMD_MOVE_ABS = 0x21
     CMD_MOVE_REL = 0x22
     CMD_CIRCLE_CENTRE = 0x31
@@ -285,15 +285,15 @@ class STM32Protocol:
         payload = struct.pack('<hhh', int(x_mm), int(y_mm), int(z_mm))
         return self._send_frame(self.CMD_RAWDATA, payload)
 
-    def car_turntable_rotate(self, position):
+    def select_ring(self, ring_pos):
         """
-        旋转车上小转盘到指定槽位
+        选择目标环位 (告知STM32放置/抓取哪个环)
 
-        :param position: 槽位编号 1/2/3
+        :param ring_pos: 环位编号 1/2/3
         """
-        payload = bytes([position & 0xFF])
+        payload = bytes([ring_pos & 0xFF])
         payload += bytes(5)
-        return self._send_frame(self.CMD_CAR_TURNTABLE, payload)
+        return self._send_frame(self.CMD_SELECT_RING, payload)
 
     def start_pos_cali(self, enable=True, direction=0):
         """

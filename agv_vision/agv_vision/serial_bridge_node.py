@@ -112,10 +112,10 @@ class SerialBridgeNode(Node):
             #     self.stm32.servo_move(servo_id, angle)
             #     self.get_logger().info(f'舵机{servo_id}: {angle}度')
 
-            elif cmd == 'CAR_TURNTABLE' and len(parts) >= 2:
-                position = int(parts[1])
-                self.stm32.car_turntable_rotate(position)
-                self.get_logger().info(f'车上转盘转到槽位: {position}')
+            elif cmd == 'SELECT_RING' and len(parts) >= 2:
+                ring_pos = int(parts[1])
+                self.stm32.select_ring(ring_pos)
+                self.get_logger().info(f'选择环位: {ring_pos}')
 
             elif cmd == 'LED':
                 state = parts[1].lower() == 'on' if len(parts) > 1 else True

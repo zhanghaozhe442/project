@@ -107,7 +107,8 @@ class SimChassis2D(Node):
             self._screen = pygame.display.set_mode((self._win_w, self._win_h))
             pygame.display.set_caption('AGV Sim - Field Top View')
             self._font = pygame.font.SysFont(None, 18)
-            self._clock = pygame.time.Clock()
+            # 命名避开 rclpy Node 内部的 self._clock (ROS时钟句柄)
+            self._pg_clock = pygame.time.Clock()
         except Exception as e:
             self.get_logger().warn(f'pygame初始化失败, 降级无显示: {e}')
             self._screen = None
@@ -256,7 +257,7 @@ class SimChassis2D(Node):
         self._draw_hud(scr)
 
         pygame.display.flip()
-        self._clock.tick(self.RATE_HZ)
+        self._pg_clock.tick(self.RATE_HZ)
 
     def _draw_robot(self, scr):
         cx, cy = self._w2s(self._x, self._y)
