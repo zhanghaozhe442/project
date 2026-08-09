@@ -132,8 +132,13 @@ class SerialBridgeNode(Node):
 
             elif cmd == 'CIRCLE_CENTRE' and len(parts) >= 3:
                 ox, oy = float(parts[1]), float(parts[2])
-                self.stm32.circle_centre_send(ox, oy)
-                self.get_logger().info(f'发送圆心偏移(mm): ({ox:.1f}, {oy:.1f})')
+                ring_id = int(parts[3]) if len(parts) >= 4 else 0
+                stable = int(parts[4]) if len(parts) >= 5 else 0
+                self.stm32.circle_centre_send(ox, oy, ring_id, stable)
+                self.get_logger().info(
+                    f'发送圆心偏移(mm): ({ox:.1f}, {oy:.1f}) '
+                    f'环={ring_id} stable={stable}'
+                )
 
             elif cmd == 'RAWDATA' and len(parts) >= 4:
                 x, y, z = int(float(parts[1])), int(float(parts[2])), int(float(parts[3]))

@@ -214,14 +214,24 @@ class RingDetectNode(Node):
                     offset_data.extend([rx_mm, ry_mm])
                 offset_data.extend([float('nan'), float('nan')])
 
+            # stable: 1=检测到三个圆环且稳定N帧, 0=不足三环或未稳定
+            # 追加到消息末尾, index 10 (消息长度恒为11)
+            ring_stable = 1.0 if (len(centers_3) == 3 and result['stable']) else 0.0
+            offset_data.append(ring_stable)
+
             offset_msg = Float64MultiArray()
             offset_msg.data = offset_data
             self.pub_offset.publish(offset_msg)
         else:
             # 未检测到: 发布NaN表示无有效数据, 重置滤波器
+            # 消息格式与detected分支对齐: 4个NaN + 6个环槽NaN + stable=0
             self.det_filter.reset('ring')
             offset_msg = Float64MultiArray()
-            offset_msg.data = [float('nan'), float('nan'), float('nan'), float('nan')]
+            offset_msg.data = [
+                float('nan'), float('nan'), float('nan'), float('nan'),
+                float('nan'), float('nan'), float('nan'), float('nan'),
+                float('nan'), float('nan'), 0.0,
+            ]
             self.pub_offset.publish(offset_msg)
 
         # 绘制叠加图并发布

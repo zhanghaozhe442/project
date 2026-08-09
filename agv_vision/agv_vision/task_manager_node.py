@@ -162,6 +162,7 @@ class TaskManagerNode(Node):
         self.declare_parameter('qr_search_max', 10)       # 扫码搜索最大次数
         self.declare_parameter('vision_step_mm', 20)      # 视觉补偿MOVE_REL步长
         self.declare_parameter('vision_center_threshold_mm', 10.0)  # 居中判定阈值
+        self.declare_parameter('rawdata_stream_window_sec', 2.0)  # RAWDATA数据流窗口(秒)
 
         # 相机内参 (用于物料检测像素->mm)
         self.declare_parameter('camera_fx', 746.69)
@@ -195,6 +196,9 @@ class TaskManagerNode(Node):
         self.vision_step = self.get_parameter('vision_step_mm').value
         self.vision_center_threshold = self.get_parameter(
             'vision_center_threshold_mm'
+        ).value
+        self.rawdata_stream_window = self.get_parameter(
+            'rawdata_stream_window_sec'
         ).value
 
         mat_roi = self.get_parameter('material_roi').value
@@ -283,6 +287,7 @@ class TaskManagerNode(Node):
         # 视觉微调状态 (ring检测)
         self._ring_offset = None             # 最新圆环偏移 {offset_x, offset_y, distance}
         self._ring_aligned = False           # 圆环对准标志
+        self._ring_stable = False            # 三环稳定标志 (来自offset index10)
         self._ring_detect_enabled = False    # 圆环检测trigger状态
         self._vision_moving = False          # 视觉补偿MOVE_REL进行中
         self._target_ring_pos = 0            # 当前目标环号(1/2/3), 0=未指定
@@ -452,6 +457,7 @@ class TaskManagerNode(Node):
             if math.isnan(msg.data[0]) or math.isnan(msg.data[2]):
                 self._ring_offset = None
                 self._ring_aligned = False
+                self._ring_stable = False
                 return
 
             # 默认用质心 (msg.data[0:2])
@@ -506,11 +512,30 @@ class TaskManagerNode(Node):
             }
             self._ring_aligned = dist < self.approach_threshold
 
+            # 三环整体稳定标志 (来自offset末尾 index10), 状态机据此决定放行
+            self._ring_stable = False
+            if len(msg.data) >= 11 and not math.isnan(msg.data[10]):
+                self._ring_stable = msg.data[10] > 0
+
             # 数据流模式: 开关打开时自动发送CIRCLE_CENTRE (跟摄像头帧率)
+            # 三环各发一帧, 供下位机收集三个环的坐标+id:
+            #   CIRCLE_CENTRE ox oy ring_id stable (ring_id=1/2/3)
+            # stable = 三环整体稳定标志(来自offset末尾 index10), 三帧带同一值
             if self._stream_circle_centre:
-                cmd = String()
-                cmd.data = f'CIRCLE_CENTRE {ox:.1f} {oy:.1f}'
-                self.pub_serial_cmd.publish(cmd)
+                stable = 0
+                if len(msg.data) >= 11 and not math.isnan(msg.data[10]):
+                    stable = 1 if msg.data[10] > 0 else 0
+                # 对每个可见环各发一帧, 补满下位机 ring_scan_cam[0..2]
+                for rid in valid_rings:
+                    idx = 4 + (rid - 1) * 2
+                    if len(msg.data) >= idx + 2 and not math.isnan(msg.data[idx]):
+                        rx, ry = msg.data[idx], msg.data[idx + 1]
+                        cmd = String()
+                        cmd.data = (
+                            f'CIRCLE_CENTRE {rx:.1f} {ry:.1f} '
+                            f'{rid} {stable}'
+                        )
+                        self.pub_serial_cmd.publish(cmd)
 
     # ================================================================
     #                        导航辅助
@@ -572,6 +597,7 @@ class TaskManagerNode(Node):
         self._ring_detect_enabled = enabled
         self._ring_offset = None
         self._ring_aligned = False
+        self._ring_stable = False
         if enabled:
             self._rotate_reached = False
             self._target_ring_pos = target_ring
@@ -592,53 +618,47 @@ class TaskManagerNode(Node):
         基于物料颜色检测的视觉微调 (替代ring_detect)
         用于粗加工区取回和暂存区码垛时检测物块而非圆环。
 
+        RAWDATA 数据流模式:
+          首次进入打开 _stream_rawdata 开关, 发送完全交给
+          _rawdata_stream_tick 定时器(30Hz, 带滤波平滑);
+          本函数只负责计时, 持续发送 RAW_DATA_WINDOW 秒后关闭并放行。
+
         :param target_color: 目标颜色编号 (1-6)
-        :return: True=微调完成, False=仍在微调中或未检测到
+        :return: True=数据流已发够, False=仍在发送中
         """
-        # 微调超时保护
+        # 首次进入: 打开RAWDATA数据流 + 计时
         if self._fine_tune_start_time == 0.0:
             self._fine_tune_start_time = time.time()
-        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn(f'material_approach 微调超时，跳过')
-            return True  # 超时强制完成
-
-        if self._current_frame is None:
-            return False
-
-        target = self.material_detector.find_target(self._current_frame, target_color)
-        if target is None:
-            self._publish_status(
-                f'material_approach: looking for color {target_color}...'
+            self._stream_target_color = target_color
+            self._stream_rawdata = True
+            self.mat_filter.reset('material')
+            self.get_logger().info(
+                f'material_approach: 开启RAWDATA数据流 color={target_color}'
             )
             return False
 
-        # 像素→mm (利用物料已知直径50mm估算深度)
-        mm_result = self.coord_converter.material_contour_to_mm(
-            target['contour'],
-            self.material_detector.center_x,
-            self.material_detector.center_y,
-        )
-        if mm_result is None:
-            return False
+        # 超时兜底保护 (fine_tune_timeout, 远大于数据流窗口; 仿真为2s)
+        if time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
+            self.get_logger().warn(f'material_approach 微调超时，跳过')
+            self._stream_rawdata = False
+            self._stream_target_color = 0
+            return True  # 超时强制完成
 
-        x_mm, y_mm, _ = mm_result
-        dist = math.sqrt(x_mm ** 2 + y_mm ** 2)
+        # RAWDATA数据流持续发送窗口 (=RAW_DATA_WINDOW, 与旧"发一次"对齐的放行语义)
+        elapsed = time.time() - self._fine_tune_start_time
+        if elapsed < self.rawdata_stream_window:
+            self._publish_status(
+                f'material_approach: RAWDATA流 color={target_color} '
+                f't={elapsed:.1f}s/{self.rawdata_stream_window:.0f}s'
+            )
+            return False  # 数据流仍在发送, 等窗口结束
 
-        # 发送CIRCLE_CENTRE给STM32微调
-        self._car_reached = False
-        cmd = String()
-        cmd.data = f'CIRCLE_CENTRE {x_mm:.1f} {y_mm:.1f}'
-        self.pub_serial_cmd.publish(cmd)
-
-        self._publish_status(
-            f'material_approach: color={target_color} '
-            f'd={dist:.1f}mm'
-        )
-
-        # goto阶段已视觉居中, 直接进行抓取 (眼在手外dist判定会死锁)
+        # 数据流窗口结束, 关闭数据流, 放行抓取/放置
+        self._stream_rawdata = False
+        self._stream_target_color = 0
         self.get_logger().info(
-            f'物料坐标已发送, color={target_color}, '
-            f'd={dist:.1f}mm'
+            f'material_approach: RAWDATA数据流完成 color={target_color} '
+            f'({self.rawdata_stream_window:.0f}s)'
         )
         return True
 
@@ -665,7 +685,16 @@ class TaskManagerNode(Node):
         if mm_result is None:
             return
 
-        x_mm, y_mm, z_mm = mm_result
+        x_mm_raw, y_mm_raw, z_mm_raw = mm_result
+
+        # 滤波平滑 (指数加权移动平均, 抑制抖动)
+        filtered = self.mat_filter.update('material', {
+            'x': x_mm_raw, 'y': y_mm_raw, 'z': z_mm_raw
+        })
+        x_mm = filtered['x']
+        y_mm = filtered['y']
+        z_mm = filtered['z']
+
         cmd = String()
         cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} {z_mm:.0f}'
         self.pub_serial_cmd.publish(cmd)
@@ -683,7 +712,7 @@ class TaskManagerNode(Node):
 
     def _send_select_ring(self, ring_pos):
         """发送SELECT_RING指令 (告知下位机目标环位), 连发10帧防丢包"""
-        for i in range(10):
+        for i in range(3):
             cmd = String()
             cmd.data = f'SELECT_RING {ring_pos}'
             self.pub_serial_cmd.publish(cmd)
@@ -1309,7 +1338,7 @@ class TaskManagerNode(Node):
         else:
             self.state = STATE_P2_APPROACH
         
-    def _handle_place_approach(self):
+    def _handle_place_approach(self):   #数据流发送在这个状态
         """
         放置到圆环 - SELECT_RING选环 + CIRCLE_CENTRE数据流 + 角度修正
         数据流: ring_offset_callback每帧自动发送CIRCLE_CENTRE (开关控制)
@@ -1367,7 +1396,7 @@ class TaskManagerNode(Node):
 
         # --- 首帧到达, 开启CIRCLE_CENTRE数据流 ---
         self._stream_circle_centre = True
-
+        
         # 偏航角>5°时发送ROTATE修正
         if abs(self._yaw_angle) > 5.0:
             if not self._rotate_reached:
@@ -1386,7 +1415,15 @@ class TaskManagerNode(Node):
                 f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
             )
 
-        # --- ROTATE完成(或不需要), 关闭数据流, 发CRANE_EXECUTE ---
+        # --- 等待三环稳定: 数据流需发出stable=1的帧, 电控才执行 ---
+        if not self._ring_stable:
+            self._publish_status(
+                f'place{self.current_batch}_approach: '
+                f'waiting for ring stable...'
+            )
+            return  # 数据流保持打开, 下一tick继续等
+
+        # --- ROTATE完成且stable=1, 关闭数据流, 发CRANE_EXECUTE ---
         self._stream_circle_centre = False
         self._set_ring_detect(False)
         self._crane_cmd_sent = False
@@ -1589,7 +1626,14 @@ class TaskManagerNode(Node):
                 f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
             )
 
-        # --- ROTATE完成(或不需要), 关闭数据流, 发CRANE_EXECUTE ---
+        # --- 等待三环稳定: 数据流需发出stable=1的帧, 电控才执行 ---
+        if not self._ring_stable:
+            self._publish_status(
+                f'repo1_approach: waiting for ring stable...'
+            )
+            return  # 数据流保持打开, 下一tick继续等
+
+        # --- ROTATE完成且stable=1, 关闭数据流, 发CRANE_EXECUTE ---
         self._stream_circle_centre = False
         self._set_ring_detect(False)
         self._crane_cmd_sent = False

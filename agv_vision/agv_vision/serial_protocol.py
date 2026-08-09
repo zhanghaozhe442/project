@@ -38,7 +38,7 @@ class STM32Protocol:
     FRAME_TAIL = 0xFF          # 帧尾
 
     # 功能码
-    CMD_SERVO = 0x41
+    # CMD_SERVO = 0x41
     CMD_SELECT_RING = 0x42
     CMD_MOVE_ABS = 0x21
     CMD_MOVE_REL = 0x22
@@ -259,17 +259,22 @@ class STM32Protocol:
         payload += bytes([time_ds & 0xFF, 0x00])
         return self._send_frame(self.CMD_MOVE_REL, payload)
 
-    def circle_centre_send(self, offset_x, offset_y):
+    def circle_centre_send(self, offset_x, offset_y, ring_id=0, stable=0):
         """
         发送圆心偏移量 - 用于视觉微调定位 (mm单位)
 
+        载荷格式: offset_x(int16) + offset_y(int16) + ring_id(1B) + stable(1B)
+        ring_id: 目标环号 1/2/3 (0=未指定)
+        stable:  1=三环稳定N帧, 0=未稳定/不足三环
+
         :param offset_x: X偏移(mm, int16)
         :param offset_y: Y偏移(mm, int16)
+        :param ring_id: 目标环号 (1/2/3)
+        :param stable: 稳定标志 (0/1)
         """
         ox = int(offset_x)
         oy = int(offset_y)
-        payload = struct.pack('<hh', ox, oy)
-        payload += bytes([0x00, 0x00])
+        payload = struct.pack('<hhBB', ox, oy, int(ring_id) & 0xFF, 1 if stable else 0)
         return self._send_frame(self.CMD_CIRCLE_CENTRE, payload)
 
     def rawdata_send(self, x_mm, y_mm, z_mm):
