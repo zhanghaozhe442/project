@@ -17,6 +17,7 @@ from agv_interfaces.msg import RingDetection
 from agv_vision.ring_detector import RingDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import DetectionFilter
+from agv_vision.material_detector import MaterialSlotTracker
 
 
 class RingDetectNode(Node):
@@ -37,6 +38,11 @@ class RingDetectNode(Node):
         self.declare_parameter('stability_threshold', 5.0)
         self.declare_parameter('color_detect', True)
         self.declare_parameter('publish_rate', 30.0)
+
+        # 固定ID槽位跟踪参数 (环=物料槽位, 缺失槽填NaN)
+        self.declare_parameter('slot_match_dist', 90.0)
+        self.declare_parameter('slot_lost_frames', 8)
+        self.declare_parameter('slot_ghost_frames', 30)
 
         # 相机内参参数 (用于像素→mm转换)
         self.declare_parameter('camera_fx', 746.69)
@@ -81,6 +87,15 @@ class RingDetectNode(Node):
         filter_alpha = self.get_parameter('filter_alpha').value
         self.det_filter = DetectionFilter(alpha=filter_alpha)
 
+        # 固定ID槽位跟踪器: 给每个检测到的环分配物理环号(1/2/3)
+        # 缺失环保留ID记忆, 重现恢复原编号; 3环全见时强制左到右=1,2,3
+        self.slot_tracker = MaterialSlotTracker(
+            max_id=3,
+            match_dist=self.get_parameter('slot_match_dist').value,
+            lost_frames=self.get_parameter('slot_lost_frames').value,
+            ghost_frames=self.get_parameter('slot_ghost_frames').value,
+        )
+
         # CV Bridge
         self.bridge = CvBridge()
 
@@ -124,6 +139,7 @@ class RingDetectNode(Node):
         if msg.data:
             self.ring_detector.reset_stability()
             self.det_filter.reset('ring')
+            self.slot_tracker.reset()
             self.get_logger().info('圆环检测已启动')
         else:
             self.get_logger().info('圆环检测已停止')
@@ -190,33 +206,36 @@ class RingDetectNode(Node):
                 filtered['yaw'],
             ]
 
-            # 多环模式: 追加每个环单独的偏移(mm)
+            # 槽位跟踪: 提取本帧所有检测到的环中心 → 固定ID跟踪 → 按物理环号填槽位
             # 格式: [..., ring1_x, ring1_y, ring2_x, ring2_y, ring3_x, ring3_y]
-            # 三环: ring1=左, ring2=中, ring3=右 (按x排序)
-            # 两环: ring1=左, ring2=右, 第3槽填NaN (接收端靠NaN判断可见环数)
-            centers_3 = result.get('centers_3', [])
-            centers_2 = result.get('centers_2', [])
-            if len(centers_3) == 3:
-                for px, py in centers_3:
-                    rx_mm, ry_mm, _ = self.converter.ring_offset_to_mm(
-                        px - self.ring_detector.center_x,
-                        py - self.ring_detector.center_y,
-                        result['min_radius'],
-                    )
-                    offset_data.extend([rx_mm, ry_mm])
-            elif len(centers_2) == 2:
-                for px, py in centers_2:
-                    rx_mm, ry_mm, _ = self.converter.ring_offset_to_mm(
-                        px - self.ring_detector.center_x,
-                        py - self.ring_detector.center_y,
-                        result['min_radius'],
-                    )
-                    offset_data.extend([rx_mm, ry_mm])
-                offset_data.extend([float('nan'), float('nan')])
+            # 槽位1/2/3 = 物理环号(左/中/右), 缺失槽填NaN
+            # 例: 1号环被物块遮挡 → [NAN, 2, 3]; 3号环遮挡 → [1, 2, NAN]
+            centers = []
+            if len(result.get('centers_3', [])) == 3:
+                centers = result['centers_3']
+            elif len(result.get('centers_2', [])) == 2:
+                centers = result['centers_2']
+            elif result.get('detected'):
+                centers = [(result['center_x'], result['center_y'])]
 
-            # stable: 1=检测到三个圆环且稳定N帧, 0=不足三环或未稳定
+            dets = [{'cx': float(c[0]), 'cy': float(c[1])} for c in centers]
+            tracked = self.slot_tracker.update(dets)
+            slot_xy = {t['slot_id']: (t['cx'], t['cy']) for t in tracked}
+
+            for rid in (1, 2, 3):
+                if rid in slot_xy:
+                    rx_mm, ry_mm, _ = self.converter.ring_offset_to_mm(
+                        slot_xy[rid][0] - self.ring_detector.center_x,
+                        slot_xy[rid][1] - self.ring_detector.center_y,
+                        result['min_radius'],
+                    )
+                    offset_data.extend([rx_mm, ry_mm])
+                else:
+                    offset_data.extend([float('nan'), float('nan')])
+
+            # stable: 1=当前可见环组位置稳定N帧(不要求3环), 0=未稳定
             # 追加到消息末尾, index 10 (消息长度恒为11)
-            ring_stable = 1.0 if (len(centers_3) == 3 and result['stable']) else 0.0
+            ring_stable = 1.0 if result['stable'] else 0.0
             offset_data.append(ring_stable)
 
             offset_msg = Float64MultiArray()

@@ -300,7 +300,7 @@ class TaskManagerNode(Node):
         # 视觉微调状态 (ring检测)
         self._ring_offset = None             # 最新圆环偏移 {offset_x, offset_y, distance}
         self._ring_aligned = False           # 圆环对准标志
-        self._ring_stable = False            # 三环稳定标志 (来自offset index10)
+        self._ring_stable = False            # 环组稳定标志 (来自offset index10)
         self._ring_detect_enabled = False    # 圆环检测trigger状态
         self._vision_moving = False          # 视觉补偿MOVE_REL进行中
         self._target_ring_pos = 0            # 当前目标环号(1/2/3), 0=未指定
@@ -463,11 +463,13 @@ class TaskManagerNode(Node):
 
         消息格式:
           [0-3]: 质心 x, y, dist, yaw
-          [4-9]: ring1_x, ring1_y, ring2_x, ring2_y, ring3_x, ring3_y (三环模式)
+          [4-9]: ring1_x, ring1_y, ring2_x, ring2_y, ring3_x, ring3_y
+                 槽位 = 物理环号(左/中/右), 由ring_detect_node固定ID跟踪,
+                 缺失环(被物块遮挡)对应槽位填NaN, 例: [NAN,2,3] / [1,2,NAN]
 
-        根据视野中可见环的数量自动选择偏移和yaw:
+        根据视野中可见物理环的数量自动选择偏移和yaw:
           - 1环: 用该环单独质心 + ring_detect提供的yaw
-          - 2环: 用总体质心(msg.data[0:2]) + 两环连线自行计算yaw
+          - 2环: 目标环缺失回退2号环 + 两环连线自行计算yaw
           - 3环: 用_target_ring_pos选的目标环 + ring_detect提供的yaw
         """
         if not self._ring_detect_enabled:
@@ -491,8 +493,17 @@ class TaskManagerNode(Node):
 
             if len(valid_rings) == 2:
                 # == 两环模式 ==
-                # 位置: 用总体质心 (msg.data[0:2])
-                ox, oy = msg.data[0], msg.data[1]
+                # 槽位=物理环号(由ring_detect_node固定ID跟踪保证),
+                # 目标环缺失回退2号环; 2号环也缺失 → 本帧不更新
+                if self._target_ring_pos in (1, 2, 3):
+                    rx, ry = self._get_target_ring_xy(msg)
+                    if rx is not None:
+                        ox, oy = rx, ry
+                    else:
+                        return
+                else:
+                    # 未指定目标 → 用总体质心
+                    ox, oy = msg.data[0], msg.data[1]
 
                 # yaw: 用两环连线自行计算 (覆盖ring_detect的yaw)
                 centers = []
@@ -506,20 +517,25 @@ class TaskManagerNode(Node):
                     self._yaw_angle = math.degrees(math.atan2(dy, dx))
 
             elif len(valid_rings) >= 3:
-                # == 三环模式 + 指定了目标环 → 选对应环的偏移 (原逻辑, 不动) ==
-                if len(msg.data) >= 10 and self._target_ring_pos in (1, 2, 3):
-                    idx = 4 + (self._target_ring_pos - 1) * 2
-                    if not math.isnan(msg.data[idx]):
-                        ox, oy = msg.data[idx], msg.data[idx + 1]
+                # == 三环模式 + 指定了目标环 → 选对应环的偏移 ==
+                # 目标环缺失退回2号环; 2号环也缺失 → 本帧不更新
+                if self._target_ring_pos in (1, 2, 3):
+                    rx, ry = self._get_target_ring_xy(msg)
+                    if rx is not None:
+                        ox, oy = rx, ry
+                    else:
+                        return
                 # yaw: 用 ring_detect 提供的
                 if len(msg.data) >= 4 and not math.isnan(msg.data[3]):
                     self._yaw_angle = msg.data[3]
             else:
-                # == 单环模式 (原逻辑) ==
-                if len(msg.data) >= 10 and self._target_ring_pos in (1, 2, 3):
-                    idx = 4 + (self._target_ring_pos - 1) * 2
-                    if not math.isnan(msg.data[idx]):
-                        ox, oy = msg.data[idx], msg.data[idx + 1]
+                # == 单环模式; 目标环缺失退回2号环, 2号环也缺失 → 本帧不更新 ==
+                if self._target_ring_pos in (1, 2, 3):
+                    rx, ry = self._get_target_ring_xy(msg)
+                    if rx is not None:
+                        ox, oy = rx, ry
+                    else:
+                        return
                 if len(msg.data) >= 4 and not math.isnan(msg.data[3]):
                     self._yaw_angle = msg.data[3]
 
@@ -555,6 +571,27 @@ class TaskManagerNode(Node):
                             f'{rid} {stable}'
                         )
                         self.pub_serial_cmd.publish(cmd)
+
+                # 目标环缺失: 退回2号环坐标发送, 2号环也缺失则跳过本次发送
+                if (self._target_ring_pos in (1, 2, 3)
+                        and self._target_ring_pos not in valid_rings):
+                    rx, ry = self._get_target_ring_xy(msg)
+                    if rx is not None:
+                        cmd = String()
+                        cmd.data = (
+                            f'CIRCLE_CENTRE {rx:.1f} {ry:.1f} '
+                            f'{self._target_ring_pos} {stable}'
+                        )
+                        self.pub_serial_cmd.publish(cmd)
+
+    def _get_target_ring_xy(self, msg):
+        """取目标环坐标, 目标环缺失时退回2号环; 都缺失返回 (None, None)"""
+        for rid in (self._target_ring_pos, 2):
+            if rid in (1, 2, 3):
+                idx = 4 + (rid - 1) * 2
+                if len(msg.data) >= idx + 2 and not math.isnan(msg.data[idx]):
+                    return msg.data[idx], msg.data[idx + 1]
+        return None, None
 
     # ================================================================
     #                        导航辅助
