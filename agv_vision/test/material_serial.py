@@ -63,8 +63,9 @@ def main():
         # 识别
         if target_color in COLOR_NAMES:
             materials = detector.detect_single_color(frame, target_color)
+            missing = []
         else:
-            materials = detector.detect_all(frame)
+            materials, missing = detector.detect_slots(frame)
         
         # 找最大的
         target = max(materials, key=lambda m: m['area']) if materials else None
@@ -80,7 +81,8 @@ def main():
                     print(f'\r{target["color_name"]}: ({x:6.1f}, {y:6.1f}, {z:6.1f}) mm', end='')
         
         # 绘制
-        detector.draw_overlay(frame, materials, target_color_id=target_color)
+        detector.draw_overlay(frame, materials, target_color_id=target_color,
+                              missing_slots=missing)
         cv2.imshow('Material', frame)
         
         # 按键

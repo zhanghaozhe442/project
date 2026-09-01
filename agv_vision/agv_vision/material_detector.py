@@ -32,6 +32,164 @@ COLOR_NAMES = {
 NAME_TO_ID = {v: k for k, v in COLOR_NAMES.items()}
 
 
+class MaterialSlotTracker:
+    """
+    物块槽位固定ID跟踪器
+
+    对检测到的物块维护固定槽位号 (1..max_id):
+    - 每个物块有固定槽位ID, 不随位置变化重新分配
+    - 1号消失 → 剩余物块仍为 2,3; 3号消失 → 剩余为 1,2
+    - 消失后重现 → 恢复原编号
+    - 同时检测到 max_id 个物块时, 强制从左到右分配为 1,2,3
+    """
+
+    def __init__(self, max_id=3, match_dist=90.0,
+                 lost_frames=8, ghost_frames=30):
+        self.max_id = max_id
+        self.match_dist = match_dist
+        self.lost_frames = lost_frames
+        self.ghost_frames = ghost_frames
+
+        # 活跃轨迹: [{'id', 'x', 'y', 'missed'}, ...]
+        self.active = []
+        # 幽灵记忆: [{'id', 'x', 'y', 'age'}, ...]
+        self.ghosts = []
+
+    def reset(self):
+        """重置跟踪状态"""
+        self.active = []
+        self.ghosts = []
+
+    def update(self, materials):
+        """
+        用当前帧检测到的物块更新槽位跟踪
+
+        :param materials: detect_all() 返回的物块dict列表 (含 'cx','cy')
+        :return: 物块列表, 每个物块额外带 'slot_id' 字段
+        """
+        dets = [(float(m['cx']), float(m['cy'])) for m in materials]
+        n_det = len(dets)
+        n_act = len(self.active)
+
+        # ---- 1) 最近邻匹配 (全局最优) ----
+        matched_det = [-1] * n_det
+        matched_act = [False] * n_act
+
+        pairs = []
+        for i, t in enumerate(self.active):
+            for j, d in enumerate(dets):
+                dist = math.hypot(t['x'] - d[0], t['y'] - d[1])
+                if dist < self.match_dist:
+                    pairs.append((dist, i, j))
+        pairs.sort(key=lambda p: p[0])
+
+        for _dist, i, j in pairs:
+            if matched_act[i] or matched_det[j] != -1:
+                continue
+            matched_act[i] = True
+            matched_det[j] = i
+
+        # ---- 2) 更新已匹配轨迹 / 处理丢失轨迹 ----
+        new_active = []
+        for i, t in enumerate(self.active):
+            if matched_act[i]:
+                j = next(j for j, mi in enumerate(matched_det) if mi == i)
+                x, y = dets[j]
+                new_active.append({'id': t['id'], 'x': x, 'y': y, 'missed': 0})
+            else:
+                t['missed'] += 1
+                if t['missed'] >= self.lost_frames:
+                    # 确认丢失 -> 转为幽灵记忆 (保留原 ID)
+                    self.ghosts.append({'id': t['id'], 'x': t['x'],
+                                        'y': t['y'], 'age': 0})
+                else:
+                    # 还在容忍期内, 保留轨迹(位置沿用上帧)
+                    new_active.append(t)
+
+        # ---- 3) 处理未匹配的检测点 (新出现的物块) ----
+        unmatched_dets = []
+        for j, d in enumerate(dets):
+            if matched_det[j] == -1:
+                unmatched_dets.append((j, d))
+
+        if unmatched_dets:
+            # 按x坐标从左到右排序
+            unmatched_dets.sort(key=lambda item: item[1][0])
+            used = {t['id'] for t in new_active}
+
+            for j, d in unmatched_dets:
+                # 3a) 尝试按位置收回幽灵记忆 (恢复原 ID)
+                best_ghost = None
+                best_dist = None
+                for g in self.ghosts:
+                    gd = math.hypot(g['x'] - d[0], g['y'] - d[1])
+                    if gd < self.match_dist and (best_dist is None or gd < best_dist):
+                        best_dist = gd
+                        best_ghost = g
+                if best_ghost is not None:
+                    self.ghosts.remove(best_ghost)
+                    new_active.append({'id': best_ghost['id'],
+                                       'x': d[0], 'y': d[1], 'missed': 0})
+                    used.add(best_ghost['id'])
+                    continue
+
+                # 3b) 全新物块 -> 分配最小的空闲ID
+                free_ids = [i for i in range(1, self.max_id + 1) if i not in used]
+                if free_ids:
+                    new_id = min(free_ids)
+                    new_active.append({'id': new_id, 'x': d[0],
+                                       'y': d[1], 'missed': 0})
+                    used.add(new_id)
+
+        # ---- 3.5) 强制刷新: 同时检测到 max_id 个物块, 从左到右重新分配 ----
+        if len(dets) == self.max_id:
+            sorted_dets = sorted(dets, key=lambda d: d[0])
+            new_active = []
+            for idx, d in enumerate(sorted_dets):
+                new_active.append({'id': idx + 1, 'x': d[0],
+                                   'y': d[1], 'missed': 0})
+            # 三个物块都出现, 不再需要幽灵记忆
+            self.ghosts = []
+
+        # ---- 4) 幽灵老化, 超时释放 ----
+        kept_ghosts = []
+        for g in self.ghosts:
+            g['age'] += 1
+            if g['age'] < self.ghost_frames:
+                kept_ghosts.append(g)
+        self.ghosts = kept_ghosts
+
+        self.active = new_active
+
+        # ---- 把 slot_id 写回物块 dict (每个轨迹只匹配一次) ----
+        remaining = list(self.active)
+        result = []
+        for m in materials:
+            best_i = None
+            best_d = float('inf')
+            for i, t in enumerate(remaining):
+                d = math.hypot(t['x'] - m['cx'], t['y'] - m['cy'])
+                if d < best_d:
+                    best_d = d
+                    best_i = i
+            if best_i is None:
+                continue
+            t = remaining.pop(best_i)
+            m2 = dict(m)
+            m2['slot_id'] = t['id']
+            result.append(m2)
+        return result
+
+    def get_visible_slots(self):
+        """返回当前可见的槽位列表 (升序)"""
+        return sorted({t['id'] for t in self.active})
+
+    def get_missing_slots(self):
+        """返回当前缺失的槽位列表 (如 1号消失返回 [1])"""
+        visible = {t['id'] for t in self.active}
+        return [i for i in range(1, self.max_id + 1) if i not in visible]
+
+
 class MaterialDetector:
     """物块颜色检测器"""
 
@@ -91,6 +249,19 @@ class MaterialDetector:
             5: {'open': 3, 'close': 3},  # 黑 (噪声多，加强去噪)
             6: {'open': 2, 'close': 2},  # 浅蓝
         }
+
+        # 槽位跟踪配置
+        self.slot_match_dist = cfg.get('slot_match_dist', 90.0)
+        self.slot_lost_frames = cfg.get('slot_lost_frames', 8)
+        self.slot_ghost_frames = cfg.get('slot_ghost_frames', 30)
+
+        # 固定ID槽位跟踪器 (物块消失后保持原槽位号)
+        self.slot_tracker = MaterialSlotTracker(
+            max_id=3,
+            match_dist=self.slot_match_dist,
+            lost_frames=self.slot_lost_frames,
+            ghost_frames=self.slot_ghost_frames,
+        )
 
     def set_center(self, x, y):
         """设置画面准心"""
@@ -191,6 +362,22 @@ class MaterialDetector:
                 cv2.circle(used_mask, (cx - roi_x, cy - roi_y), 30, 255, -1)
 
         return all_materials
+
+    def detect_slots(self, frame):
+        """
+        检测物块并按固定槽位跟踪, 物块消失后保持原槽位号
+
+        放置 1,2,3 → missing=[] 且 slot_id=[1,2,3]
+        1号消失 → missing=[1], 剩余物块 slot_id=[2,3]
+
+        :param frame: BGR图像
+        :return: (tracked, missing_slots)
+            tracked: 物块列表, 每个带 'slot_id' 字段 (1/2/3)
+            missing_slots: 缺失的槽位列表 (如 [1])
+        """
+        materials = self.detect_all(frame)
+        tracked = self.slot_tracker.update(materials)
+        return tracked, self.slot_tracker.get_missing_slots()
 
     def detect_single_color(self, frame, target_color_id):
         """
@@ -335,13 +522,15 @@ class MaterialDetector:
 
         return False
 
-    def draw_overlay(self, frame, materials, target_color_id=None):
+    def draw_overlay(self, frame, materials, target_color_id=None,
+                     missing_slots=None):
         """
         绘制检测结果
 
         :param frame: 图像 (原地修改)
         :param materials: detect_all() 返回的列表
         :param target_color_id: 当前目标颜色编号 (高亮显示)
+        :param missing_slots: 缺失槽位列表 (如 [1], 可选)
         """
         # 绘制准心
         cv2.line(frame,
@@ -350,6 +539,11 @@ class MaterialDetector:
         cv2.line(frame,
                  (self.center_x, self.center_y - 15),
                  (self.center_x, self.center_y + 15), (0, 255, 0), 1)
+
+        # 缺失槽位提示
+        if missing_slots:
+            cv2.putText(frame, f'missing slots: {missing_slots}', (10, 24),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
 
         # 颜色 → 绘制用BGR
         draw_colors = {
@@ -380,6 +574,20 @@ class MaterialDetector:
             cv2.putText(frame, label,
                         (mat['cx'] - 30, mat['cy'] - 12),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.45, color_bgr, 1)
+
+            # 槽位号徽标 (物块右上方)
+            slot_id = mat.get('slot_id')
+            if slot_id is not None:
+                bx, by = mat['cx'] + 24, mat['cy'] - 28
+                slot_color = {
+                    1: (0, 0, 255),    # 红
+                    2: (0, 255, 0),    # 绿
+                    3: (255, 0, 0),    # 蓝
+                }.get(slot_id, (200, 200, 200))
+                cv2.circle(frame, (bx, by), 14, (30, 30, 30), -1)
+                cv2.circle(frame, (bx, by), 14, slot_color, 2)
+                cv2.putText(frame, str(slot_id), (bx - 6, by + 6),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, slot_color, 2)
 
             # 如果是目标，画线连到准心
             if is_target:
