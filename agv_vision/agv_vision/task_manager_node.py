@@ -148,6 +148,9 @@ MATERIAL_SLOT_STATES = {
     STATE_B2_GRAB, STATE_B2_NEXT,
 }
 
+# 微调等待 car_reached 的防死锁超时 (秒)
+FINE_TUNE_DEADLOCK_TIMEOUT = 20.0
+
 
 class TaskManagerNode(Node):
     """搬运任务管理节点 - 编排完整比赛流程"""
@@ -637,44 +640,52 @@ class TaskManagerNode(Node):
         RAWDATA 数据流模式:
           首次进入打开 _stream_rawdata 开关, 发送完全交给
           _rawdata_stream_tick 定时器(30Hz, 带滤波平滑);
-          本函数只负责计时, 持续发送 RAW_DATA_WINDOW 秒后关闭并放行。
+          放行条件: 收到下位机 car_reach
+          (原 rawdata_stream_window 时间窗已注释, 放行条件统一为 car_reached)
+          防死锁: 20s 超时强制放行。
 
         :param target_color: 目标颜色编号 (1-6)
-        :return: True=数据流已发够, False=仍在发送中
+        :return: True=收到car_reach(或超时强制), False=仍在发送中
         """
         # 首次进入: 打开RAWDATA数据流 + 计时
         if self._fine_tune_start_time == 0.0:
             self._fine_tune_start_time = time.time()
             self._stream_target_color = target_color
             self._stream_rawdata = True
+            self._car_reached = False
             self.mat_filter.reset('material')
             self.get_logger().info(
                 f'material_approach: 开启RAWDATA数据流 color={target_color}'
             )
             return False
 
-        # 超时兜底保护 (fine_tune_timeout, 远大于数据流窗口; 仿真为2s)
-        if time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn(f'material_approach 微调超时，跳过')
+        # 防死锁: 20s超时强制放行
+        if time.time() - self._fine_tune_start_time > FINE_TUNE_DEADLOCK_TIMEOUT:
+            self.get_logger().warn(
+                f'material_approach 等待car_reach超时'
+                f'({FINE_TUNE_DEADLOCK_TIMEOUT}s), 强制放行'
+            )
             self._stream_rawdata = False
             self._stream_target_color = 0
+            self._fine_tune_start_time = 0.0
             return True  # 超时强制完成
 
-        # RAWDATA数据流持续发送窗口 (=RAW_DATA_WINDOW, 与旧"发一次"对齐的放行语义)
-        elapsed = time.time() - self._fine_tune_start_time
-        if elapsed < self.rawdata_stream_window:
+        # 放行条件: 收到car_reach (RAWDATA数据流持续发送供下位机微调)
+        if not self._car_reached:
             self._publish_status(
                 f'material_approach: RAWDATA流 color={target_color} '
-                f't={elapsed:.1f}s/{self.rawdata_stream_window:.0f}s'
+                f'waiting car_reached...'
             )
-            return False  # 数据流仍在发送, 等窗口结束
+            return False  # 数据流仍在发送, 等car_reach
 
-        # 数据流窗口结束, 关闭数据流, 放行抓取/放置
+        # 收到car_reach, 关闭数据流, 放行抓取/放置
+        self._car_reached = False
         self._stream_rawdata = False
         self._stream_target_color = 0
+        self._fine_tune_start_time = 0.0
         self.get_logger().info(
-            f'material_approach: RAWDATA数据流完成 color={target_color} '
-            f'({self.rawdata_stream_window:.0f}s)'
+            f'material_approach: 收到car_reach, RAWDATA数据流完成 '
+            f'color={target_color}'
         )
         return True
 
@@ -1191,6 +1202,7 @@ class TaskManagerNode(Node):
             self.approach_count = 0
             self.mat_filter.reset('material')
             self._car_reached = False
+            self._fine_tune_start_time = 0.0
             if self.current_batch == 1:
                 self.state = STATE_B1_APPROACH
             else:
@@ -1279,7 +1291,28 @@ class TaskManagerNode(Node):
             f'd={distance_mm:.1f}mm z={z_mm:.0f}mm'
         )
 
-        # 直接抓取 (物料已在WAIT_TT阶段视觉居中, 不再做距离阈值判定)
+        # 微调超时计时 (首次进入)
+        if self._fine_tune_start_time == 0.0:
+            self._fine_tune_start_time = time.time()
+
+        # 放行条件: 收到下位机 car_reach (RAWDATA数据流持续发送供微调)
+        # 防死锁: 20s超时强制放行
+        if not self._car_reached:
+            if time.time() - self._fine_tune_start_time > FINE_TUNE_DEADLOCK_TIMEOUT:
+                self.get_logger().warn(
+                    f'b{self.current_batch}_approach 等待car_reach超时'
+                    f'({FINE_TUNE_DEADLOCK_TIMEOUT}s), 强制抓取'
+                )
+            else:
+                self._publish_status(
+                    f'b{self.current_batch}_approach: '
+                    f'streaming RAWDATA, waiting car_reached...'
+                )
+                return  # RAWDATA数据流保持发送
+
+        # 收到car_reach (或超时强制), 放行抓取
+        self._car_reached = False
+        self._fine_tune_start_time = 0.0
         self.get_logger().info(
             f'物料对准, 开始抓取 '
             f'(x={x_mm:.1f}, y={y_mm:.1f}, z={z_mm:.0f}mm)'
@@ -1413,6 +1446,7 @@ class TaskManagerNode(Node):
             self._ring_offset = None              # 强制清旧数据, 等首帧新鲜数据
             self._stream_circle_centre = False     # 首帧到达后才开
             self._fine_tune_start_time = 0.0
+            self._car_reached = False              # 清旧标志, 等新鲜car_reach
             self.get_logger().info(
                 f'place{self.current_batch}: 塔吊放置到环{ring_pos}, '
                 f'{color_name}'
@@ -1421,25 +1455,6 @@ class TaskManagerNode(Node):
                 f'place{self.current_batch}_approach: '
                 f'crane placing to ring {ring_pos}'
             )
-            return
-
-        # --- 超时保护 ---
-        if self._fine_tune_start_time == 0.0:
-            self._fine_tune_start_time = time.time()
-        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn(
-                f'place{self.current_batch}_approach 超时，跳过'
-            )
-            self._stream_circle_centre = False
-            self._set_ring_detect(False)
-            self._crane_cmd_sent = False
-            self._fine_tune_start_time = 0.0
-            self.action_time = time.time()
-            self._reset_crane()
-            if self.current_batch == 1:
-                self.state = STATE_P1_DO
-            else:
-                self.state = STATE_P2_DO
             return
 
         # --- 等首帧新鲜ring_offset ---
@@ -1471,20 +1486,32 @@ class TaskManagerNode(Node):
                 f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
             )
 
-        # --- 等待三环稳定: 数据流需发出stable=1的帧, 电控才执行 ---
-        if not self._ring_stable:
-            self._publish_status(
-                f'place{self.current_batch}_approach: '
-                f'waiting for ring stable...'
-            )
-            return  # 数据流保持打开, 下一tick继续等
+        # --- 放行条件: 收到下位机car_reach (CIRCLE_CENTRE数据流持续发送供微调) ---
+        # 原三环稳定门控 _ring_stable 已注释, 放行条件统一为 car_reached
+        # 防死锁: 20s超时强制放行
+        if not self._car_reached:
+            if self._fine_tune_start_time == 0.0:
+                self._fine_tune_start_time = time.time()
+            elif time.time() - self._fine_tune_start_time > FINE_TUNE_DEADLOCK_TIMEOUT:
+                self.get_logger().warn(
+                    f'place{self.current_batch}_approach 等待car_reach超时'
+                    f'({FINE_TUNE_DEADLOCK_TIMEOUT}s), 强制放行'
+                )
+            else:
+                self._publish_status(
+                    f'place{self.current_batch}_approach: '
+                    f'streaming, waiting car_reached...'
+                )
+                return  # 数据流保持打开, 下一tick继续等
 
-        # --- ROTATE完成且stable=1, 关闭数据流, 发CRANE_EXECUTE ---
+        # --- 收到car_reach (或超时强制), 关闭数据流, 发CRANE_EXECUTE ---
+        self._car_reached = False
         self._stream_circle_centre = False
         self._set_ring_detect(False)
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
+        self._reset_crane()
         self._send_crane_execute(0)
         if self.current_batch == 1:
             self.state = STATE_P1_DO
@@ -1634,26 +1661,13 @@ class TaskManagerNode(Node):
             self._ring_offset = None              # 强制清旧数据, 等首帧新鲜数据
             self._stream_circle_centre = False     # 首帧到达后才开
             self._fine_tune_start_time = 0.0
+            self._car_reached = False              # 清旧标志, 等新鲜car_reach
             self.get_logger().info(
                 f'repo1: 塔吊放置到环{ring_pos}, {color_name}'
             )
             self._publish_status(
                 f'repo1_approach: crane placing to ring {ring_pos}'
             )
-            return
-
-        # --- 超时保护 ---
-        if self._fine_tune_start_time == 0.0:
-            self._fine_tune_start_time = time.time()
-        elif time.time() - self._fine_tune_start_time > self.fine_tune_timeout:
-            self.get_logger().warn(f'repo1_approach 超时，跳过')
-            self._stream_circle_centre = False
-            self._set_ring_detect(False)
-            self._crane_cmd_sent = False
-            self._fine_tune_start_time = 0.0
-            self.action_time = time.time()
-            self._reset_crane()
-            self.state = STATE_R1_DO
             return
 
         # --- 等首帧新鲜ring_offset ---
@@ -1682,19 +1696,31 @@ class TaskManagerNode(Node):
                 f'角度修正完成, 原偏航={self._yaw_angle:.1f}°'
             )
 
-        # --- 等待三环稳定: 数据流需发出stable=1的帧, 电控才执行 ---
-        if not self._ring_stable:
-            self._publish_status(
-                f'repo1_approach: waiting for ring stable...'
-            )
-            return  # 数据流保持打开, 下一tick继续等
+        # --- 放行条件: 收到下位机car_reach (CIRCLE_CENTRE数据流持续发送供微调) ---
+        # 原三环稳定门控 _ring_stable 已注释, 放行条件统一为 car_reached
+        # 防死锁: 20s超时强制放行
+        if not self._car_reached:
+            if self._fine_tune_start_time == 0.0:
+                self._fine_tune_start_time = time.time()
+            elif time.time() - self._fine_tune_start_time > FINE_TUNE_DEADLOCK_TIMEOUT:
+                self.get_logger().warn(
+                    f'repo1_approach 等待car_reach超时'
+                    f'({FINE_TUNE_DEADLOCK_TIMEOUT}s), 强制放行'
+                )
+            else:
+                self._publish_status(
+                    f'repo1_approach: streaming, waiting car_reached...'
+                )
+                return  # 数据流保持打开, 下一tick继续等
 
-        # --- ROTATE完成且stable=1, 关闭数据流, 发CRANE_EXECUTE ---
+        # --- 收到car_reach (或超时强制), 关闭数据流, 发CRANE_EXECUTE ---
+        self._car_reached = False
         self._stream_circle_centre = False
         self._set_ring_detect(False)
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
+        self._reset_crane()
         self._send_crane_execute(0)
         self.state = STATE_R1_DO
 
