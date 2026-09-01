@@ -60,6 +60,7 @@
   /task/target_material       - 当前目标物料信息
   /serial_bridge/cmd          - 串口指令 (发给STM32)
   /material_detect/processed_image - 物料检测叠加图
+  /material_detect/slots      - 物块槽位位置 (缺失槽用NaN, 6元素)
 """
 
 import time
@@ -137,6 +138,15 @@ STATE_R2_NEXT = 'repo2_next'                # 切换下一个码垛位
 # --- 阶段9: 完成 ---
 STATE_GOTO_START = 'goto_start'
 STATE_ALL_DONE = 'all_done'
+
+# 物块槽位记忆生效的状态 (原料区/转盘相关)
+MATERIAL_SLOT_STATES = {
+    STATE_GOTO_MATERIAL,
+    STATE_B1_WAIT_TT, STATE_B1_SEARCH, STATE_B1_APPROACH,
+    STATE_B1_GRAB, STATE_B1_NEXT,
+    STATE_B2_WAIT_TT, STATE_B2_SEARCH, STATE_B2_APPROACH,
+    STATE_B2_GRAB, STATE_B2_NEXT,
+}
 
 
 class TaskManagerNode(Node):
@@ -332,6 +342,9 @@ class TaskManagerNode(Node):
         self.pub_processed = self.create_publisher(
             Image, '/material_detect/processed_image', 10
         )
+        self.pub_material_slots = self.create_publisher(
+            Float64MultiArray, '/material_detect/slots', 10
+        )
         self.pub_ring_trigger = self.create_publisher(
             Bool, '/ring_detect/trigger', 10
         )
@@ -347,6 +360,9 @@ class TaskManagerNode(Node):
         self.rawdata_timer = self.create_timer(
             1.0 / 30.0, self._rawdata_stream_tick
         )
+
+        # 物块槽位记忆定时器 (10Hz, 缺失槽用NaN)
+        self.slots_timer = self.create_timer(0.1, self._material_slots_tick)
 
         self.get_logger().info('任务管理节点启动，等待二维码...')
 
@@ -699,6 +715,44 @@ class TaskManagerNode(Node):
         cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} {z_mm:.0f}'
         self.pub_serial_cmd.publish(cmd)
 
+    def _material_slots_tick(self):
+        """物块槽位位置定时发布 - 缺失槽用NaN (供状态机/下位机记忆)
+
+        消息格式 (Float64MultiArray, 6元素, 按下标对应槽位):
+          [slot1_x, slot1_y, slot2_x, slot2_y, slot3_x, slot3_y]
+        某个槽位无物块(已抓走)时, 对应两元素填 NaN。
+        固定ID跟踪保证: 1号消失后, 剩余物块仍上报槽2/槽3, 不重排。
+        """
+        msg = Float64MultiArray()
+        msg.data = [float('nan')] * 6
+
+        if (self.state in MATERIAL_SLOT_STATES
+                and self._current_frame is not None):
+            try:
+                tracked, _ = self.material_detector.detect_slots(
+                    self._current_frame
+                )
+            except Exception as e:
+                self.get_logger().warn(f'物块槽位检测异常: {e}')
+                tracked = []
+
+            for m in tracked:
+                sid = m.get('slot_id')
+                if sid not in (1, 2, 3):
+                    continue
+                mm = self.coord_converter.material_contour_to_mm(
+                    m['contour'],
+                    self.material_detector.center_x,
+                    self.material_detector.center_y,
+                )
+                if mm is None:
+                    continue
+                idx = (sid - 1) * 2
+                msg.data[idx] = float(mm[0])
+                msg.data[idx + 1] = float(mm[1])
+
+        self.pub_material_slots.publish(msg)
+
     def _send_crane_execute(self, action):
         """发送CRANE_EXECUTE指令触发STM32执行塔吊动作, 连发10帧防丢包 (间隔50ms)
 
@@ -1028,6 +1082,7 @@ class TaskManagerNode(Node):
                 self._material_search_count = 0
                 self.turntable_monitor.reset()
                 self.approach_count = 0
+                self.material_detector.slot_tracker.reset()
                 if self.current_batch == 1:
                     self.state = STATE_B1_WAIT_TT
                 else:
@@ -1040,6 +1095,7 @@ class TaskManagerNode(Node):
             self._material_search_count = 0
             self.turntable_monitor.reset()
             self.approach_count = 0
+            self.material_detector.slot_tracker.reset()
             if self.current_batch == 1:
                 self.state = STATE_B1_WAIT_TT
             else:
