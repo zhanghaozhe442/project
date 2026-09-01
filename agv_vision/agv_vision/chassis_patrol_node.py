@@ -46,12 +46,14 @@ class ChassisPatrolNode(Node):
         self.declare_parameter('leg_timeout_sec', 60.0)   # 单段超时
         self.declare_parameter('dwell_sec', 1.0)          # 每站停留
         self.declare_parameter('burst_frames', 10)        # MOVE_ABS连发帧数
+        self.declare_parameter('wait_odom', True)         # 等待里程计就绪(真机无/sim/odom时可关)
 
         self.route = self.get_parameter('route').value
         self.loops = self.get_parameter('loops').value
         self.leg_timeout = self.get_parameter('leg_timeout_sec').value
         self.dwell_sec = self.get_parameter('dwell_sec').value
         self.burst_frames = self.get_parameter('burst_frames').value
+        self.wait_odom = self.get_parameter('wait_odom').value
 
         # route里出现未知区域ID -> 直接报错, 别跑一半才发现
         for z in self.route:
@@ -59,7 +61,7 @@ class ChassisPatrolNode(Node):
                 raise ValueError(f'route含未知区域ID: {z}')
 
         # 运行状态
-        self._state = self.ST_WAIT_ODOM
+        self._state = self.ST_WAIT_ODOM if self.wait_odom else self.ST_SEND
         self._leg_idx = 0          # route当前下标
         self._loop_cnt = 0         # 已完成圈数
         self._reached_cnt = 0      # car_reached累计计数
@@ -187,7 +189,9 @@ class ChassisPatrolNode(Node):
     # ================================================================
 
     def _arrival_error(self, zone):
-        """当前里程计位姿 vs 区域目标位姿 的误差"""
+        """当前里程计位姿 vs 区域目标位姿 的误差 (无odom时返回NaN)"""
+        if not self._has_odom:
+            return float('nan'), float('nan')
         gx, gy, gyaw = ZONE_POSES[zone]
         pos_err = math.hypot(self._x - gx, self._y - gy)
         yaw_err = math.degrees(wrap_angle(self._yaw - gyaw))

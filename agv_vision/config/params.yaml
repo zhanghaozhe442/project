@@ -81,7 +81,7 @@ task_manager_node:
     material_diameter_mm: 50.0   # 物料回转体直径 (mm)
     material_filter_alpha: 0.5   # 物料检测EMA平滑系数
     # --- 导航 ---
-    nav_timeout_sec: 30.0        # 导航超时 (秒), 超时则继续下一步
+    nav_timeout_sec: 10.0        # 导航超时 (秒), 超时则继续下一步
     ring_spacing_mm: 150.0       # 圆环间距 (mm), 粗加工区/暂存区三个圆环的间距
     # 导航目标坐标 [x, y, time] (格式由STM32 MOVE_ABS决定, 通常为mm)
     nav_process_area: [0, 0, 50] # 粗加工区坐标
