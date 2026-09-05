@@ -219,25 +219,25 @@ class MaterialDetector:
                 (np.array([156, 80, 80]), np.array([180, 255, 255])),
             ],
             # 2=黄
-            2: [
-                (np.array([15, 80, 80]), np.array([35, 255, 255])),
-            ],
+            #2: [
+            #    (np.array([15, 80, 80]), np.array([35, 255, 255])),
+            #],
             # 3=蓝
-            3: [
-                (np.array([90, 60, 60]), np.array([130, 255, 255])),
-            ],
+            #3: [
+             #   (np.array([90, 60, 60]), np.array([130, 255, 255])),
+            #],
             # 4=绿
-            4: [
-                (np.array([35, 50, 50]), np.array([85, 255, 255])),
-            ],
+            #4: [
+             #   (np.array([35, 50, 50]), np.array([85, 255, 255])),
+            #],
             # 5=黑 (低饱和 + 低亮度)
-            5: [
-                (np.array([0, 0, 0]), np.array([180, 255, 55])),
-            ],
+            #5: [
+             #   (np.array([0, 0, 0]), np.array([180, 255, 55])),
+            #],
             # 6=浅蓝 (高亮度 + 中等饱和度)
-            6: [
-                (np.array([90, 30, 120]), np.array([130, 150, 255])),
-            ],
+            #6: [
+             #   (np.array([90, 30, 120]), np.array([130, 150, 255])),
+            #],
         }
 
         # 每种颜色形态学参数 (有些颜色需要更激进的去噪)
@@ -462,6 +462,30 @@ class MaterialDetector:
 
         # 选择面积最大的 (最可靠的检测)
         return max(targets, key=lambda m: m['area'])
+
+    def contour_width_to_mm(self, contour, converter):
+        """
+        用轮廓水平像素宽度 (最右x - 最左x) 估算深度, 换算三维坐标 (x,y,z) mm
+
+        与 material_serial / turntable_tune 预期一致:
+          pixel_diameter = boundingRect 宽度 (最右-最左)
+          Z = f_avg * material_diameter_mm / pixel_diameter, X/Y 用质心换算
+
+        :param contour: OpenCV轮廓 (numpy array)
+        :param converter: CoordConverter 实例
+        :return: (x_mm, y_mm, z_mm) 或 None
+        """
+        if contour is None or len(contour) < 5:
+            return None
+        _x, _y, w_px, _h = cv2.boundingRect(contour)
+        if w_px < 1.0:
+            return None
+        M = cv2.moments(contour)
+        if M['m00'] == 0:
+            return None
+        cx = M['m10'] / M['m00']
+        cy = M['m01'] / M['m00']
+        return converter.material_pixel_to_mm(cx, cy, float(w_px))
 
     def _get_color_mask(self, hsv, color_id):
         """获取指定颜色的二值蒙版"""

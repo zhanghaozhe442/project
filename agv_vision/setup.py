@@ -14,13 +14,6 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
     ],
-    install_requires=[
-        'setuptools',
-        'opencv-python',
-        'pyzbar',
-        'numpy',
-        'pyserial',
-    ],
     zip_safe=True,
     maintainer='dev',
     maintainer_email='dev@example.com',

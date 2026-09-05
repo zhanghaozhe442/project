@@ -11,6 +11,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String, Float64MultiArray
+import cv2
 from cv_bridge import CvBridge
 
 from agv_interfaces.msg import RingDetection
