@@ -23,10 +23,10 @@ class CoordConverter:
     """像素→毫米坐标转换"""
 
     # 默认相机内参 (640×480 标定结果)
-    DEFAULT_FX = 746.69
-    DEFAULT_FY = 748.16
-    DEFAULT_CX = 329.57
-    DEFAULT_CY = 249.59
+    DEFAULT_FX = 213.5205
+    DEFAULT_FY = 213.2017
+    DEFAULT_CX = 168.2384
+    DEFAULT_CY = 130.5017
 
     # 默认畸变系数
     DEFAULT_DIST = [-0.103, 0.165, 0.0, 0.0, 0.0]

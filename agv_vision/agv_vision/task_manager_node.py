@@ -886,12 +886,12 @@ class TaskManagerNode(Node):
         完全无物料可见时返回False等待, 不移动。
         """
         # 等待上一步移动完成
-        if self._vision_moving:
-            if self._car_reached:
-                self._vision_moving = False
-                self._car_reached = False
-            else:
-                return False
+        #if self._vision_moving:
+         #   if self._car_reached:
+           #     self._vision_moving = False
+            #    self._car_reached = False
+            #else:
+            #    return False
 
         if self._current_frame is None:
             return False

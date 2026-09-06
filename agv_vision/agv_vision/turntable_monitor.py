@@ -36,6 +36,10 @@ class TurntableMonitor:
         # 停止后额外等待时间 (秒) - 等转盘完全静止
         self.settle_delay = cfg.get('settle_delay', 0.3)
 
+        # 兜底超时 (秒): 若一直未观察到运动(到达已停/画面冻结)且从未settle,
+        # 超过此时间强制settle, 防止任务卡死
+        self.force_settle_timeout = cfg.get('force_settle_timeout', 20.0)
+
         # ROI (只看转盘区域，忽略背景)
         # [x, y, w, h] 或 None(全图)
         self.roi = cfg.get('roi', None)
@@ -47,6 +51,8 @@ class TurntableMonitor:
         self._stop_time = None
         self._settled = False
         self._motion_ratio = 1.0  # 当前运动比例
+        self._has_moved = False   # 本轮检测中是否观察到过运动 (1→0下降沿才settle)
+        self._start_time = None   # 本轮检测开始时间 (用于兜底超时)
 
     def reset(self):
         """重置状态 (新一轮检测)"""
@@ -56,6 +62,8 @@ class TurntableMonitor:
         self._stop_time = None
         self._settled = False
         self._motion_ratio = 1.0
+        self._has_moved = False
+        self._start_time = None
 
     def update(self, frame):
         """
@@ -76,6 +84,8 @@ class TurntableMonitor:
         gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
         if self._prev_gray is None:
+            if self._start_time is None:
+                self._start_time = time.time()
             self._prev_gray = gray
             return False
 
@@ -94,6 +104,7 @@ class TurntableMonitor:
         if self._motion_ratio < self.motion_ratio_threshold:
             self._stable_count += 1
         else:
+            self._has_moved = True
             self._stable_count = 0
             self._is_stopped = False
             self._stop_time = None
@@ -106,9 +117,15 @@ class TurntableMonitor:
                 self._stop_time = time.time()
                 self._settled = False
 
-            # 停止后还要等settle_delay秒才算"停稳"
+            # 停止后还要等settle_delay秒才算"停稳";
+            # 只有由动到静(1→0, 之前动过)才置settled, 一直没动过不判
             if not self._settled and self._stop_time:
-                if time.time() - self._stop_time >= self.settle_delay:
+                if self._has_moved:
+                    if time.time() - self._stop_time >= self.settle_delay:
+                        self._settled = True
+                elif (self._start_time and
+                        time.time() - self._start_time >= self.force_settle_timeout):
+                    # 从未观察到运动(到达已停/画面冻结) → 兜底超时强制settle
                     self._settled = True
 
         return self._settled

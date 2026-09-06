@@ -1,32 +1,48 @@
 #!/usr/bin/env python3
 """
-转盘停稳检测 + RAWDATA 坐标发送测试脚本
+转盘停稳检测 + RAWDATA 坐标发送测试脚本 (可自动按颜色顺序抓取)
 
-流程:
-  1) WAIT_TT  : TurntableMonitor 帧差检测转盘停稳 (只统计画面上 3/5 区域)
-  2) STREAM    : 停稳后每帧检测物料, 像素->mm 换算后持续发送
-                 RAWDATA(0x33) (x,y,z) 给 STM32 (与 material_serial 相同的帧,
-                 下位机能收到), 纯数据流持续微调
+坐标原点与 material_serial 保持一致: 像素→mm 使用 CoordConverter 相机
+内参主点(cx,cy)为原点, 检测准心也设在主点上, 不再使用 ROI 中心。
+
+流程 (自动顺序模式, 指定 --order):
+  1) WAIT_TT : 转盘由动到静 settle 后, 且画面能看到当前目标色物块
+  2) STREAM   : 只发送当前目标色的 RAWDATA(0x33) (x,y,z) 给 STM32
+     持续微调; 收到下位机 car_reached(0x39) 或超时(approach) → 发
+     crane_execute(1) 抓取
+  3) GRAB     : 等 crane_done(0x43) → 本块抓取完成 → 切下一个目标色
+     (重置转盘检测, 再等转盘重新停稳), 直到顺序里所有颜色抓完 → DONE
+  4) DONE     : 一轮结束, 按 n 开始下一轮 (同一顺序)
+
+流程 (手动模式, 不指定 --order):
+  WAIT_TT → STREAM (发送全部可见物块或 --only-target) , 用 g 手动抓取,
+  r 重置等下一轮停稳 (保留原行为)
 
 检测范围与 material_serial 一致: 只保留画面上方 3/5 作为 ROI,
 忽略下方 (防止背景/车身干扰转盘停稳判定和物料检测)。
 
 用法:
-  python turntable_tune.py                     # 摄像头自动, 目标色=1红
-  python turntable_tune.py 3                   # 指定摄像头
-  python turntable_tune.py 3 /dev/ttyUSB0 1    # 摄像头+串口+目标颜色
+  python turntable_tune.py                     # 手动模式, 摄像头自动
+  python turntable_tune.py --order "3 1 2"     # 自动: 按 蓝->红->黄 顺序各抓一块
+  python turntable_tune.py 3 /dev/ttyUSB0 --order "2 4"
+  python turntable_tune.py 3 /dev/ttyUSB0 1    # 手动 + 目标色=1红
 
 常用选项:
-  --res 320|640    分辨率 (默认320, 自动选对应相机内参)
-  --min-area N     物料轮廓最小面积 (默认800)
-  --only-target    只发送目标颜色物料的坐标 (默认发所有可见物料)
-  --roi "x y w h"  转盘停稳检测ROI (默认画面上方3/5)
+  --res 320|640     分辨率 (默认320, 自动选对应相机内参)
+  --min-area N      物料轮廓最小面积 (默认: 320=200, 640=800)
+  --only-target     只发送目标颜色物料的坐标 (手动模式)
+  --order "3 1 2"   自动抓取顺序 (颜色编号 1-6, 一轮 = 顺序长度)
+  --approach-s 6.0  自动模式: 进入STREAM后等待car_reached的超时秒数, 超时强抓
+  --force-settle 2.0 从未观察到转盘运动时的兜底settle秒数
 
 按键:
-  1-6      切换目标颜色 (高亮)
-  r        重置转盘检测, 回到 WAIT_TT (抓完一个后等转盘再停)
+  1-6      切换目标颜色 (手动模式高亮)
+  r        重置转盘检测, 回到 WAIT_TT
   空格     强制标记转盘已停稳
-  g        手动发送塔吊抓取指令 (0x44 action=1)
+  g        手动触发抓取: 手动模式=发crane_execute(1);
+           自动模式=跳过等car_reached立即抓取 (调试用)
+  n        自动模式: 开始下一轮 (DONE 后或随时重开一轮)
+  c        自动模式且串口未连接时: 模拟收到 crane_done (调试用)
   s        截图   q 退出
 """
 
@@ -73,9 +89,11 @@ COLOR_BGR = {
 
 ROI_RATIO = 3 / 5          # 保留画面上方 3/5
 
-# 阶段名 (与源码状态对应)
-PHASE_WAIT = 'wait_turntable'      # STATE_B1_WAIT_TT
-PHASE_STREAM = 'stream'            # 停稳后持续发 RAWDATA 坐标
+# 阶段名
+PHASE_WAIT = 'wait_turntable'      # 等转盘停稳 (及目标色可见)
+PHASE_STREAM = 'stream'            # 发送目标色 RAWDATA, 等 car_reached
+PHASE_GRAB = 'grab'                # 等 crane_done 确认抓取完成
+PHASE_DONE = 'round_done'          # 一轮完成, 等 n 开始下一轮
 
 
 def parse_args(argv):
@@ -88,13 +106,19 @@ def parse_args(argv):
                    help='目标颜色编号 1-6')
     p.add_argument('--color', dest='color_opt', type=int, default=1,
                    help='目标颜色编号 (默认1=红)')
-    p.add_argument('--res', type=int, choices=(320, 240), default=320)
+    p.add_argument('--res', type=int, choices=(320, 640), default=320)
     p.add_argument('--min-area', type=int, default=None,
                    help='物料轮廓最小面积 (默认: 320=200, 640=800)')
     p.add_argument('--only-target', action='store_true',
-                   help='只发送目标颜色物料坐标 (默认发所有可见物料)')
+                   help='只发送目标颜色物料坐标 (手动模式)')
     p.add_argument('--roi', type=int, nargs=4, default=None,
                    help='转盘停稳检测ROI "x y w h" (默认画面上方3/5)')
+    p.add_argument('--order', default=None,
+                   help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
+    p.add_argument('--approach-s', type=float, default=6.0,
+                   help='自动模式STREAM等待car_reached超时(秒), 超时强抓')
+    p.add_argument('--force-settle', type=float, default=2.0,
+                   help='从未观察到转盘运动时的兜底settle秒数 (默认2.0)')
     args = p.parse_args(argv)
     if args.color is not None:
         args.color_opt = args.color
@@ -103,7 +127,30 @@ def parse_args(argv):
         args.color_opt = 1
     if args.min_area is None:
         args.min_area = 200 if args.res == 320 else 800
+    args.order = parse_order(args.order)
     return args
+
+
+def parse_order(order_str):
+    """解析 "--order 3 1 2" 为颜色编号列表, 非法输入返回 None"""
+    if not order_str:
+        return None
+    parts = [s for s in str(order_str).replace(',', ' ').split() if s]
+    colors = []
+    for s in parts:
+        if not s.isdigit():
+            print(f'⚠️  --order 含非数字: "{s}", 忽略自动顺序')
+            return None
+        c = int(s)
+        if c not in COLOR_NAMES:
+            print(f'⚠️  无效颜色编号 {c}, 忽略自动顺序')
+            return None
+        colors.append(c)
+    if not colors:
+        return None
+    print(f'✅ 自动抓取顺序: '
+          f'{" -> ".join(f"{COLOR_NAMES[c]}({c})" for c in colors)}')
+    return colors
 
 
 class TurntableTuner:
@@ -114,6 +161,9 @@ class TurntableTuner:
         self.camera_index = args.camera
         self.port = args.port or '/dev/ttyUSB1'
         self.target_color = args.color_opt
+        self.order = args.order              # None=手动, list=自动顺序
+        self.order_idx = 0                   # 当前自动顺序下标
+        self.round_no = 1                    # 当前轮次
 
         # 摄像头 + 分辨率
         self.cap, self.cam_idx = open_camera(self.camera_index)
@@ -129,25 +179,27 @@ class TurntableTuner:
         self.roi_h = int(self.height * ROI_RATIO)
         self.detect_roi = [0, 0, self.width, self.roi_h]
 
-        # 检测器 (准心=ROI中心, 只检测上3/5)
-        self.detector = MaterialDetector(config={
-            'center_x': self.width // 2,
-            'center_y': self.roi_h // 2,
-            'roi': self.detect_roi,
-            'min_area': args.min_area,
-        })
-
-        # 像素->mm (按分辨率选内参)
+        # 像素->mm (按分辨率选内参) - 必须先建, 主点作为检测器准心
         k = INTRINSICS.get(self.width) or INTRINSICS[640]
         self.converter = CoordConverter(
             fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'],
             dist_coeffs=k['dist'], material_diameter_mm=50.0,
         )
 
+        # 检测器: 准心 = 相机主点(converter cx/cy), 不再用 ROI 中心
+        # (像素->mm 原点就是主点, 让 offset/十字准星与 mm 坐标同源)
+        self.detector = MaterialDetector(config={
+            'center_x': self.converter.cx,
+            'center_y': self.converter.cy,
+            'roi': self.detect_roi,
+            'min_area': args.min_area,
+        })
+
         # 转盘停稳检测器 (默认统计上3/5区域)
         self.tt = TurntableMonitor(config={
             'stable_frames_required': 10,
             'settle_delay': 0.3,
+            'force_settle_timeout': args.force_settle,
             'roi': list(args.roi) if args.roi else self.detect_roi,
         })
 
@@ -156,21 +208,30 @@ class TurntableTuner:
         if self.stm32.connect():
             print(f'✅ 串口已连接: {self.port}')
         else:
-            print(f'⚠️  串口连接失败: {self.port} (仅显示, 不发串口)')
+            print(f'⚠️  串口连接失败: {self.port} '
+                  f'(自动模式可用 c/g 键模拟信号调试)')
 
-        # 阶段状态
+        # 状态
         self.phase = PHASE_WAIT
         self.settled = False          # 转盘是否已停稳
         self._force_settle = False    # 空格强制: 等 monitor 内部也确认停稳后解除
         self.last_mm = None
         self.last_dist = 0.0
         self.send_count = 0
+        self.grab_count = 0
         self.start_time = time.time()
+        self._approach_t0 = 0.0       # 进入 STREAM 时刻 (超时强抓计时)
+        self._target_seen = False     # 本次STREAM会话是否见过目标色
+        self._stream_reason = ''      # 状态提示
+        self._cur_target_color = self.target_color  # 自动模式下当前目标色
+
+        if self.order is not None:
+            self._cur_target_color = self.order[self.order_idx]
 
     # ---------------- 发送 ----------------
 
     def _send_rawdata(self, x, y, z):
-        """发送 RAWDATA(0x33) 三维坐标帧 (与 material_serial 一致, 下位机可收)"""
+        """发送 RAWDATA(0x33) 三维坐标帧 (与 material_serial 一致)"""
         if not self.stm32.is_connected:
             return
         self.stm32.rawdata_send(clamp_int16(x), clamp_int16(y),
@@ -185,43 +246,82 @@ class TurntableTuner:
             return None
         return self.detector.contour_width_to_mm(contour, self.converter)
 
+    def _find_color(self, frame, color_id):
+        """画面中找指定颜色的物块 (面积最大者), 无则 None"""
+        if color_id not in COLOR_NAMES:
+            return None
+        return self.detector.find_target(frame, color_id)
+
     # ---------------- 各阶段 ----------------
 
     def step_wait(self, frame):
-        """WAIT_TT: 等转盘停稳 (转盘重新转动时会自动回到本阶段)"""
+        """WAIT_TT: 等转盘由动到静 settle (转盘重新转动时会自动回到本阶段)
+
+        自动模式: 还需当前目标色物块可见才进 STREAM;
+                  目标色不可见则继续等下一轮停稳 (不发送)。
+        """
         stopped = self.tt.update(frame)
-        if stopped:
-            self.settled = True
-            self.phase = PHASE_STREAM
-            print('✅ 转盘已停稳, 开始持续发送物料坐标 (RAWDATA)')
+
+        if not stopped:
+            self._stream_reason = 'turntable still moving...'
+            return
+
+        # 转盘已 settle
+        self.settled = True
+
+        if self.order is not None:
+            # 自动模式: 目标色可见才发送
+            color = self._cur_target_color
+            mat = self._find_color(frame, color)
+            if mat is None:
+                self._stream_reason = (
+                    f'settled, waiting {COLOR_NAMES[color]}({color}) visible...'
+                )
+                return
+            self._stream_reason = (
+                f'{COLOR_NAMES[color]}({color}) visible, start streaming'
+            )
+            print(f'✅ 转盘停稳且 {COLOR_NAMES[color]}({color}) 可见, '
+                  f'开始发送 (RAWDATA)')
+            self._enter_stream()
+            return
+
+        # 手动模式: settle 即开始发送
+        self.phase = PHASE_STREAM
+        self._approach_t0 = time.time()
+        print('✅ 转盘已停稳, 开始持续发送物料坐标 (RAWDATA)')
 
     def step_stream(self, frame):
-        """STREAM: 每帧检测物料并持续发 RAWDATA 坐标 (纯数据流微调)
+        """STREAM: 持续发送目标物块 RAWDATA (转盘停稳期间)
 
-        持续给 TurntableMonitor 喂帧: 转盘真的停着就正常发送;
-        一旦重新转动 (update 返回 False) 就自动回 WAIT 并停止发送,
-        避免把仍在转动的转盘坐标发给下位机, 也避免屏幕状态永久冻结。
+        - 手动模式: 发送全部可见物块 (或 --only-target)
+        - 自动模式: 只发当前目标色; 收到 car_reached(或超时) 后抓取
+        - 转盘重新转动(update 返回 False) → 自动回 WAIT 停止发送
         """
         stopped = self.tt.update(frame)
         if not stopped:
             if self._force_settle:
-                # 空格强制流: 等 monitor 内部也完成停稳判定后再发
                 return
             self._back_to_wait()
             return
         self._force_settle = False
 
-        mats = self.detector.detect_all(frame)
-        if not mats:
-            return
-
         # 选择要发送的物料
-        if self.args.only_target:
-            mats = [m for m in mats if m['color_id'] == self.target_color]
-            if not mats:
-                return
+        mats = []
+        if self.order is not None:
+            # 自动模式: 只发当前目标色 (被夹爪短暂遮挡时可能 None, 跳过该帧发送)
+            color = self._cur_target_color
+            mat = self._find_color(frame, color)
+            if mat is not None:
+                mats = [mat]
+                self._target_seen = True   # 本次STREAM会话见过目标
+        else:
+            mats = self.detector.detect_all(frame)
+            if self.args.only_target:
+                mats = [m for m in mats
+                        if m['color_id'] == self.target_color]
 
-        # 逐块换算坐标并发送 (与 material_serial 相同的发送行为)
+        # 逐块换算坐标并发送
         for m in mats:
             xyz = self._mat_xyz(m['contour'])
             if xyz is None:
@@ -231,16 +331,109 @@ class TurntableTuner:
             self.last_mm = (x, y, z)
             self.last_dist = (x ** 2 + y ** 2) ** 0.5
 
+        # 自动抓取判定 (先发完本帧坐标再抓, 避免RAWDATA跟在抓取后;
+        # car_reached 即使目标被遮挡也应抓; 超时强抓需本会话见过目标)
+        if self.order is not None:
+            self._auto_grab_check(frame)
+
+    def _auto_grab_check(self, frame):
+        """自动模式: 收到 car_reached 或超时 -> 发抓取指令进 GRAB
+
+        - car_reached: 下位机已对准, 立即抓 (即使目标被夹爪短暂遮挡)
+        - 超时(approach_s)强抓: 只在本次STREAM会话里见过目标时才抓,
+          避免一直看不到目标却空抓。
+        """
+        connected = self.stm32.is_connected
+
+        do_grab = False
+        if connected and self.stm32.is_car_reached:
+            do_grab = True
+            reason = '收到 car_reached'
+        elif (time.time() - self._approach_t0
+              >= self.args.approach_s):
+            if self._target_seen:
+                do_grab = True
+                reason = f'approach 超时({self.args.approach_s}s)'
+                if connected:
+                    reason += ', 强制抓取'
+                else:
+                    reason += ', 模拟抓取'
+            else:
+                self._stream_reason = (
+                    f'approach 超时但从未见到目标色, 不抓 (等待/复位)'
+                )
+                self._back_to_wait()
+                return
+
+        if do_grab:
+            self._stream_reason = reason
+            self._do_grab(connected)
+
+    def step_grab(self, frame):
+        """GRAB: 等 crane_done 确认抓取完成 -> 下一个目标色或 DONE
+
+        串口未连接时 is_crane_done 由 c 键模拟置位。
+        """
+        # GRAB 期间不喂转盘检测(夹爪/小车运动会污染帧差), 等 crane_done
+        done = self.stm32.is_crane_done
+
+        if not done:
+            self._stream_reason = 'waiting crane_done...'
+            return
+
+        self.stm32.is_crane_done = False
+        self.grab_count += 1
+        grabbed = self._cur_target_color
+        print(f'🤏 抓取完成 #{self.grab_count}: '
+              f'{COLOR_NAMES.get(grabbed, "?")}({grabbed})')
+
+        # 推进自动顺序
+        self.order_idx += 1
+        if self.order_idx >= len(self.order):
+            self._stream_reason = f'round {self.round_no} complete'
+            print(f'🎉 第 {self.round_no} 轮抓取完成, 按 n 开始下一轮')
+            self.phase = PHASE_DONE
+            self.settled = False
+            return
+
+        self._cur_target_color = self.order[self.order_idx]
+        self._stream_reason = (
+            f'next target: '
+            f'{COLOR_NAMES[self._cur_target_color]}'
+            f'({self._cur_target_color})'
+        )
+        print(f'➡️  下一目标: {COLOR_NAMES[self._cur_target_color]}'
+              f'({self._cur_target_color})')
+        # 干净一轮: 重置转盘检测, 等下一次 动→静 settle
+        self.tt.reset()
+        self.phase = PHASE_WAIT
+        self.settled = False
+        self._force_settle = False
+
+    def _enter_stream(self):
+        """自动模式从 WAIT 进入 STREAM: 清 car_reached 后开始等"""
+        self.stm32.is_car_reached = False
+        self._target_seen = False
+        self.phase = PHASE_STREAM
+        self._approach_t0 = time.time()
+
+    def _do_grab(self, connected):
+        """发 crane_execute(1) 抓取指令并进入 GRAB 状态"""
+        self.stm32.is_car_reached = False
+        self.stm32.is_crane_done = False
+        if connected:
+            print(f'🔄 发送塔吊抓取 (crane_execute 1), 原因: {self._stream_reason}')
+            self.stm32.crane_execute(1)
+        else:
+            print(f'⚠️  串口未连接, 跳过 crane_execute(1) '
+                  f'(原因: {self._stream_reason})')
+        self.phase = PHASE_GRAB
+        self._stream_reason = 'grab sent, waiting crane_done'
+
     # ---------------- 绘制 ----------------
 
     def draw(self, frame):
         display = frame.copy()
-
-        # ROI 分隔线 (上方3/5)
-        # .line(discv2play, (0, self.roi_h), (self.width, self.roi_h),
-        #          (0, 255, 255), 1)
-        # cv2.putText(display, 'ROI 3/5', (8, self.roi_h - 8),
-        #             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
 
         # 转盘状态
         self.tt.draw_overlay(display)
@@ -248,21 +441,35 @@ class TurntableTuner:
         # 物料检测 + 坐标标注
         mats = self.detector.detect_all(frame)
         if mats:
-            highlight = self.target_color if not self.args.only_target else None
+            highlight = None
+            if self.order is not None:
+                highlight = self._cur_target_color
+            elif not self.args.only_target:
+                highlight = self.target_color
             self.detector.draw_overlay(display, mats, highlight)
             self._draw_xyz_labels(display, mats)
 
-        color_bgr = COLOR_BGR.get(self.target_color, (255, 255, 255))
-        mode = 'target-only' if self.args.only_target else 'send-all'
-        # cv2.putText(display,
-        #             f'[{self.phase}] {mode} target: '
-        #             f'{COLOR_NAMES[self.target_color]}({self.target_color})',
-        #             (10, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-        #             color_bgr, 2)
+        color_bgr = COLOR_BGR.get(self._cur_target_color, (255, 255, 255))
+        mode = ('AUTO' if self.order is not None else 'MANUAL')
+        cv2.putText(display, f'[{mode}] phase={self.phase}',
+                    (10, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
 
-        if self.settled:
-            cv2.putText(display, 'TT: settled -> streaming', (10, 74),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+        if self.order is not None:
+            seq = ' '.join(str(c) for c in self.order)
+            cv2.putText(display,
+                        f'order[{self.order_idx+1}/{len(self.order)}]: {seq} '
+                        f'round={self.round_no}',
+                        (10, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                        color_bgr, 2)
+            cv2.putText(display,
+                        f'target: {COLOR_NAMES.get(self._cur_target_color, "?")}'
+                        f'({self._cur_target_color})',
+                        (10, 68), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                        color_bgr, 1)
+
+        if self._stream_reason:
+            cv2.putText(display, self._stream_reason, (10, 86),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
 
         if self.last_mm is not None:
             cv2.putText(display,
@@ -272,8 +479,9 @@ class TurntableTuner:
                         0.5, (0, 255, 255), 1)
 
         ser = 'serial:ON' if self.stm32.is_connected else 'serial:OFF'
-        cv2.putText(display, f'{ser} sent={self.send_count}',
-                    (self.width - 190, 18),
+        cv2.putText(display, f'{ser} sent={self.send_count} '
+                             f'grabbed={self.grab_count}',
+                    (self.width - 230, 18),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
         return display
 
@@ -296,29 +504,51 @@ class TurntableTuner:
 
     # ---------------- 主循环 ----------------
 
-    def _back_to_wait(self):
-        """转盘重新转动 -> 回到 WAIT_TT, 停止发送 (保留 monitor 基线)"""
-        if self.phase != PHASE_WAIT:
-            self.phase = PHASE_WAIT
-            self.settled = False
-            self._force_settle = False
-            self.last_mm = None
-            print('↺ 转盘重新转动, 回到 wait_turntable (停止发送)')
-
-    def reset_wait(self):
-        """回到 WAIT_TT (抓完一个后等转盘重新停稳)"""
+    def _back_to_wait(self, print_msg=True):
+        """回到 WAIT_TT (抓完一个后等转盘重新停稳 / 转盘又动了)"""
+        if self.phase == PHASE_WAIT:
+            return
         self.phase = PHASE_WAIT
         self.settled = False
         self._force_settle = False
-        self.last_mm = None
+        self._stream_reason = 'waiting turntable stop...'
+        if print_msg:
+            print('↺ 回到 wait_turntable (停止发送)')
+
+    def reset_wait(self):
+        """回到 WAIT_TT 并重置转盘检测"""
+        self.phase = PHASE_WAIT
+        self.settled = False
+        self._force_settle = False
+        self._stream_reason = 'waiting turntable stop...'
         self.tt.reset()
         print('↺ 已重置, 回到 wait_turntable (等待转盘重新停稳)')
 
+    def start_next_round(self):
+        """自动模式: 开始下一轮 (顺序从头再来)"""
+        self.order_idx = 0
+        self.round_no += 1
+        self._cur_target_color = self.order[0]
+        self.tt.reset()
+        self.phase = PHASE_WAIT
+        self.settled = False
+        self._force_settle = False
+        self._stream_reason = f'round {self.round_no} start, waiting stop...'
+        print(f'🔄 开始第 {self.round_no} 轮: '
+              f'{" -> ".join(f"{COLOR_NAMES[c]}({c})" for c in self.order)}')
+
     def run(self):
+        if self.order is not None:
+            mode_desc = ('自动顺序: ' + ' -> '.join(
+                f'{COLOR_NAMES[c]}({c})' for c in self.order))
+        else:
+            mode_desc = (f'手动模式, 目标色: '
+                         f'{COLOR_NAMES[self.target_color]}'
+                         f'({self.target_color})')
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
-        print(f'✅ ROI: 上方 {self.roi_h}px (3/5), '
-              f'目标颜色: {COLOR_NAMES[self.target_color]}'
-              f'({self.target_color})')
+        print(f'✅ ROI: 上方 {self.roi_h}px (3/5), {mode_desc}')
+        print(f'✅ 坐标原点: 相机主点 '
+              f'({self.converter.cx:.1f},{self.converter.cy:.1f})px')
         print('等转盘停稳 -> 持续发送 RAWDATA 坐标, 按 q 退出')
         print('-' * 60)
 
@@ -332,16 +562,19 @@ class TurntableTuner:
                     break
                 continue
             fail = 0
-	
-            # 阶段分发 (对应 WAIT_TT / 停稳后发坐标)
+
+            # 阶段分发
             if self.phase == PHASE_WAIT:
                 self.step_wait(frame)
-            else:
+            elif self.phase == PHASE_STREAM:
                 self.step_stream(frame)
+            elif self.phase == PHASE_GRAB:
+                self.step_grab(frame)
+            # PHASE_DONE: 不动作, 等按键
 
             display = self.draw(frame)
             cv2.imshow('Turntable Wait -> RAWDATA stream', display)
-		
+
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
                 break
@@ -352,18 +585,44 @@ class TurntableTuner:
                 cv2.imwrite(path, display)
                 print(f'✅ 截图已保存: {path}')
             elif key == ord('r'):
-                self.reset_wait()
+                if self.phase == PHASE_DONE and self.order is not None:
+                    self.start_next_round()
+                else:
+                    self.reset_wait()
             elif key == ord(' '):
                 if not self.settled:
                     self.settled = True
                     self.phase = PHASE_STREAM
                     self._force_settle = True
-                    print('→ 强制标记转盘已停稳 (等待转盘确认静止后开始发送)')
+                    self._approach_t0 = time.time()
+                    self._target_seen = False
+                    if self.order is not None:
+                        self.stm32.is_car_reached = False
+                    print('→ 强制标记转盘已停稳 '
+                          '(等待转盘确认静止后开始发送)')
             elif key == ord('g'):
-                if self.stm32.is_connected:
+                connected = self.stm32.is_connected
+                if self.order is not None:
+                    # 自动模式: 跳过 car_reached 立即抓取 (调试)
+                    if self.phase == PHASE_STREAM:
+                        self._stream_reason = '手动 g: 立即抓取'
+                        print('🔄 手动触发抓取 (跳过 car_reached)')
+                        self._do_grab(connected)
+                    elif self.phase == PHASE_WAIT:
+                        print('⚠️  尚未进入数据流, 无法抓取 (先等转盘停稳)')
+                elif connected:
                     print('🔄 手动发送塔吊抓取 (crane_execute 1)')
                     self.stm32.crane_execute(1)
-            elif ord('1') <= key <= ord('6'):
+                else:
+                    print('⚠️  串口未连接, 无法发送抓取指令')
+            elif key == ord('n') and self.order is not None:
+                self.start_next_round()
+            elif key == ord('c') and self.order is not None \
+                    and not self.stm32.is_connected:
+                if self.phase == PHASE_GRAB:
+                    print('🔧 模拟收到 crane_done (串口未连接)')
+                    self.stm32.is_crane_done = True
+            elif ord('1') <= key <= ord('6') and self.order is None:
                 self.target_color = key - ord('0')
                 print(f'🎯 切换目标颜色: '
                       f'{COLOR_NAMES[self.target_color]}'

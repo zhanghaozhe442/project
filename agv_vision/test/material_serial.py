@@ -340,7 +340,7 @@ def main():
     # 参数: 摄像头索引(可选) / 串口设备(可选) / yolo开关(0或1, 默认1=yolo+hsv)
     preferred, port_arg, yolo_enable = parse_args(sys.argv[1:])
     port = port_arg or ('COM3' if sys.platform.startswith('win')
-                        else '/dev/ttyUSB0')
+                        else '/dev/ttyUSB1')
 
     # 初始化
     # 320x240 时像素面积约为 640x480 的 1/4, 轮廓面积阈值同步缩小

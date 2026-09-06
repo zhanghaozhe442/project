@@ -3,15 +3,17 @@
 标定图片采集脚本 - 用和 camera_node 相同的分辨率拍照
 
 用法:
-    cd D:/project/agv_vision
+    cd ~/project_ws/src/agv_vision
     python3 test/calibrate_capture.py [camera_index]
 
 功能:
-  - 以 640x480 打开摄像头 (和 camera_node 一致)
+  - Linux 下用 V4L2 + MJPG 自动选取能出图的摄像头 (同 material_serial.py,
+    按 USB外接→内置→其余 顺序, 真正读到帧才算成功)
+  - 以 640x480 拍照 (和 camera_node 一致)
   - 实时检测 9x6 棋盘格, 检测到自动拍照
   - 自动去重: 角点位置变化不够大时不重复拍
   - 拍满目标数量后自动停止, 也可手动按空格拍 / q退出
-  - 图片保存到 D:/biaoding_ros/
+  - 图片保存到 biaoding/ 目录 (脚本同目录)
 
 按键:
   空格  手动拍一张
@@ -27,17 +29,23 @@ import math
 import cv2
 import numpy as np
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import material_serial as ms
+
 
 # ============================================================
 #  配置
 # ============================================================
 
-CAMERA_INDEX = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-WIDTH, HEIGHT = 640, 480           # 和 camera_node 一致
+CAMERA_INDEX = int(sys.argv[1]) if len(sys.argv) > 1 else None
+WIDTH, HEIGHT = 320 , 240           # 和 camera_node 一致
 PATTERN_SIZE = (9, 6)              # 棋盘格内角点 (列, 行)
 TARGET_COUNT = 20                  # 目标采集数量
 MIN_DISPLACEMENT = 30.0            # 角点平均位移阈值 (像素), 低于此认为重复
-SAVE_DIR = 'D:/biaoding'       # 保存目录
+SAVE_DIR = os.path.join(SCRIPT_DIR, 'biaoding')   # 保存目录
 AUTO_CAPTURE_DELAY = 1.5           # 自动拍照冷却时间 (秒)
 
 
@@ -98,13 +106,15 @@ def coverage_score(corners, w, h):
 def main():
     os.makedirs(SAVE_DIR, exist_ok=True)
 
-    cap = cv2.VideoCapture(CAMERA_INDEX)
-    if not cap.isOpened():
-        print(f'无法打开摄像头 {CAMERA_INDEX}')
+    # Linux V4L2 自动选摄像头 (能真正读到帧才算可用), 同 material_serial
+    cap, cam_idx = ms.open_camera(CAMERA_INDEX)
+    if cap is None:
+        print(f'找不到能出图的摄像头, 已检测节点: /dev/video{ms.list_video_indices()}')
+        print('用法: python3 calibrate_capture.py [camera_index]')
         sys.exit(1)
+    print(f'使用摄像头: /dev/video{cam_idx}')
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+    ms.set_camera_resolution(cap, WIDTH, HEIGHT)
 
     actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
