@@ -557,12 +557,13 @@ class MaterialDetector:
         :param missing_slots: 缺失槽位列表 (如 [1], 可选)
         """
         # 绘制准心
+        ccx, ccy = int(round(self.center_x)), int(round(self.center_y))
         cv2.line(frame,
-                 (self.center_x - 15, self.center_y),
-                 (self.center_x + 15, self.center_y), (0, 255, 0), 1)
+                 (ccx - 15, ccy),
+                 (ccx + 15, ccy), (0, 255, 0), 1)
         cv2.line(frame,
-                 (self.center_x, self.center_y - 15),
-                 (self.center_x, self.center_y + 15), (0, 255, 0), 1)
+                 (ccx, ccy - 15),
+                 (ccx, ccy + 15), (0, 255, 0), 1)
 
         # 缺失槽位提示
         if missing_slots:
@@ -616,6 +617,6 @@ class MaterialDetector:
             # 如果是目标，画线连到准心
             if is_target:
                 cv2.line(frame,
-                         (self.center_x, self.center_y),
-                         (mat['cx'], mat['cy']),
+                         (ccx, ccy),
+                         (int(round(mat['cx'])), int(round(mat['cy']))),
                          (0, 255, 255), 2)

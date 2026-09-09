@@ -25,13 +25,17 @@ class TurntableMonitor:
         cfg = config or {}
 
         # 帧差阈值 (像素值差异 > 这个才算"动了")
-        self.diff_threshold = cfg.get('diff_threshold', 20)
+        self.diff_threshold = cfg.get('diff_threshold', 12)
 
         # 运动像素占比阈值 (低于此值 = 认为没动)
-        self.motion_ratio_threshold = cfg.get('motion_ratio_threshold', 0.02)
+        self.motion_ratio_threshold = cfg.get('motion_ratio_threshold', 0.006)
 
         # 连续稳定帧数 (连续N帧都低于阈值才判定停止)
         self.stable_frames_required = cfg.get('stable_frames_required', 10)
+
+        # 间隔基准帧差分: 每N帧刷新一次基准图。相邻两帧只差几个像素,
+        # 对低速/纯色均匀物块很难测出; 与N帧前的基准图做差可放大位移。
+        self.ref_interval = cfg.get('ref_interval_frames', 8)
 
         # 停止后额外等待时间 (秒) - 等转盘完全静止
         self.settle_delay = cfg.get('settle_delay', 0.3)
@@ -46,6 +50,8 @@ class TurntableMonitor:
 
         # 内部状态
         self._prev_gray = None
+        self._ref_gray = None       # 间隔基准帧 (比 prev 旧一些, 放大位移)
+        self._ref_counter = 0
         self._stable_count = 0
         self._is_stopped = False
         self._stop_time = None
@@ -57,6 +63,8 @@ class TurntableMonitor:
     def reset(self):
         """重置状态 (新一轮检测)"""
         self._prev_gray = None
+        self._ref_gray = None
+        self._ref_counter = 0
         self._stable_count = 0
         self._is_stopped = False
         self._stop_time = None
@@ -80,25 +88,44 @@ class TurntableMonitor:
             rx, ry, rw, rh = self.roi
             gray = gray[ry:ry+rh, rx:rx+rw]
 
-        # 高斯模糊降噪
-        gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        # 高斯模糊降噪 (核太大易抹掉低速转动的小位移)
+        gray = cv2.GaussianBlur(gray, (3, 3), 0)
 
         if self._prev_gray is None:
             if self._start_time is None:
                 self._start_time = time.time()
             self._prev_gray = gray
+            self._ref_gray = gray
+            self._ref_counter = 0
             return False
 
-        # 帧差
+        # 相邻帧差 (捕捉快速运动)
         diff = cv2.absdiff(self._prev_gray, gray)
-        _, diff_bin = cv2.threshold(diff, self.diff_threshold, 255, cv2.THRESH_BINARY)
+        _, diff_bin = cv2.threshold(diff, self.diff_threshold, 255,
+                                    cv2.THRESH_BINARY)
 
-        # 计算运动像素占比
+        # 间隔帧差: 基准图周期性刷新 (滞后若干帧), 放大低速/纯色物块位移
+        ratio_ref = 0.0
+        if self._ref_gray is not None:
+            diff_ref = cv2.absdiff(self._ref_gray, gray)
+            _, diff_ref_bin = cv2.threshold(
+                diff_ref, self.diff_threshold, 255, cv2.THRESH_BINARY)
+            total = diff_ref_bin.shape[0] * diff_ref_bin.shape[1]
+            ratio_ref = (cv2.countNonZero(diff_ref_bin) / total
+                         if total > 0 else 0)
+
+        # 计算运动像素占比 (两种差取较大者, 鲁棒)
         total_pixels = diff_bin.shape[0] * diff_bin.shape[1]
-        motion_pixels = cv2.countNonZero(diff_bin)
-        self._motion_ratio = motion_pixels / total_pixels if total_pixels > 0 else 0
+        ratio_prev = (cv2.countNonZero(diff_bin) / total_pixels
+                      if total_pixels > 0 else 0)
+        self._motion_ratio = max(ratio_prev, ratio_ref)
 
+        # 周期性刷新基准图 (滞后 ref_interval 帧)
         self._prev_gray = gray
+        self._ref_counter += 1
+        if self._ref_counter >= self.ref_interval:
+            self._ref_gray = gray
+            self._ref_counter = 0
 
         # 判定
         if self._motion_ratio < self.motion_ratio_threshold:

@@ -34,6 +34,11 @@
   --order "3 1 2"   自动抓取顺序 (颜色编号 1-6, 一轮 = 顺序长度)
   --approach-s 6.0  自动模式: 进入STREAM后等待car_reached的超时秒数, 超时强抓
   --force-settle 2.0 从未观察到转盘运动时的兜底settle秒数
+  --ros / --no-ros  启用/禁用ROS2串口收发记录话题 (检测到ROS环境自动开启)
+  --ros-topic NAME  ROS2话题名 (默认 /turntable_tune/serial_log)
+
+ROS2 话题查看 (另开终端, 先 source ROS2 + install/setup.bash):
+  ros2 topic echo /turntable_tune/serial_log   # TX发送 + RX接收 串口记录
 
 按键:
   1-6      切换目标颜色 (手动模式高亮)
@@ -111,7 +116,7 @@ def parse_args(argv):
                    help='物料轮廓最小面积 (默认: 320=200, 640=800)')
     p.add_argument('--only-target', action='store_true',
                    help='只发送目标颜色物料坐标 (手动模式)')
-    p.add_argument('--roi', type=int, nargs=4, default=None,
+    p.add_argument('--roi', type=float, nargs=4, default=None,
                    help='转盘停稳检测ROI "x y w h" (默认画面上方3/5)')
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
@@ -119,6 +124,12 @@ def parse_args(argv):
                    help='自动模式STREAM等待car_reached超时(秒), 超时强抓')
     p.add_argument('--force-settle', type=float, default=2.0,
                    help='从未观察到转盘运动时的兜底settle秒数 (默认2.0)')
+    p.add_argument('--ros', action='store_true',
+                   help='发布串口发送记录到ROS2话题 (默认: 检测到ROS环境自动开启)')
+    p.add_argument('--no-ros', action='store_true',
+                   help='禁用ROS2话题发布')
+    p.add_argument('--ros-topic', default='/turntable_tune/serial_log',
+                   help='ROS2话题名 (默认 /turntable_tune/serial_log)')
     args = p.parse_args(argv)
     if args.color is not None:
         args.color_opt = args.color
@@ -153,13 +164,87 @@ def parse_order(order_str):
     return colors
 
 
+def ros_available():
+    """检测当前 shell 是否已 source ROS2 环境 (rclpy 可导入)"""
+    if not os.environ.get('ROS_DISTRO'):
+        return False
+    try:
+        import rclpy  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class RosSerialTxPublisher:
+    """把 turntable_tuner 的串口收发记录发布为 ROS2 话题 (可选)
+
+    默认话题: /turntable_tune/serial_log  (std_msgs/String)
+    内容方向:
+      TX ...  上位机→STM32 的指令 (RAWDATA坐标 / CRANE_EXECUTE等)
+      RX ...  STM32→上位机 的响应 (car_reached / rotate_reached / crane_done)
+    另开终端查看:
+      ros2 topic echo /turntable_tune/serial_log
+    串口未连接时 TX 也发布 (标记 SKIP), 便于用 c/g 模拟时观察流程。
+    注意: 发布器只在运行本脚本的终端已 source ROS2 环境时才开启。
+    """
+
+    def __init__(self, topic='/turntable_tune/serial_log'):
+        import rclpy
+        import rclpy.node
+        from rclpy.executors import SingleThreadedExecutor
+        from std_msgs.msg import String
+
+        rclpy.init(args=[])
+        self._rclpy = rclpy
+        self._topic = topic
+        self._t0 = time.time()
+        self._count = 0
+        self._String = String
+        # 节点名带 pid, 避免同机同时跑两个实例时命名冲突
+        self._node = rclpy.node.Node(f'turntable_tune_serial_log_{os.getpid()}')
+        self._pub = self._node.create_publisher(String, topic, 10)
+        # 后台 executor 处理 discovery/graph 事件, 让订阅方能找到本发布者
+        self._executor = SingleThreadedExecutor(
+            context=self._node.context)
+        self._executor.add_node(self._node)
+        import threading
+        self._spin_thread = threading.Thread(
+            target=self._executor.spin, daemon=True)
+        self._spin_thread.start()
+
+    def publish(self, text):
+        try:
+            msg = self._String()
+            dt = time.time() - self._t0
+            msg.data = f'[{dt:7.2f}s #{self._count}] {text}'
+            self._pub.publish(msg)
+            self._count += 1
+        except Exception as e:
+            print(f'⚠️  ROS2 话题发布失败: {e}')
+
+    def shutdown(self):
+        try:
+            self._executor.shutdown()
+        except Exception:
+            pass
+        try:
+            self._node.destroy_node()
+        except Exception:
+            pass
+        try:
+            if self._rclpy.ok():
+                self._rclpy.shutdown()
+        except Exception:
+            pass
+
+
 class TurntableTuner:
     """转盘停稳检测 + RAWDATA坐标发送 (USB摄像头直连 + 串口直连)"""
 
-    def __init__(self, args):
+    def __init__(self, args, ros_pub=None):
         self.args = args
         self.camera_index = args.camera
-        self.port = args.port or '/dev/ttyUSB1'
+        self.port = args.port or '/dev/ttyUSB0'
         self.target_color = args.color_opt
         self.order = args.order              # None=手动, list=自动顺序
         self.order_idx = 0                   # 当前自动顺序下标
@@ -228,15 +313,44 @@ class TurntableTuner:
         if self.order is not None:
             self._cur_target_color = self.order[self.order_idx]
 
+        # ROS2 串口收发记录发布器 (可选, 默认 None)
+        self.ros_pub = ros_pub
+        if ros_pub is not None:
+            # 串口接收线程里产生的响应 → 实时发布 RX 记录
+            self.stm32.on_car_reached = lambda: self._pub_rx(
+                'car_reached (0x39) 车体移动到位')
+            self.stm32.on_rotate_reached = lambda: self._pub_rx(
+                'rotate_reached (0x40) 旋转到位')
+            self.stm32.on_crane_done = lambda: self._pub_rx(
+                'crane_done (0x43) 塔吊动作完成')
+
+    def _pub_tx(self, cmd, detail, ok):
+        """把一条串口发送记录(TX)发布到 ROS2 话题 (未启用时无操作)"""
+        pub = getattr(self, 'ros_pub', None)
+        if pub is None:
+            return
+        status = 'SENT' if ok else 'SKIP(serial off)'
+        pub.publish(f'TX {cmd} {detail} -> {status}')
+
+    def _pub_rx(self, text):
+        """把一条串口接收记录(RX)发布到 ROS2 话题 (未启用时无操作)"""
+        pub = getattr(self, 'ros_pub', None)
+        if pub is None:
+            return
+        pub.publish(f'RX {text}')
+
     # ---------------- 发送 ----------------
 
     def _send_rawdata(self, x, y, z):
         """发送 RAWDATA(0x33) 三维坐标帧 (与 material_serial 一致)"""
-        if not self.stm32.is_connected:
-            return
-        self.stm32.rawdata_send(clamp_int16(x), clamp_int16(y),
-                                clamp_int16(z))
-        self.send_count += 1
+        x_i, y_i, z_i = clamp_int16(x), clamp_int16(y), clamp_int16(z)
+        ok = False
+        if self.stm32.is_connected:
+            self.stm32.rawdata_send(x_i, y_i, z_i)
+            self.send_count += 1
+            ok = True
+        self._pub_tx('RAWDATA',
+                     f'x={x_i} y={y_i} z={z_i}mm (0x33)', ok)
 
     # ---------------- 视觉 ----------------
 
@@ -429,6 +543,7 @@ class TurntableTuner:
                   f'(原因: {self._stream_reason})')
         self.phase = PHASE_GRAB
         self._stream_reason = 'grab sent, waiting crane_done'
+        self._pub_tx('CRANE_EXECUTE', f'action=1', connected)
 
     # ---------------- 绘制 ----------------
 
@@ -621,6 +736,7 @@ class TurntableTuner:
                     and not self.stm32.is_connected:
                 if self.phase == PHASE_GRAB:
                     print('🔧 模拟收到 crane_done (串口未连接)')
+                    self._pub_rx('crane_done (0x43) [c键模拟, 串口未连接]')
                     self.stm32.is_crane_done = True
             elif ord('1') <= key <= ord('6') and self.order is None:
                 self.target_color = key - ord('0')
@@ -636,10 +752,35 @@ class TurntableTuner:
 
 def main():
     args = parse_args(sys.argv[1:])
+
+    # ROS2 串口收发记录发布器 (可选): 显式 --ros 或检测到ROS2环境时自动开启
+    ros_pub = None
+    enable_ros = (not args.no_ros) and (args.ros or ros_available())
+    if enable_ros:
+        try:
+            ros_pub = RosSerialTxPublisher(topic=args.ros_topic)
+            print(f'✅ ROS2 串口收发记录话题: {args.ros_topic} (TX/RX)')
+            print(f'   另开终端查看: ros2 topic echo {args.ros_topic}')
+        except Exception as e:
+            print(f'⚠️  ROS2 话题初始化失败: {e} (忽略, 继续运行)')
+            ros_pub = None
+    else:
+        if args.ros:
+            print('⚠️  未检测到 ROS2 环境, 无法发布话题。')
+            print(f'   请先执行: source /opt/ros/${{ROS_DISTRO}}/setup.bash '
+                  f'再运行本脚本')
+        print('ℹ️  未启用 ROS2 话题 (运行本脚本的终端没有 ROS2 环境)')
+        print(f'   --ros 强制启用 (需先 source ROS2)')
+
+    tuner = None
     try:
-        TurntableTuner(args).run()
+        tuner = TurntableTuner(args, ros_pub=ros_pub)
+        tuner.run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
+    finally:
+        if ros_pub is not None:
+            ros_pub.shutdown()
 
 
 if __name__ == '__main__':

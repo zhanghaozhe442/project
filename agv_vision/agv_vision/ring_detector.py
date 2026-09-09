@@ -662,8 +662,8 @@ class RingDetector:
         cv2.circle(frame, (cx, cy), 3, (0, 255, 255), -1)
 
         # 偏移线 (准心 → 质心)
-        cv2.line(frame, (self.center_x, self.center_y), (cx, cy),
-                 (0, 255, 255), 2)
+        cv2.line(frame, (int(round(self.center_x)), int(round(self.center_y))),
+                 (cx, cy), (0, 255, 255), 2)
 
         # 文本信息
         info_y = 30
