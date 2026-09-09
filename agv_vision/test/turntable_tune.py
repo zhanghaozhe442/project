@@ -298,13 +298,13 @@ class TurntableTuner:
         - 自动模式: 只发当前目标色; 收到 car_reached(或超时) 后抓取
         - 转盘重新转动(update 返回 False) → 自动回 WAIT 停止发送
         """
-        stopped = self.tt.update(frame)
-        if not stopped:
-            if self._force_settle:
-                return
-            self._back_to_wait()
-            return
-        self._force_settle = False
+        # stopped = self.tt.update(frame)
+        # if not stopped:
+        #     if self._force_settle:
+        #         return
+        #     self._back_to_wait()
+        #     return
+        # self._force_settle = False
 
         # 选择要发送的物料
         mats = []
@@ -370,10 +370,12 @@ class TurntableTuner:
             self._do_grab(connected)
 
     def step_grab(self, frame):
-        """GRAB: 等 crane_done 确认抓取完成 -> 下一个目标色或 DONE
+        # """GRAB: 等 crane_done(0x43) -> 复位转盘检测回 WAIT (唯一复位出口)
 
-        串口未连接时 is_crane_done 由 c 键模拟置位。
-        """
+        # STREAM 期间已锁定不监测动静变换, 只有抓取完成收到 crane_done
+        # 才重置转盘检测, 等下一轮 动→静 settle。
+        # 串口未连接时 is_crane_done 由 c 键模拟置位。
+        # """
         # GRAB 期间不喂转盘检测(夹爪/小车运动会污染帧差), 等 crane_done
         done = self.stm32.is_crane_done
 
@@ -383,6 +385,13 @@ class TurntableTuner:
 
         self.stm32.is_crane_done = False
         self.grab_count += 1
+
+        # 手动模式: 无抓取顺序, 抓完直接复位
+        if self.order is None:
+            print(f'🤏 抓取完成 #{self.grab_count}, 复位等待转盘下一轮停稳')
+            self._reset_after_crane_done()
+            return
+
         grabbed = self._cur_target_color
         print(f'🤏 抓取完成 #{self.grab_count}: '
               f'{COLOR_NAMES.get(grabbed, "?")}({grabbed})')
@@ -404,11 +413,17 @@ class TurntableTuner:
         )
         print(f'➡️  下一目标: {COLOR_NAMES[self._cur_target_color]}'
               f'({self._cur_target_color})')
-        # 干净一轮: 重置转盘检测, 等下一次 动→静 settle
+        # 收到 crane_done: 重置转盘检测, 等下一次 动→静 settle
+        self._reset_after_crane_done()
+
+    def _reset_after_crane_done(self):
+        """收到 crane_done 后的复位: 重置转盘检测, 回 WAIT 等下一轮停稳"""
         self.tt.reset()
         self.phase = PHASE_WAIT
         self.settled = False
         self._force_settle = False
+        self._stream_reason = 'crane_done -> reset, waiting turntable stop...'
+
 
     def _enter_stream(self):
         """自动模式从 WAIT 进入 STREAM: 清 car_reached 后开始等"""
@@ -608,17 +623,21 @@ class TurntableTuner:
                         self._stream_reason = '手动 g: 立即抓取'
                         print('🔄 手动触发抓取 (跳过 car_reached)')
                         self._do_grab(connected)
+                    elif self.phase == PHASE_GRAB:
+                        print('⏳ 已在等待 crane_done (未连串口按 c 模拟)')
                     elif self.phase == PHASE_WAIT:
                         print('⚠️  尚未进入数据流, 无法抓取 (先等转盘停稳)')
-                elif connected:
-                    print('🔄 手动发送塔吊抓取 (crane_execute 1)')
-                    self.stm32.crane_execute(1)
+                elif self.phase == PHASE_STREAM:
+                    # 手动模式: 发抓取并进 GRAB, 收到 crane_done 后才复位
+                    self._do_grab(connected)
+                elif self.phase == PHASE_GRAB:
+                    print('⏳ 已在等待 crane_done (未连串口按 c 模拟)')
                 else:
-                    print('⚠️  串口未连接, 无法发送抓取指令')
+                    print('⚠️  尚未进入数据流, 无法抓取 (先等转盘停稳)')
             elif key == ord('n') and self.order is not None:
                 self.start_next_round()
-            elif key == ord('c') and self.order is not None \
-                    and not self.stm32.is_connected:
+            elif key == ord('c') and not self.stm32.is_connected:
+                    
                 if self.phase == PHASE_GRAB:
                     print('🔧 模拟收到 crane_done (串口未连接)')
                     self.stm32.is_crane_done = True
