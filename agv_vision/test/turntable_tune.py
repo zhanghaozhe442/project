@@ -8,11 +8,10 @@
 流程 (自动顺序模式, 指定 --order):
   1) WAIT_TT : 转盘由动到静 settle 后, 且画面能看到当前目标色物块
   2) STREAM   : 只发送当前目标色的 RAWDATA(0x33) (x,y,z) 给 STM32
-     持续微调; 收到下位机 car_reached(0x39) 或超时(approach) → 发
-     crane_execute(1) 抓取
-  3) GRAB     : 等 crane_done(0x43) → 本块抓取完成 → 切下一个目标色
+     持续微调; 抓取由下位机自行执行, 上位机不再发 crane_execute。
+     收到 crane_done(0x43) 判定本块抓取完成 → 切下一个目标色
      (重置转盘检测, 再等转盘重新停稳), 直到顺序里所有颜色抓完 → DONE
-  4) DONE     : 一轮结束, 按 n 开始下一轮 (同一顺序)
+  3) DONE     : 一轮结束, 按 n 开始下一轮 (同一顺序)
 
 流程 (手动模式, 不指定 --order):
   WAIT_TT → STREAM (发送全部可见物块或 --only-target) , 用 g 手动抓取,
@@ -32,22 +31,23 @@
   --min-area N      物料轮廓最小面积 (默认: 320=200, 640=800)
   --only-target     只发送目标颜色物料的坐标 (手动模式)
   --order "3 1 2"   自动抓取顺序 (颜色编号 1-6, 一轮 = 顺序长度)
-  --approach-s 6.0  自动模式: 进入STREAM后等待car_reached的超时秒数, 超时强抓
   --force-settle 2.0 从未观察到转盘运动时的兜底settle秒数
   --ros / --no-ros  启用/禁用ROS2串口收发记录话题 (检测到ROS环境自动开启)
   --ros-topic NAME  ROS2话题名 (默认 /turntable_tune/serial_log)
 
-ROS2 话题查看 (另开终端, 先 source ROS2 + install/setup.bash):
+ROS2 话题查看 (另开终端, 两个终端都要先 source ROS2 + install/setup.bash):
   ros2 topic echo /turntable_tune/serial_log   # TX发送 + RX接收 串口记录
+
+串口自动重连: 启动时未连上(或运行中拔插/掉线)会每隔几秒自动重扫
+  /dev/ttyUSB0、/dev/ttyUSB1 (通常就是 0 或 1) 及 ttyACM*, 探测到即自动连接。
 
 按键:
   1-6      切换目标颜色 (手动模式高亮)
   r        重置转盘检测, 回到 WAIT_TT
   空格     强制标记转盘已停稳
-  g        手动触发抓取: 手动模式=发crane_execute(1);
-           自动模式=跳过等car_reached立即抓取 (调试用)
+  g        手动触发抓取: 发 crane_execute(1) (仅手动模式; 自动模式忽略)
   n        自动模式: 开始下一轮 (DONE 后或随时重开一轮)
-  c        自动模式且串口未连接时: 模拟收到 crane_done (调试用)
+  c        串口未连接时: 模拟收到 crane_done (手动GRAB/自动STREAM 调试用)
   s        截图   q 退出
 """
 
@@ -94,10 +94,12 @@ COLOR_BGR = {
 
 ROI_RATIO = 3 / 5          # 保留画面上方 3/5
 
+SERIAL_RESCAN_INTERVAL = 2.0  # 串口未连接时自动重连的扫描间隔 (秒)
+
 # 阶段名
 PHASE_WAIT = 'wait_turntable'      # 等转盘停稳 (及目标色可见)
-PHASE_STREAM = 'stream'            # 发送目标色 RAWDATA, 等 car_reached
-PHASE_GRAB = 'grab'                # 等 crane_done 确认抓取完成
+PHASE_STREAM = 'stream'            # 发送目标色 RAWDATA, 等 crane_done 判定本块完成
+PHASE_GRAB = 'grab'                # (手动模式) 等 crane_done 确认抓取完成
 PHASE_DONE = 'round_done'          # 一轮完成, 等 n 开始下一轮
 
 
@@ -106,7 +108,7 @@ def parse_args(argv):
     p.add_argument('camera', nargs='?', type=int, default=None,
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
-                   help='串口设备, 如 /dev/ttyUSB0')
+                   help='串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)')
     p.add_argument('color', nargs='?', type=int, default=None,
                    help='目标颜色编号 1-6')
     p.add_argument('--color', dest='color_opt', type=int, default=1,
@@ -116,16 +118,14 @@ def parse_args(argv):
                    help='物料轮廓最小面积 (默认: 320=200, 640=800)')
     p.add_argument('--only-target', action='store_true',
                    help='只发送目标颜色物料坐标 (手动模式)')
-    p.add_argument('--roi', type=float, nargs=4, default=None,
+    p.add_argument('--roi', type=int, nargs=4, default=None,
                    help='转盘停稳检测ROI "x y w h" (默认画面上方3/5)')
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
-    p.add_argument('--approach-s', type=float, default=6.0,
-                   help='自动模式STREAM等待car_reached超时(秒), 超时强抓')
     p.add_argument('--force-settle', type=float, default=2.0,
                    help='从未观察到转盘运动时的兜底settle秒数 (默认2.0)')
     p.add_argument('--ros', action='store_true',
-                   help='发布串口发送记录到ROS2话题 (默认: 检测到ROS环境自动开启)')
+                   help='发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)')
     p.add_argument('--no-ros', action='store_true',
                    help='禁用ROS2话题发布')
     p.add_argument('--ros-topic', default='/turntable_tune/serial_log',
@@ -175,6 +175,15 @@ def ros_available():
         return False
 
 
+def usb_serial_devices():
+    """列出当前可用的 USB 串口设备 (ttyUSB*/ttyACM*, 已排序去重)"""
+    import glob
+    ports = set()
+    for pattern in ('/dev/ttyUSB[0-9]*', '/dev/ttyACM[0-9]*'):
+        ports.update(glob.glob(pattern))
+    return sorted(ports)
+
+
 class RosSerialTxPublisher:
     """把 turntable_tuner 的串口收发记录发布为 ROS2 话题 (可选)
 
@@ -196,7 +205,6 @@ class RosSerialTxPublisher:
 
         rclpy.init(args=[])
         self._rclpy = rclpy
-        self._topic = topic
         self._t0 = time.time()
         self._count = 0
         self._String = String
@@ -244,7 +252,8 @@ class TurntableTuner:
     def __init__(self, args, ros_pub=None):
         self.args = args
         self.camera_index = args.camera
-        self.port = args.port or '/dev/ttyUSB0'
+        # 串口 (运行时自动搜索, 这里先留空)
+        self.port = args.port or ''
         self.target_color = args.color_opt
         self.order = args.order              # None=手动, list=自动顺序
         self.order_idx = 0                   # 当前自动顺序下标
@@ -288,13 +297,47 @@ class TurntableTuner:
             'roi': list(args.roi) if args.roi else self.detect_roi,
         })
 
-        # 串口
-        self.stm32 = STM32Protocol(port=self.port, baud=115200)
-        if self.stm32.connect():
-            print(f'✅ 串口已连接: {self.port}')
-        else:
-            print(f'⚠️  串口连接失败: {self.port} '
-                  f'(自动模式可用 c/g 键模拟信号调试)')
+        # ---- 串口: 手动指定优先; 未指定 / 打开失败时自动搜索 USB 串口 ----
+        self.stm32 = None
+        tried = []
+
+        def _try_open(port):
+            proto = STM32Protocol(port=port, baud=115200)
+            if proto.connect():
+                return proto
+            return None
+
+        if args.port:
+            tried.append(args.port)
+            proto = _try_open(args.port)
+            if proto is not None:
+                self.stm32 = proto
+                self.port = args.port
+                print(f'✅ 串口已连接: {self.port}')
+            else:
+                print(f'⚠️  手动端口 {args.port} 连接失败, 自动搜索...')
+
+        if self.stm32 is None:
+            devs = usb_serial_devices()
+            if devs:
+                print(f'🔍 发现 USB 串口: {", ".join(devs)}')
+            for port in devs:
+                if port in tried:
+                    continue
+                proto = _try_open(port)
+                if proto is not None:
+                    self.stm32 = proto
+                    self.port = port
+                    print(f'✅ 串口自动搜索成功: {port} '
+                          f'(无需手动输入 USB 编号)')
+                    break
+            if self.stm32 is None:
+                self.port = args.port or (devs[0] if devs else '')
+                self.stm32 = STM32Protocol(
+                    port=self.port or '/dev/ttyUSB0', baud=115200)
+                if devs:
+                    print(f'❌ 无法打开串口: {", ".join(devs)}')
+                print('⚠️  未连接串口 (自动模式可用 c/g 键模拟信号调试)')
 
         # 状态
         self.phase = PHASE_WAIT
@@ -305,24 +348,59 @@ class TurntableTuner:
         self.send_count = 0
         self.grab_count = 0
         self.start_time = time.time()
-        self._approach_t0 = 0.0       # 进入 STREAM 时刻 (超时强抓计时)
-        self._target_seen = False     # 本次STREAM会话是否见过目标色
         self._stream_reason = ''      # 状态提示
         self._cur_target_color = self.target_color  # 自动模式下当前目标色
+        self._last_serial_scan = 0.0  # 串口自动重连上次扫描时刻
 
         if self.order is not None:
             self._cur_target_color = self.order[self.order_idx]
 
         # ROS2 串口收发记录发布器 (可选, 默认 None)
         self.ros_pub = ros_pub
-        if ros_pub is not None:
-            # 串口接收线程里产生的响应 → 实时发布 RX 记录
-            self.stm32.on_car_reached = lambda: self._pub_rx(
-                'car_reached (0x39) 车体移动到位')
-            self.stm32.on_rotate_reached = lambda: self._pub_rx(
-                'rotate_reached (0x40) 旋转到位')
-            self.stm32.on_crane_done = lambda: self._pub_rx(
-                'crane_done (0x43) 塔吊动作完成')
+        self._bind_serial_callbacks()
+
+    def _bind_serial_callbacks(self):
+        """把串口接收事件(响应)接到 RX 日志发布 (ROS2 发布器启用时)"""
+        if self.ros_pub is None:
+            return
+        self.stm32.on_car_reached = lambda: self._pub_rx(
+            'car_reached (0x39) 车体移动到位')
+        self.stm32.on_rotate_reached = lambda: self._pub_rx(
+            'rotate_reached (0x40) 旋转到位')
+        self.stm32.on_crane_done = lambda: self._pub_rx(
+            'crane_done (0x43) 塔吊动作完成')
+
+    def _auto_reconnect_serial(self):
+        """串口未连接时周期性重扫 ttyUSB*/ttyACM* 并自动重连
+
+        重连候选优先用当前真实存在的设备, 找不到时兜底
+        /dev/ttyUSB0、/dev/ttyUSB1 (及 ttyACM0/1), 探测成功即自动连上。
+        只在本函数内扫描, 主循环每帧调用但由间隔限流。
+        """
+        if self.stm32.is_connected:
+            return
+        now = time.time()
+        if now - self._last_serial_scan < SERIAL_RESCAN_INTERVAL:
+            return
+        self._last_serial_scan = now
+
+        candidates = usb_serial_devices()
+        if not candidates:
+            candidates = ['/dev/ttyUSB0', '/dev/ttyUSB1',
+                          '/dev/ttyACM0', '/dev/ttyACM1']
+        for port in candidates:
+            if self.stm32.is_connected:
+                break
+            try:
+                self.stm32.disconnect()      # 清掉可能残留的打开句柄/线程
+                self.stm32.port = port
+                if self.stm32.connect():
+                    self.port = port
+                    self._bind_serial_callbacks()
+                    print(f'✅ 串口已自动重连: {port}')
+                    break
+            except Exception:
+                continue
 
     def _pub_tx(self, cmd, detail, ok):
         """把一条串口发送记录(TX)发布到 ROS2 话题 (未启用时无操作)"""
@@ -402,24 +480,16 @@ class TurntableTuner:
 
         # 手动模式: settle 即开始发送
         self.phase = PHASE_STREAM
-        self._approach_t0 = time.time()
         print('✅ 转盘已停稳, 开始持续发送物料坐标 (RAWDATA)')
 
     def step_stream(self, frame):
         """STREAM: 持续发送目标物块 RAWDATA (转盘停稳期间)
 
-        - 手动模式: 发送全部可见物块 (或 --only-target)
-        - 自动模式: 只发当前目标色; 收到 car_reached(或超时) 后抓取
+        - 手动模式: 发送全部可见物块 (或 --only-target), 用 g 手动抓取
+        - 自动模式: 只发当前目标色; 抓取由下位机自行执行, 收到
+          crane_done(0x43) 即判定本块完成并推进下一个目标色
         - 转盘重新转动(update 返回 False) → 自动回 WAIT 停止发送
         """
-        stopped = self.tt.update(frame)
-        if not stopped:
-            if self._force_settle:
-                return
-            self._back_to_wait()
-            return
-        self._force_settle = False
-
         # 选择要发送的物料
         mats = []
         if self.order is not None:
@@ -428,7 +498,6 @@ class TurntableTuner:
             mat = self._find_color(frame, color)
             if mat is not None:
                 mats = [mat]
-                self._target_seen = True   # 本次STREAM会话见过目标
         else:
             mats = self.detector.detect_all(frame)
             if self.args.only_target:
@@ -445,58 +514,39 @@ class TurntableTuner:
             self.last_mm = (x, y, z)
             self.last_dist = (x ** 2 + y ** 2) ** 0.5
 
-        # 自动抓取判定 (先发完本帧坐标再抓, 避免RAWDATA跟在抓取后;
-        # car_reached 即使目标被遮挡也应抓; 超时强抓需本会话见过目标)
-        if self.order is not None:
-            self._auto_grab_check(frame)
-
-    def _auto_grab_check(self, frame):
-        """自动模式: 收到 car_reached 或超时 -> 发抓取指令进 GRAB
-
-        - car_reached: 下位机已对准, 立即抓 (即使目标被夹爪短暂遮挡)
-        - 超时(approach_s)强抓: 只在本次STREAM会话里见过目标时才抓,
-          避免一直看不到目标却空抓。
-        """
-        connected = self.stm32.is_connected
-
-        do_grab = False
-        if connected and self.stm32.is_car_reached:
-            do_grab = True
-            reason = '收到 car_reached'
-        elif (time.time() - self._approach_t0
-              >= self.args.approach_s):
-            if self._target_seen:
-                do_grab = True
-                reason = f'approach 超时({self.args.approach_s}s)'
-                if connected:
-                    reason += ', 强制抓取'
-                else:
-                    reason += ', 模拟抓取'
-            else:
-                self._stream_reason = (
-                    f'approach 超时但从未见到目标色, 不抓 (等待/复位)'
-                )
-                self._back_to_wait()
-                return
-
-        if do_grab:
-            self._stream_reason = reason
-            self._do_grab(connected)
+        # 自动模式: 由下位机自行抓取, 回传 crane_done 即判定本块抓取完成
+        # (先发完本帧坐标; 即使目标被夹爪遮挡也应判定完成)
+        if self.order is not None and self.stm32.is_crane_done:
+            self._stream_reason = 'crane_done received, block grabbed'
+            self._on_crane_grab_done()
 
     def step_grab(self, frame):
-        """GRAB: 等 crane_done 确认抓取完成 -> 下一个目标色或 DONE
+        """GRAB(手动模式): 等 crane_done(0x43) -> 复位回 WAIT
 
+        手动模式按 g 发 crane_execute(1) 后进入本阶段等抓取完成。
+        GRAB 期间不喂转盘检测(夹爪/小车运动会污染帧差), 等 crane_done。
         串口未连接时 is_crane_done 由 c 键模拟置位。
         """
-        # GRAB 期间不喂转盘检测(夹爪/小车运动会污染帧差), 等 crane_done
-        done = self.stm32.is_crane_done
-
-        if not done:
+        if not self.stm32.is_crane_done:
             self._stream_reason = 'waiting crane_done...'
             return
+        self._on_crane_grab_done()
 
+    def _on_crane_grab_done(self):
+        """收到 crane_done 后的流程推进 (手动/自动共用)
+
+        手动模式: 复位等下一轮停稳;
+        自动顺序: 推进到下一个目标色, 全部抓完则进入 DONE。
+        """
         self.stm32.is_crane_done = False
         self.grab_count += 1
+
+        # 手动模式: 无抓取顺序, 抓完直接复位
+        if self.order is None:
+            print(f'🤏 抓取完成 #{self.grab_count}, 复位等待转盘下一轮停稳')
+            self._reset_after_crane_done()
+            return
+
         grabbed = self._cur_target_color
         print(f'🤏 抓取完成 #{self.grab_count}: '
               f'{COLOR_NAMES.get(grabbed, "?")}({grabbed})')
@@ -518,21 +568,28 @@ class TurntableTuner:
         )
         print(f'➡️  下一目标: {COLOR_NAMES[self._cur_target_color]}'
               f'({self._cur_target_color})')
-        # 干净一轮: 重置转盘检测, 等下一次 动→静 settle
+        # 收到 crane_done: 重置转盘检测, 等下一次 动→静 settle
+        self._reset_after_crane_done()
+
+    def _reset_after_crane_done(self):
+        """收到 crane_done 后的复位: 重置转盘检测, 回 WAIT 等下一轮停稳"""
         self.tt.reset()
         self.phase = PHASE_WAIT
         self.settled = False
         self._force_settle = False
+        self._stream_reason = 'crane_done -> reset, waiting turntable stop...'
+
 
     def _enter_stream(self):
-        """自动模式从 WAIT 进入 STREAM: 清 car_reached 后开始等"""
-        self.stm32.is_car_reached = False
-        self._target_seen = False
+        """自动模式从 WAIT 进入 STREAM: 清 crane_done 残留后开始等"""
+        self.stm32.is_crane_done = False
         self.phase = PHASE_STREAM
-        self._approach_t0 = time.time()
 
     def _do_grab(self, connected):
-        """发 crane_execute(1) 抓取指令并进入 GRAB 状态"""
+        """手动模式: 发 crane_execute(1) 抓取指令并进入 GRAB 状态
+
+        (自动模式不再发抓取指令, 由下位机自行抓取, 仅以 crane_done 推进)
+        """
         self.stm32.is_car_reached = False
         self.stm32.is_crane_done = False
         if connected:
@@ -543,7 +600,7 @@ class TurntableTuner:
                   f'(原因: {self._stream_reason})')
         self.phase = PHASE_GRAB
         self._stream_reason = 'grab sent, waiting crane_done'
-        self._pub_tx('CRANE_EXECUTE', f'action=1', connected)
+        self._pub_tx('CRANE_EXECUTE', 'action=1 (0x44)', connected)
 
     # ---------------- 绘制 ----------------
 
@@ -619,17 +676,6 @@ class TurntableTuner:
 
     # ---------------- 主循环 ----------------
 
-    def _back_to_wait(self, print_msg=True):
-        """回到 WAIT_TT (抓完一个后等转盘重新停稳 / 转盘又动了)"""
-        if self.phase == PHASE_WAIT:
-            return
-        self.phase = PHASE_WAIT
-        self.settled = False
-        self._force_settle = False
-        self._stream_reason = 'waiting turntable stop...'
-        if print_msg:
-            print('↺ 回到 wait_turntable (停止发送)')
-
     def reset_wait(self):
         """回到 WAIT_TT 并重置转盘检测"""
         self.phase = PHASE_WAIT
@@ -678,6 +724,9 @@ class TurntableTuner:
                 continue
             fail = 0
 
+            # 串口未连接时自动重扫 /dev/ttyUSB0|1 ... 并重连 (内部限流)
+            self._auto_reconnect_serial()
+
             # 阶段分发
             if self.phase == PHASE_WAIT:
                 self.step_wait(frame)
@@ -709,32 +758,39 @@ class TurntableTuner:
                     self.settled = True
                     self.phase = PHASE_STREAM
                     self._force_settle = True
-                    self._approach_t0 = time.time()
-                    self._target_seen = False
                     if self.order is not None:
-                        self.stm32.is_car_reached = False
+                        self.stm32.is_crane_done = False
                     print('→ 强制标记转盘已停稳 '
                           '(等待转盘确认静止后开始发送)')
             elif key == ord('g'):
                 connected = self.stm32.is_connected
                 if self.order is not None:
-                    # 自动模式: 跳过 car_reached 立即抓取 (调试)
+                    # 自动模式: 抓取由下位机自行执行, 不再发 crane_execute
                     if self.phase == PHASE_STREAM:
-                        self._stream_reason = '手动 g: 立即抓取'
-                        print('🔄 手动触发抓取 (跳过 car_reached)')
-                        self._do_grab(connected)
+                        if connected:
+                            print('ℹ️  自动模式由下位机自行抓取, '
+                                  '等待其回传 crane_done...')
+                        else:
+                            print('🔧 模拟本块抓取完成 (串口未连接, '
+                                  '同 c 键: 置位 crane_done)')
+                            self.stm32.is_crane_done = True
+                    elif self.phase == PHASE_GRAB:
+                        print('⏳ 已在等待 crane_done (未连串口按 c 模拟)')
                     elif self.phase == PHASE_WAIT:
                         print('⚠️  尚未进入数据流, 无法抓取 (先等转盘停稳)')
-                elif connected:
-                    print('🔄 手动发送塔吊抓取 (crane_execute 1)')
-                    self.stm32.crane_execute(1)
+                elif self.phase == PHASE_STREAM:
+                    # 手动模式: 发抓取并进 GRAB, 收到 crane_done 后才复位
+                    self._do_grab(connected)
+                elif self.phase == PHASE_GRAB:
+                    print('⏳ 已在等待 crane_done (未连串口按 c 模拟)')
                 else:
-                    print('⚠️  串口未连接, 无法发送抓取指令')
+                    print('⚠️  尚未进入数据流, 无法抓取 (先等转盘停稳)')
             elif key == ord('n') and self.order is not None:
                 self.start_next_round()
-            elif key == ord('c') and self.order is not None \
-                    and not self.stm32.is_connected:
-                if self.phase == PHASE_GRAB:
+            elif key == ord('c') and not self.stm32.is_connected:
+                # 模拟 crane_done: 手动GRAB 或 自动STREAM(由crane_done推进)
+                if self.phase == PHASE_GRAB or (
+                        self.phase == PHASE_STREAM and self.order is not None):
                     print('🔧 模拟收到 crane_done (串口未连接)')
                     self._pub_rx('crane_done (0x43) [c键模拟, 串口未连接]')
                     self.stm32.is_crane_done = True
@@ -767,10 +823,11 @@ def main():
     else:
         if args.ros:
             print('⚠️  未检测到 ROS2 环境, 无法发布话题。')
-            print(f'   请先执行: source /opt/ros/${{ROS_DISTRO}}/setup.bash '
-                  f'再运行本脚本')
-        print('ℹ️  未启用 ROS2 话题 (运行本脚本的终端没有 ROS2 环境)')
-        print(f'   --ros 强制启用 (需先 source ROS2)')
+            print('   请先在运行本脚本的终端 source ROS2:')
+            print('   source /opt/ros/<版本>/setup.bash && '
+                  'source ~/project_ws/install/setup.bash')
+        print('ℹ️  未启用 ROS2 话题 (运行本脚本的终端没有 ROS2 环境, '
+              '加 --ros 可强制启用)')
 
     tuner = None
     try:
