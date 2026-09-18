@@ -68,7 +68,7 @@ for cid, ranges in MaterialDetector().hsv_ranges.items():
 
 def parse_args():
     parser = argparse.ArgumentParser(description='HSV 实时调参工具')
-    parser.add_argument('--camera', type=int, default=1, help='摄像头索引')
+    parser.add_argument('--camera', type=int, default=0, help='摄像头索引')
     parser.add_argument('--preset', type=str, default=None,
                         help='预置颜色: ' + ', '.join(PRESETS.keys()))
     return parser.parse_args()
@@ -179,7 +179,9 @@ def main():
     if sys.platform.startswith('win'):
         cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
     else:
-        cap = cv2.VideoCapture(args.camera)
+        # Linux/Jetson: 用 V4L2 后端并强制 MJPG, 否则 640x480 会协商 YUYV 失败
+        cap = cv2.VideoCapture(args.camera, cv2.CAP_V4L2)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
     if not cap.isOpened():
         print(f'无法打开摄像头 {args.camera}')
         sys.exit(1)

@@ -8,7 +8,10 @@
 流程 (自动顺序模式, 指定 --order):
   1) WAIT_TT : 转盘由动到静 settle 后, 且画面能看到当前目标色物块
   2) STREAM   : 只发送当前目标色的 RAWDATA(0x33) (x,y,z) 给 STM32
-     持续微调; 抓取由下位机自行执行, 上位机不再发 crane_execute。
+     持续微调; 新目标由动到静止时按颜色各发1次 SELECT_RING(0x42)
+     (颜色->环位由 --task 决定, 默认 1->3, 2->2, 3->1; 之后全是数据流;
+      同框多色每色仅1次, 转盘再动则清空记录, 新目标再各发1次)。
+     抓取由下位机自行执行, 上位机不再发 crane_execute。
      收到 crane_done(0x43) 判定本块抓取完成 → 切下一个目标色
      (重置转盘检测, 再等转盘重新停稳), 直到顺序里所有颜色抓完 → DONE
   3) DONE     : 一轮结束, 按 n 开始下一轮 (同一顺序)
@@ -31,6 +34,8 @@
   --min-area N      物料轮廓最小面积 (默认: 320=200, 640=800)
   --only-target     只发送目标颜色物料的坐标 (手动模式)
   --order "3 1 2"   自动抓取顺序 (颜色编号 1-6, 一轮 = 顺序长度)
+  --task "123+321"  任务码, 决定 颜色->环位 映射 (前组颜色, 后组环位;
+                    支持4组二维码格式, 颜色1-6/环位1-3; 默认 123+321)
   --force-settle 2.0 从未观察到转盘运动时的兜底settle秒数
   --ros / --no-ros  启用/禁用ROS2串口收发记录话题 (检测到ROS环境自动开启)
   --ros-topic NAME  ROS2话题名 (默认 /turntable_tune/serial_log)
@@ -92,6 +97,9 @@ COLOR_BGR = {
     6: (255, 200, 0),
 }
 
+# 颜色编号 -> 目标环位 (123 对应 321): 1红->3, 2黄->2, 3蓝->1
+COLOR_TO_RING = {1: 3, 2: 2, 3: 1}
+
 ROI_RATIO = 3 / 5          # 保留画面上方 3/5
 
 SERIAL_RESCAN_INTERVAL = 2.0  # 串口未连接时自动重连的扫描间隔 (秒)
@@ -122,6 +130,9 @@ def parse_args(argv):
                    help='转盘停稳检测ROI "x y w h" (默认画面上方3/5)')
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
+    p.add_argument('--task', default=None,
+                   help='任务码, 决定 颜色->环位 映射, 如 "123+321" 或 '
+                        '"452+321+254+312" (前一组颜色, 后一组环位)')
     p.add_argument('--force-settle', type=float, default=2.0,
                    help='从未观察到转盘运动时的兜底settle秒数 (默认2.0)')
     p.add_argument('--ros', action='store_true',
@@ -139,6 +150,7 @@ def parse_args(argv):
     if args.min_area is None:
         args.min_area = 200 if args.res == 320 else 800
     args.order = parse_order(args.order)
+    args.task_map = parse_task(args.task)
     return args
 
 
@@ -162,6 +174,42 @@ def parse_order(order_str):
     print(f'✅ 自动抓取顺序: '
           f'{" -> ".join(f"{COLOR_NAMES[c]}({c})" for c in colors)}')
     return colors
+
+
+def parse_task(task_str):
+    """解析 --task 任务码为 {颜色编号: 环位} 映射
+
+    支持 "123+321" (2组) 或 "452+321+254+312" (4组, 同二维码格式):
+    每组三位数字, 颜色组在前、环位组在后。颜色 1-6, 环位 1-3。
+    非法输入返回 None。
+    """
+    if not task_str:
+        return None
+    cleaned = ''.join(c for c in str(task_str) if c.isdigit() or c == '+')
+    parts = [p for p in cleaned.split('+') if p]
+    if len(parts) == 2:
+        pairs = [(parts[0], parts[1])]
+    elif len(parts) == 4:
+        pairs = [(parts[0], parts[1]), (parts[2], parts[3])]
+    else:
+        print(f'⚠️  --task 格式错误: "{task_str}" (需2组或4组数字)')
+        return None
+
+    mapping = {}
+    for colors, rings in pairs:
+        for c, r in zip(colors[:3], rings[:3]):
+            ci, ri = int(c), int(r)
+            if ci in COLOR_NAMES and 1 <= ri <= 3:
+                mapping.setdefault(ci, ri)
+            else:
+                print(f'⚠️  --task 忽略无效项: 颜色{ci} 环位{ri}')
+    if not mapping:
+        print(f'⚠️  --task 未解析出有效映射: "{task_str}"')
+        return None
+    print('✅ 任务映射 (颜色->环位): '
+          + ', '.join(f'{COLOR_NAMES[c]}({c})->{r}'
+                      for c, r in mapping.items()))
+    return mapping
 
 
 def ros_available():
@@ -258,6 +306,8 @@ class TurntableTuner:
         self.order = args.order              # None=手动, list=自动顺序
         self.order_idx = 0                   # 当前自动顺序下标
         self.round_no = 1                    # 当前轮次
+        # 颜色->环位 映射 (--task 未给时用默认 123+321)
+        self.color_to_ring = args.task_map or COLOR_TO_RING
 
         # 摄像头 + 分辨率
         self.cap, self.cam_idx = open_camera(self.camera_index)
@@ -351,6 +401,7 @@ class TurntableTuner:
         self._stream_reason = ''      # 状态提示
         self._cur_target_color = self.target_color  # 自动模式下当前目标色
         self._last_serial_scan = 0.0  # 串口自动重连上次扫描时刻
+        self._selected_colors = set()  # 本轮已发SELECT_RING的颜色(每色1次)
 
         if self.order is not None:
             self._cur_target_color = self.order[self.order_idx]
@@ -430,6 +481,27 @@ class TurntableTuner:
         self._pub_tx('RAWDATA',
                      f'x={x_i} y={y_i} z={z_i}mm (0x33)', ok)
 
+    def _send_select_ring(self, ring_pos):
+        """发送 SELECT_RING(0x42) 选环指令 (告知下位机目标环位)"""
+        ok = False
+        if self.stm32.is_connected:
+            self.stm32.select_ring(ring_pos)
+            ok = True
+        self._pub_tx('SELECT_RING', f'ring={ring_pos} (0x42)', ok)
+
+    def _send_rawdata_with_ring(self, x, y, z, color_id):
+        """发送 RAWDATA; 本轮首次出现的颜色补发1次 SELECT_RING
+
+        颜色编号 -> 环位 由 --task 决定 (默认 1->3, 2->2, 3->1)。
+        用已发颜色集合去重: 同框多色时每个颜色各发1次, 之后全是 RAWDATA,
+        不会因多色锁存翻转而每帧狂发; 新目标(清空集合后)再各发1次。
+        """
+        self._send_rawdata(x, y, z)
+        ring = self.color_to_ring.get(color_id)
+        if ring is not None and color_id not in self._selected_colors:
+            self._send_select_ring(ring)
+            self._selected_colors.add(color_id)
+
     # ---------------- 视觉 ----------------
 
     def _mat_xyz(self, contour):
@@ -478,7 +550,8 @@ class TurntableTuner:
             self._enter_stream()
             return
 
-        # 手动模式: settle 即开始发送
+        # 手动模式: settle 即开始发送 (新目标出现, 清空选环记录)
+        self._selected_colors = set()
         self.phase = PHASE_STREAM
         print('✅ 转盘已停稳, 开始持续发送物料坐标 (RAWDATA)')
 
@@ -488,8 +561,18 @@ class TurntableTuner:
         - 手动模式: 发送全部可见物块 (或 --only-target), 用 g 手动抓取
         - 自动模式: 只发当前目标色; 抓取由下位机自行执行, 收到
           crane_done(0x43) 即判定本块完成并推进下一个目标色
-        - 转盘重新转动(update 返回 False) → 自动回 WAIT 停止发送
+        - 转盘重新转动(update 返回 False) → 自动回 WAIT 停止发送,
+          并清空选环记录, 等新目标停稳后重新各发1次 SELECT_RING
         """
+        # 转盘重新转动 → 回 WAIT 停止发送 (等新目标由动到静再发选环)
+        if not self.tt.update(frame):
+            self.tt.reset()
+            self.settled = False
+            self._selected_colors = set()
+            self.phase = PHASE_WAIT
+            self._stream_reason = 'turntable moving -> back to WAIT'
+            return
+
         # 选择要发送的物料
         mats = []
         if self.order is not None:
@@ -510,7 +593,7 @@ class TurntableTuner:
             if xyz is None:
                 continue
             x, y, z = xyz
-            self._send_rawdata(x, y, z)
+            self._send_rawdata_with_ring(x, y, z, m['color_id'])
             self.last_mm = (x, y, z)
             self.last_dist = (x ** 2 + y ** 2) ** 0.5
 
@@ -581,8 +664,13 @@ class TurntableTuner:
 
 
     def _enter_stream(self):
-        """自动模式从 WAIT 进入 STREAM: 清 crane_done 残留后开始等"""
+        """自动模式从 WAIT 进入 STREAM: 清 crane_done 残留后开始等
+
+        新目标由动到静止, 清空选环记录 → 首帧对当前目标发1次 SELECT_RING,
+        之后只发 RAWDATA 数据流。
+        """
         self.stm32.is_crane_done = False
+        self._selected_colors = set()
         self.phase = PHASE_STREAM
 
     def _do_grab(self, connected):

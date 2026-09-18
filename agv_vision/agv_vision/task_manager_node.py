@@ -804,6 +804,9 @@ class TaskManagerNode(Node):
     def _send_crane_execute(self, action):
         """发送CRANE_EXECUTE指令触发STM32执行塔吊动作, 连发10帧防丢包 (间隔50ms)
 
+        [已停用] 抓取/放置改由下位机自行执行, 上位机只等 crane_done。
+        所有调用点已注释, 函数保留备用。
+
         :param action: 0=放置, 1=抓取
         """
         for i in range(10):
@@ -1355,7 +1358,9 @@ class TaskManagerNode(Node):
             f'(x={x_mm:.1f}, y={y_mm:.1f}, z={z_mm:.0f}mm)'
         )
         self.action_time = time.time()
-        self._send_crane_execute(1)
+        # 抓取由下位机自行执行, 上位机不再发 CRANE_EXECUTE
+        # (原: self._send_crane_execute(1))
+        self._reset_crane()
         if self.current_batch == 1:
             self.state = STATE_B1_GRAB
         else:
@@ -1541,7 +1546,9 @@ class TaskManagerNode(Node):
                 )
                 return  # 数据流保持打开, 下一tick继续等
 
-        # --- 收到car_reach (或超时强制), 关闭数据流, 发CRANE_EXECUTE ---
+        # --- 收到car_reach (或超时强制), 关闭数据流 ---
+        # 放置由下位机自行执行, 上位机不再发 CRANE_EXECUTE
+        # (原: self._send_crane_execute(0))
         self._car_reached = False
         self._stream_circle_centre = False
         self._set_ring_detect(False)
@@ -1549,7 +1556,6 @@ class TaskManagerNode(Node):
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
-        self._send_crane_execute(0)
         if self.current_batch == 1:
             self.state = STATE_P1_DO
         else:
@@ -1649,12 +1655,13 @@ class TaskManagerNode(Node):
         if not aligned:
             return
 
-        # 微调完成, 发CRANE_EXECUTE触发STM32执行抓取
+        # 微调完成; 抓取由下位机自行执行, 上位机不再发 CRANE_EXECUTE
+        # (原: self._send_crane_execute(1))
         self._picking_rings = True
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._send_crane_execute(1)
+        self._reset_crane()
         self.state = STATE_B1_GRAB
 
     # ================================================================
@@ -1750,7 +1757,9 @@ class TaskManagerNode(Node):
                 )
                 return  # 数据流保持打开, 下一tick继续等
 
-        # --- 收到car_reach (或超时强制), 关闭数据流, 发CRANE_EXECUTE ---
+        # --- 收到car_reach (或超时强制), 关闭数据流 ---
+        # 放置由下位机自行执行, 上位机不再发 CRANE_EXECUTE
+        # (原: self._send_crane_execute(0))
         self._car_reached = False
         self._stream_circle_centre = False
         self._set_ring_detect(False)
@@ -1758,7 +1767,6 @@ class TaskManagerNode(Node):
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
         self._reset_crane()
-        self._send_crane_execute(0)
         self.state = STATE_R1_DO
 
     def _handle_repo1_do(self):
@@ -1860,13 +1868,14 @@ class TaskManagerNode(Node):
         if not aligned:
             return
 
-        # 微调完成, 发CRANE_EXECUTE触发STM32执行抓取
+        # 微调完成; 抓取由下位机自行执行, 上位机不再发 CRANE_EXECUTE
+        # (原: self._send_crane_execute(1))
         self._picking_rings = True
         self._picking_batch2 = True
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._send_crane_execute(1)
+        self._reset_crane()
         self.state = STATE_B2_GRAB
 
     # ================================================================
@@ -1923,11 +1932,12 @@ class TaskManagerNode(Node):
         if not aligned:
             return
 
-        # 微调完成, 发CRANE_EXECUTE触发STM32执行放置
+        # 微调完成; 放置由下位机自行执行, 上位机不再发 CRANE_EXECUTE
+        # (原: self._send_crane_execute(0))
         self._crane_cmd_sent = False
         self._fine_tune_start_time = 0.0
         self.action_time = time.time()
-        self._send_crane_execute(0)
+        self._reset_crane()
         self.state = STATE_R2_DO
 
     def _handle_repo2_do(self):
