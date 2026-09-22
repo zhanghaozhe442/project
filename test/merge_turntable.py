@@ -2,6 +2,8 @@
 """
 微调 + 抓取 合并状态机 (turntable_tune + turntable2 合并版)
 
+物块识别: YOLO (best.onnx, agv_vision/yolo_detector.py) 替代原 HSV 识别
+
 两段状态机靠 crane_done(0x43) 连接:
 
   1) WAIT    : 等转盘由动到静 settle, 且当前目标色物块可见
@@ -30,7 +32,10 @@
 
 常用选项:
   --res 320|640      分辨率 (默认320, 自动选对应相机内参)
-  --min-area N       物料轮廓最小面积 (默认: 320=200, 640=800)
+  --model PATH       YOLO onnx 模型路径 (默认项目根目录 best.onnx)
+  --conf 0.25        YOLO 置信度阈值
+  --iou 0.45         YOLO NMS IoU 阈值
+  --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
   --order "3 1 2"    自动抓取顺序 (颜色编号 1-6)
   --task "123+321"   任务码, 决定 颜色->环位 映射 (默认 123+321)
   --target-xy "-2 -50"  预设抓取点 (mm, 相机主点为原点)
@@ -59,7 +64,8 @@ if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.turntable_monitor import TurntableMonitor
-from agv_vision.material_detector import MaterialDetector, COLOR_NAMES
+from agv_vision.material_detector import COLOR_NAMES
+from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.serial_protocol import STM32Protocol
 
@@ -127,8 +133,14 @@ def parse_args(argv):
     p.add_argument('--color', dest='color_opt', type=int, default=1,
                    help='目标颜色编号 (默认1=红)')
     p.add_argument('--res', type=int, choices=(320, 640), default=320)
+    p.add_argument('--model', default=os.path.join(PROJECT_DIR, 'best.onnx'),
+                   help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
+    p.add_argument('--conf', type=float, default=0.55,
+                   help='YOLO 置信度阈值 (默认0.25)')
+    p.add_argument('--iou', type=float, default=0.45,
+                   help='YOLO NMS IoU 阈值 (默认0.45)')
     p.add_argument('--min-area', type=int, default=None,
-                   help='物料轮廓最小面积 (默认: 320=200, 640=800)')
+                   help='物块检测框等效面积过滤 (默认: 320=200, 640=800)')
     p.add_argument('--only-target', action='store_true',
                    help='只发送目标颜色物料坐标 (手动模式)')
     p.add_argument('--roi', type=int, nargs=4, default=None,
@@ -338,12 +350,17 @@ class MergeTurntable:
             dist_coeffs=k['dist'], material_diameter_mm=50.0,
         )
 
-        self.detector = MaterialDetector(config={
-            'center_x': self.converter.cx,
-            'center_y': self.converter.cy,
-            'roi': self.detect_roi,
-            'min_area': args.min_area,
-        })
+        self.detector = YoloDetector(
+            model_path=args.model,
+            conf=args.conf,
+            iou=args.iou,
+            center_x=self.converter.cx,
+            center_y=self.converter.cy,
+            roi=self.detect_roi,
+            min_area=args.min_area,
+        )
+        print(f'✅ YOLO 模型已加载: {args.model} '
+              f'(conf={args.conf}, iou={args.iou})')
 
         # 转盘停稳检测器 (默认统计上3/5区域)
         self.tt = TurntableMonitor(config={
@@ -507,10 +524,11 @@ class MergeTurntable:
 
     # ---------------- 视觉 ----------------
 
-    def _mat_xyz(self, contour):
-        if contour is None or len(contour) < 5:
+    def _mat_xyz(self, mat):
+        """检测框 -> (x,y,z)mm, 无有效框返回 None"""
+        if mat is None or mat.get('box') is None:
             return None
-        return self.detector.contour_width_to_mm(contour, self.converter)
+        return self.detector.box_width_to_mm(mat['box'], self.converter)
 
     def _find_color(self, frame, color_id):
         if color_id not in COLOR_NAMES:
@@ -528,7 +546,7 @@ class MergeTurntable:
         mat = self._find_color(frame, self._cur_target_color)
         if mat is None:
             return None
-        return self._mat_xyz(mat['contour'])
+        return self._mat_xyz(mat)
 
     # ---------------- 各阶段 ----------------
 
@@ -588,7 +606,7 @@ class MergeTurntable:
         best_xyz = None
         best_d = None
         for m in mats:
-            xyz = self._mat_xyz(m['contour'])
+            xyz = self._mat_xyz(m)
             if xyz is None:
                 continue
             d = xyz[0] ** 2 + xyz[1] ** 2
