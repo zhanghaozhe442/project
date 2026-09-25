@@ -83,6 +83,9 @@ class STM32Protocol:
         self.on_car_reached = None
         self.on_rotate_reached = None
         self.on_crane_done = None
+        # 每收到一帧下位机数据都回调: f(name, raw_bytes)
+        #   name: 'car_reached' / 'rotate_reached' / 'crane_done' / 'unknown'
+        self.on_rx_data = None
 
     def connect(self):
         """连接串口"""
@@ -130,6 +133,16 @@ class STM32Protocol:
         self._rx_thread = threading.Thread(target=self._rx_loop, daemon=True)
         self._rx_thread.start()
 
+    def _notify_rx(self, name, raw):
+        """
+        上报收到的下位机数据 (每帧都上报, 供调用方记录/转发)
+
+        :param name: 'car_reached' / 'rotate_reached' / 'crane_done' / 'unknown'
+        :param raw: 原始字节, 如 bytearray
+        """
+        if self.on_rx_data:
+            self.on_rx_data(name, bytes(raw))
+
     def _rx_loop(self):
         """接收循环 - 解析STM32回传数据"""
         buffer = bytearray()
@@ -140,13 +153,15 @@ class STM32Protocol:
                     continue
                 buffer.extend(data)
 
-                # 保持缓冲区不超过合理大小
+                # 保持缓冲区不超过合理大小 (被丢弃的字节按未知数据上报)
                 if len(buffer) > 64:
+                    self._notify_rx('unknown', buffer[:-16])
                     buffer = buffer[-16:]
 
                 # 检查移动到位响应
                 if len(buffer) >= 4:
                     if buffer[-4:] == bytearray(self.RESP_MOVE_DONE):
+                        self._notify_rx('car_reached', buffer[-4:])
                         self.is_car_reached = True
                         if self.on_car_reached:
                             self.on_car_reached()
@@ -154,6 +169,7 @@ class STM32Protocol:
                         continue
 
                     if buffer[-4:] == bytearray(self.RESP_ROTATE_DONE):
+                        self._notify_rx('rotate_reached', buffer[-4:])
                         self.is_rotate_reached = True
                         if self.on_rotate_reached:
                             self.on_rotate_reached()
@@ -161,6 +177,7 @@ class STM32Protocol:
                         continue
 
                     if buffer[-4:] == bytearray(self.RESP_CRANE_DONE):
+                        self._notify_rx('crane_done', buffer[-4:])
                         self.is_crane_done = True
                         if self.on_crane_done:
                             self.on_crane_done()

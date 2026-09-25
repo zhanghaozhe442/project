@@ -25,10 +25,10 @@ class TurntableMonitor:
         cfg = config or {}
 
         # 帧差阈值 (像素值差异 > 这个才算"动了")
-        self.diff_threshold = cfg.get('diff_threshold', 12)
+        self.diff_threshold = cfg.get('diff_threshold', 18)#12
 
         # 运动像素占比阈值 (低于此值 = 认为没动)
-        self.motion_ratio_threshold = cfg.get('motion_ratio_threshold', 0.006)
+        self.motion_ratio_threshold = cfg.get('motion_ratio_threshold', 0.006)#0.006
 
         # 连续稳定帧数 (连续N帧都低于阈值才判定停止)
         self.stable_frames_required = cfg.get('stable_frames_required', 10)

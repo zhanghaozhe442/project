@@ -113,7 +113,7 @@ PHASE_DONE = 'round_done'          # 一轮完成, 等 n 开始下一轮
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description='转盘停稳检测+RAWDATA坐标发送')
-    p.add_argument('camera', nargs='?', type=int, default=None,
+    p.add_argument('camera', nargs='?', type=int, default=3,
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
                    help='串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)')

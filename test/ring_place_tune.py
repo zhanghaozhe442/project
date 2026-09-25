@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """
-圆环放置调参工具 - 依次与 1/2/3 号圆环对齐, 等放置完成切下一个
+圆环放置+抓回工具 - 对齐旋转 → 升序放置 1/2/3 → 降序抓回车上
 
-流程 (一次只对一号环):
-  1) 发 SELECT_RING(1) 告知下位机目标环
-  2) 每帧用 RingDetector 检测各环圆心, 像素偏移转 mm 后发 CIRCLE_CENTRE
-     数据流 (对每个可见环各发一帧; 目标环缺失退回2号环; 带 stable 标志)
-  3) 收到 crane_done(0x43) → 该环放置完成 → 发 SELECT_RING(2) ...
-  4) 3 号环也 crane_done → DONE
+流程 (按流程图):
+  0) ALIGN  : 锁定2号环对齐 (流式发 CIRCLE_CENTRE 0x31), 三环稳定后按车体偏差
+              (yaw_angle, 正=右偏) 发一次旋转指令 ROTATE(0x61);
+              |yaw|<=阈值直接跳过旋转; 等 0x40(旋转到位)/0x43 → i=1
+  1) PLACE  : i=1→2→3 升序放置: 每帧流式发各环 CIRCLE_CENTRE(0x31),
+              进环时发一次 SELECT_RING(i)(0x42), 等 crane_done(0x43) → i++;
+              i>3 → i=3 转 GRAB (环3放置时已 SELECT_RING, 不重发)
+  2) GRAB   : i=3→2→1 降序抓回车上: 每帧流式发 i 号环 RAWDATA(0x33, x/y/z mm),
+              等 crane_done(0x43) → i-- 并发 SELECT_RING(i)(0x42); i<1 → DONE
+  3) DONE   : 三个放完+抓完, 结束
 
-移动不需要管理: 上位机只发 SELECT_RING + CIRCLE_CENTRE, 不发 MOVE 指令,
-实际对准/移动由下位机自行完成。
+移动/对准由下位机根据坐标流自行完成, 上位机只发坐标流 + SELECT_RING + 旋转指令。
 
 用法:
     python test/ring_place_tune.py
@@ -20,9 +23,8 @@
 按键:
     q        退出
     s        截图
-    c        串口未连接时: 模拟收到 crane_done
-    r        从 1 号环重新开始
-   空格      强制标记当前环完成 (同 c, 但无论串口是否连接)
+    r        重新开始 (回对齐阶段)
+    c/空格/f 模拟当前阶段等待的事件, 强制推进 (调试用)
 """
 
 import argparse
@@ -57,19 +59,20 @@ INTRINSICS = {
               dist=[-0.08, 0.13, 0.0, 0.0, 0.0]),
 }
 
-RING_SEQUENCE = (1, 2, 3)          # 依次放置的圆环号
-
 SERIAL_RESCAN_INTERVAL = 2.0        # 串口未连接时自动重连扫描间隔 (秒)
 SELECT_RING_REPEAT = 10             # SELECT_RING 连发帧数 (防丢包)
 
-PHASE_ALIGN = 'align'              # 对齐目标环: 发 CIRCLE_CENTRE, 等 crane_done
-PHASE_DONE = 'done'                # 1/2/3 全部放置完成
+PHASE_ALIGN = 'align'              # 锁定2号环对齐 + 旋转指令
+PHASE_PLACE = 'place'              # 升序放置 i=1→2→3 (0x31 流 + 0x42)
+PHASE_GRAB = 'grab'                # 降序抓回车上 i=3→2→1 (RAWDATA 0x33 流 + 0x42)
+PHASE_DONE = 'done'                # 全部完成
 
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
 
 
 def parse_args(argv):
-    p = argparse.ArgumentParser(description='圆环放置: SELECT_RING + CIRCLE_CENTRE')
+    p = argparse.ArgumentParser(
+        description='圆环放置+抓回: 旋转对齐 + SELECT_RING + CIRCLE_CENTRE/RAWDATA')
     p.add_argument('camera', nargs='?', type=int, default=None,
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
@@ -82,6 +85,12 @@ def parse_args(argv):
                    help='圆环最大半径px (默认: 320=90, 640=180)')
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
+    p.add_argument('--align-thresh', type=float, default=1.5,
+                   help='对齐旋转阈值(度), |yaw|<=此值不旋转直接进放置 (默认1.5)')
+    p.add_argument('--rotate-sign', type=float, default=1.0,
+                   help='旋转方向系数, 发送角度=-yaw*sign (默认1.0, 反了改-1)')
+    p.add_argument('--rotate-speed', type=int, default=50,
+                   help='旋转速度 0-255 (默认50)')
     p.add_argument('--ros', action='store_true',
                    help='发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)')
     p.add_argument('--no-ros', action='store_true',
@@ -104,7 +113,7 @@ def ros_available():
     if not os.environ.get('ROS_DISTRO'):
         return False
     try:
-        import rclpy  # noqa: F401
+        import rclpy  # noqa: F401  (探测性导入, 判断ROS环境)
         return True
     except Exception:
         return False
@@ -172,18 +181,20 @@ class RosSerialTxPublisher:
 
 
 class RingPlaceTuner:
-    """依次与 1/2/3 号圆环对齐并等待放置完成"""
+    """对齐旋转 → 升序放置 1/2/3 → 降序抓回车上"""
 
     def __init__(self, args, ros_pub=None):
         self.args = args
         self.port = args.port or ''
-        self.ring_seq = list(RING_SEQUENCE)
-        self.ring_idx = 0
-        self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
+        self.i = 1                      # 流程图变量 i: 放置 1→3 / 抓取 3→1
+        self.target_ring = 2            # ALIGN 阶段锁定 2 号环
+        self.rotate_sent = False        # 旋转指令是否已发
+        self.rotate_angle = 0.0         # 已发送的旋转角度 (未乘 sign 的 yaw)
         self.place_count = 0
+        self.grab_count = 0
         self.cc_count = 0
-        self.send_count = 0
+        self.raw_count = 0
         self.last_mm = None
         self._stream_reason = ''
         self._last_serial_scan = 0.0
@@ -263,7 +274,7 @@ class RingPlaceTuner:
                     port=self.port or '/dev/ttyUSB0', baud=115200)
                 if devs:
                     print(f'❌ 无法打开串口: {", ".join(devs)}')
-                print('⚠️  未连接串口 (可用 c/空格 键模拟 crane_done 调试)')
+                print('⚠️  未连接串口 (可用 c/空格/f 键模拟完成信号调试)')
 
         self.ros_pub = ros_pub
         self._bind_serial_callbacks()
@@ -272,6 +283,8 @@ class RingPlaceTuner:
         """串口接收事件 → ROS2 RX 日志"""
         if self.ros_pub is None:
             return
+        self.stm32.on_rotate_reached = lambda: self._pub_rx(
+            'rotate_reached (0x40) 旋转到位')
         self.stm32.on_crane_done = lambda: self._pub_rx(
             'crane_done (0x43) 塔吊动作完成')
 
@@ -335,10 +348,29 @@ class RingPlaceTuner:
                      f'ox={ox_i} oy={oy_i} ring={ring_id} '
                      f'stable={stable} (0x31)', ok)
 
+    def _send_rawdata(self, x, y, z):
+        """发 RAWDATA(0x33): 环心三维坐标(mm), 抓取回车阶段用"""
+        xi, yi, zi = clamp_int16(x), clamp_int16(y), clamp_int16(z)
+        ok = False
+        if self.stm32.is_connected:
+            self.stm32.rawdata_send(xi, yi, zi)
+            self.raw_count += 1
+            ok = True
+        self._pub_tx('RAWDATA',
+                     f'x={xi} y={yi} z={zi} ring={self.i} (0x33)', ok)
+
+    def _send_rotate(self, angle_deg):
+        """发 ROTATE(0x61): 车体旋转 angle_deg 度"""
+        ok = False
+        if self.stm32.is_connected:
+            self.stm32.car_rotate(int(angle_deg), self.args.rotate_speed)
+            ok = True
+        self._pub_tx('ROTATE', f'angle={angle_deg:.1f}° (0x61)', ok)
+
     # ---------------- 视觉 ----------------
 
     def _detect_slots(self, result):
-        """检测结果 → 固定ID跟踪 → 每环 (x,y)mm; 返回 slot_mm"""
+        """检测结果 → 固定ID跟踪 → 每环 (x,y,z)mm; 返回 slot_mm"""
         if len(result.get('centers_3', [])) == 3:
             centers = result['centers_3']
         elif len(result.get('centers_2', [])) == 2:
@@ -358,43 +390,97 @@ class RingPlaceTuner:
                 result.get('min_radius', self.args.min_radius),
             )
             if mm is not None:
-                slot_mm[t['slot_id']] = (mm[0], mm[1])
+                slot_mm[t['slot_id']] = (mm[0], mm[1], mm[2])
         return slot_mm
 
     def _target_xy(self, slot_mm):
-        """取目标环坐标, 缺失退回 2 号环; 都缺失返回 (None, None)"""
+        """取目标环坐标(x,y), 缺失退回 2 号环; 都缺失返回 (None, None)"""
         for rid in (self.target_ring, 2):
             if rid in slot_mm:
-                return slot_mm[rid]
+                x, y, _ = slot_mm[rid]
+                return x, y
         return None, None
 
     # ---------------- 阶段 ----------------
 
     def step_align(self, result):
-        """对齐目标环: 每帧发 CIRCLE_CENTRE 数据流, 等 crane_done"""
+        """ALIGN: 锁定2号环流式发 CIRCLE_CENTRE; 稳定后按车体偏差(yaw)发旋转"""
+        slot_mm = self._detect_slots(result)
+        stable = 1 if result.get('stable') else 0
+        yaw = result.get('yaw_angle', 0.0) or 0.0
+
+        valid = [r for r in (1, 2, 3) if r in slot_mm]
+        for rid in valid:
+            rx, ry, _ = slot_mm[rid]
+            self._send_circle_centre(rx, ry, rid, stable)
+        # 2号环缺失 → 退回可用坐标以 ring_id=2 发送 (对齐参考)
+        if 2 not in valid:
+            rx, ry = self._target_xy(slot_mm)
+            if rx is not None:
+                self._send_circle_centre(rx, ry, 2, stable)
+
+        tx, ty = self._target_xy(slot_mm)
+        if tx is not None:
+            self.last_mm = (tx, ty)
+
+        if not self.rotate_sent:
+            self._stream_reason = (f'align ring2: vis={valid} '
+                                   f'stable={stable} yaw={yaw:.1f}°')
+            if not result.get('stable') or len(valid) < 2:
+                return
+            if abs(yaw) <= self.args.align_thresh:
+                print(f'✅ 车体偏差 {yaw:.1f}° ≤ {self.args.align_thresh}°, '
+                      f'无需旋转, 直接放置')
+                self._enter_place()
+                return
+            cmd = -yaw * self.args.rotate_sign
+            print(f'🔄 车体偏差 {yaw:.1f}° (正=右偏), '
+                  f'发旋转指令 {cmd:.1f}°')
+            self._send_rotate(cmd)
+            self.rotate_sent = True
+            self.rotate_angle = yaw
+            return
+
+        # 已发旋转: 等 0x40(旋转到位) 或 0x43(流程图约定) 任一到达
+        self._stream_reason = (f'rotate {self.rotate_angle:.1f}° sent, '
+                               'waiting 0x40/0x43...')
+        if self.stm32.is_rotate_reached or self.stm32.is_crane_done:
+            src = ('0x40 rotate_reached' if self.stm32.is_rotate_reached
+                   else '0x43 crane_done')
+            print(f'✅ 收到 {src}, 对齐完成')
+            self._enter_place()
+
+    def _enter_place(self):
+        """对齐完成 → 放置阶段, i=1"""
+        self.stm32.is_rotate_reached = False
+        self.stm32.is_crane_done = False
+        self.phase = PHASE_PLACE
+        self.i = 1
+        self._switch_ring(1)
+        self._stream_reason = 'place ring1: CC stream'
+        print('➡️  开始放置: 环1, 发 SELECT_RING(1)')
+
+    def step_place(self, result):
+        """PLACE: 放置 i 号环 (升序), 流式发 CIRCLE_CENTRE, 等 crane_done"""
         slot_mm = self._detect_slots(result)
         stable = 1 if result.get('stable') else 0
 
         valid = [r for r in (1, 2, 3) if r in slot_mm]
         for rid in valid:
-            rx, ry = slot_mm[rid]
+            rx, ry, _ = slot_mm[rid]
             self._send_circle_centre(rx, ry, rid, stable)
-
-        # 目标环缺失 → 退回 2 号环坐标发送 (与 task_manager 一致)
-        if self.target_ring not in valid:
+        # 目标环缺失 → 退回2号环坐标, 以目标环号发送 (与 task_manager 一致)
+        if self.i not in valid:
             rx, ry = self._target_xy(slot_mm)
             if rx is not None:
-                self._send_circle_centre(rx, ry, self.target_ring, stable)
-                self._stream_reason = (
-                    f'ring{self.target_ring} 缺失, 退回2号环 '
-                    f'vis={valid} stable={stable}')
+                self._send_circle_centre(rx, ry, self.i, stable)
+                self._stream_reason = (f'ring{self.i} 缺失, 退回2号环 '
+                                       f'vis={valid} stable={stable}')
             else:
-                self._stream_reason = (
-                    f'waiting ring{self.target_ring} visible...')
+                self._stream_reason = f'waiting ring{self.i} visible...'
         else:
-            self._stream_reason = (
-                f'ring{self.target_ring} align: '
-                f'vis={valid} stable={stable}')
+            self._stream_reason = (f'place ring{self.i}: CC '
+                                   f'vis={valid} stable={stable}')
 
         tx, ty = self._target_xy(slot_mm)
         if tx is not None:
@@ -404,37 +490,103 @@ class RingPlaceTuner:
             self._on_place_done()
 
     def _on_place_done(self):
-        """收到 crane_done: 当前环完成, 切下一个环 (或 DONE)"""
+        """收到 crane_done: 环{i}放置完成 → i++; i>3 转 GRAB(i=3)"""
         self.stm32.is_crane_done = False
         self.place_count += 1
-        print(f'✅ 环{self.target_ring} 放置完成 (#{self.place_count})')
+        print(f'✅ 环{self.i} 放置完成 (#{self.place_count})')
 
-        self.ring_idx += 1
-        if self.ring_idx >= len(self.ring_seq):
-            self.phase = PHASE_DONE
-            self._stream_reason = 'all rings done'
-            print('🎉 1/2/3 号圆环全部放置完成')
+        self.i += 1
+        if self.i > 3:
+            # 三个环放完 → 抓回车上, 从环3开始 (放置时已 SELECT_RING(3), 不重发)
+            self.i = 3
+            self.phase = PHASE_GRAB
+            self._switch_ring(self.i, send_select=False)
+            self._stream_reason = f'grab ring{self.i}: RAWDATA stream'
+            print(f'➡️  三环放完, 抓取回车: 环{self.i} (继续发 RAWDATA 坐标)')
             return
 
-        self.target_ring = self.ring_seq[self.ring_idx]
+        self._switch_ring(self.i)
+        self._stream_reason = f'place ring{self.i}: CC stream'
+        print(f'➡️  放置环{self.i}: 发 SELECT_RING({self.i})')
+
+    def step_grab(self, result):
+        """GRAB: 抓取 i 号环回车上 (降序), 流式发 RAWDATA, 等 crane_done"""
+        slot_mm = self._detect_slots(result)
+
+        if self.i in slot_mm:
+            x, y, z = slot_mm[self.i]
+            self._send_rawdata(x, y, z)
+            self.last_mm = (x, y)
+            self._stream_reason = (f'grab ring{self.i}: RAWDATA '
+                                   f'({x:.0f},{y:.0f},{z:.0f})mm')
+        else:
+            # 抓取阶段不退回其他环坐标, 防止抓错
+            self._stream_reason = f'waiting ring{self.i} visible...'
+
+        if self.stm32.is_crane_done:
+            self._on_grab_done()
+
+    def _on_grab_done(self):
+        """收到 crane_done: 环{i}抓回完成 → i-- 并发 SELECT_RING(i); i<1 结束"""
+        self.stm32.is_crane_done = False
+        self.grab_count += 1
+        print(f'✅ 环{self.i} 抓取回车完成 (#{self.grab_count})')
+
+        self.i -= 1
+        if self.i < 1:
+            self.phase = PHASE_DONE
+            self._stream_reason = 'all rings done'
+            print('🎉 三个环放置 + 抓取回车全部完成')
+            return
+
+        self._switch_ring(self.i)
+        self._stream_reason = f'grab ring{self.i}: RAWDATA stream'
+        print(f'➡️  抓取环{self.i}: 发 SELECT_RING({self.i})')
+
+    def _switch_ring(self, ring, send_select=True):
+        """切换目标环: 重置稳定/跟踪状态, 可选发 SELECT_RING"""
+        self.target_ring = ring
         self.stm32.is_crane_done = False
         self.detector.reset_stability()
         self.slot_tracker.reset()
-        self._send_select_ring(self.target_ring)
-        self._stream_reason = f'switch to ring{self.target_ring}'
-        print(f'➡️  切换到环{self.target_ring}, 发 SELECT_RING')
+        if send_select:
+            self._send_select_ring(ring)
 
     def restart(self):
-        """从 1 号环重新开始"""
-        self.ring_idx = 0
-        self.target_ring = self.ring_seq[0]
+        """重新开始: 回对齐阶段"""
         self.phase = PHASE_ALIGN
+        self.i = 1
+        self.target_ring = 2
+        self.rotate_sent = False
+        self.rotate_angle = 0.0
+        self.place_count = 0
+        self.grab_count = 0
         self.stm32.is_crane_done = False
+        self.stm32.is_rotate_reached = False
         self.detector.reset_stability()
         self.slot_tracker.reset()
-        self._send_select_ring(self.target_ring)
-        self._stream_reason = f'restart: ring{self.target_ring}'
-        print('🔄 重新开始: 环1')
+        self._stream_reason = 'restart: align ring2'
+        print('🔄 重新开始: 对齐2号环')
+
+    def _force_step(self):
+        """c/空格/f: 模拟当前阶段等待的事件, 强制推进 (调试用)"""
+        if self.phase == PHASE_ALIGN:
+            if self.rotate_sent:
+                print('🔧 模拟收到旋转完成 (0x40/0x43)')
+                self._pub_rx('rotate done [按键模拟]')
+            else:
+                print('🔧 跳过旋转对齐')
+            self._enter_place()
+        elif self.phase == PHASE_PLACE:
+            print('🔧 模拟收到 crane_done (放置完成)')
+            self._pub_rx('crane_done (0x43) [按键模拟]')
+            self._on_place_done()
+        elif self.phase == PHASE_GRAB:
+            print('🔧 模拟收到 crane_done (抓取完成)')
+            self._pub_rx('crane_done (0x43) [按键模拟]')
+            self._on_grab_done()
+        else:
+            print('⚠️  已全部完成, 按 r 重新开始')
 
     # ---------------- 绘制 ----------------
 
@@ -443,10 +595,10 @@ class RingPlaceTuner:
         self.detector.draw_overlay(display, result)
 
         cv2.putText(display,
-                    f'[PLACE] ring={self.target_ring}/3 '
-                    f'phase={self.phase} done={self.place_count}',
+                    f'[{self.phase.upper()}] i={self.i}/3 '
+                    f'placed={self.place_count} grabbed={self.grab_count}',
                     (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                    SLOT_COLORS.get(self.target_ring, (255, 255, 255)), 2)
+                    SLOT_COLORS.get(self.i, (255, 255, 255)), 2)
 
         if self._stream_reason:
             cv2.putText(display, self._stream_reason, (10, 46),
@@ -461,8 +613,8 @@ class RingPlaceTuner:
 
         ser = 'serial:ON' if self.stm32.is_connected else 'serial:OFF'
         cv2.putText(display,
-                    f'{ser} CC={self.cc_count} placed={self.place_count}',
-                    (self.width - 250, 18),
+                    f'{ser} CC={self.cc_count} RAW={self.raw_count}',
+                    (self.width - 280, 18),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
         return display
 
@@ -470,14 +622,12 @@ class RingPlaceTuner:
 
     def run(self):
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
-        print(f'✅ 圆环序列: {self.ring_seq} '
-              f'(radius {self.args.min_radius}-{self.args.max_radius})')
-        print('✅ 只发 SELECT_RING + CIRCLE_CENTRE, 移动由下位机自行处理')
-        print('等 crane_done 切下一环, 按 q 退出')
+        print('✅ 流程: 对齐2号环+旋转(0x61) → 升序放置1/2/3 (0x31流+0x42)')
+        print('        → 降序抓回车3/2/1 (RAWDATA 0x33流+0x42) → 结束')
+        print('按 q 退出, c/空格/f 强制推进, r 重新开始')
         print('-' * 60)
 
-        self._send_select_ring(self.target_ring)
-        self._stream_reason = f'ring{self.target_ring} align'
+        self._stream_reason = 'align ring2'
 
         fail = 0
         while True:
@@ -495,10 +645,14 @@ class RingPlaceTuner:
             result = self.detector.process_frame(frame)
             if self.phase == PHASE_ALIGN:
                 self.step_align(result)
+            elif self.phase == PHASE_PLACE:
+                self.step_place(result)
+            elif self.phase == PHASE_GRAB:
+                self.step_grab(result)
             # PHASE_DONE: 不动作, 等按键/退出
 
             display = self.draw(frame, result)
-            cv2.imshow('Ring Place (SELECT_RING + CIRCLE_CENTRE)', display)
+            cv2.imshow('Ring Place + Grab (SELECT_RING + CC/RAWDATA)', display)
 
             key = cv2.waitKey(1) & 0xFF
             if key == ord('q'):
@@ -511,11 +665,8 @@ class RingPlaceTuner:
                 print(f'✅ 截图已保存: {path}')
             elif key == ord('r'):
                 self.restart()
-            elif key in (ord('c'), ord(' ')):
-                if self.phase == PHASE_ALIGN:
-                    print('🔧 模拟收到 crane_done')
-                    self._pub_rx('crane_done (0x43) [按键模拟]')
-                    self._on_place_done()
+            elif key in (ord('c'), ord(' '), ord('f')):
+                self._force_step()
 
         self.cap.release()
         cv2.destroyAllWindows()
