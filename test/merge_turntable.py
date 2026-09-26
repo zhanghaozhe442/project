@@ -11,8 +11,8 @@
                持续发送目标色 RAWDATA(0x33) 坐标, 动也一直发;
                
   3) SETTLE  : 抓取阶段 (微调完成车已停, 可以判断转盘动静)
-               等转盘由动到静 settle 后, 取当帧画面最近的物块颜色,
-               按 颜色->环位 映射连发 SELECT_RING(0x42) xN 次
+               等转盘由动到静 settle 后, 取当帧画面中最靠下(v 最大)的物块
+               颜色, 按 颜色->环位 映射连发 SELECT_RING(0x42) xN 次
                (防丢包), 进 CRANE_WAIT
   4) CRANE_WAIT : 等 crane_done(0x43)。收到后直接回 SETTLE 等转盘停稳,
                继续发 SELECT_RING 抓下一块 (不从头再来)
@@ -614,9 +614,30 @@ class MergeTurntable:
             return None
         return self._mat_xyz(mat)
 
-    def _pick_nearest_mat(self, frame):
-        """取画面中离预设抓取点最近的物料
+    def _pick_bottom_from(self, mats):
+        """从检测结果列表中取位置最靠下(v 最大)者
 
+        :return: (mat, xyz) 或 (None, None)
+        """
+        best = None
+        best_xyz = None
+        best_v = None
+        for m in mats:
+            xyz = self._mat_xyz(m)
+            if xyz is None:
+                continue
+            v = m['cy']
+            if best_v is None or v > best_v:
+                best = m
+                best_xyz = xyz
+                best_v = v
+        return best, best_xyz
+
+    def _pick_bottom_mat(self, frame):
+        """取画面中位置最靠下(v 最大)的物料
+
+        "最靠下" 用检测框中心的像素 v 坐标 (mat['cy']) 度量: v 越大越靠近
+        画面下方, 即取 v 最大者。
         颜色判定以当帧实拍为准, 不依赖 TUNE 缓存的目标色。
         :return: (mat, xyz) 或 (None, None); 受 --only-target 过滤约束
         """
@@ -624,20 +645,7 @@ class MergeTurntable:
         if self.args.only_target:
             mats = [m for m in mats
                     if m['color_id'] == self.target_color]
-
-        best = None
-        best_xyz = None
-        best_d = None
-        for m in mats:
-            xyz = self._mat_xyz(m)
-            if xyz is None:
-                continue
-            d = xyz[0] ** 2 + xyz[1] ** 2
-            if best_d is None or d < best_d:
-                best = m
-                best_xyz = xyz
-                best_d = d
-        return best, best_xyz
+        return self._pick_bottom_from(mats)
 
     # ---------------- 各阶段 ----------------
 
@@ -671,7 +679,7 @@ class MergeTurntable:
         """TUNE: 微调阶段, 持续发 RAWDATA, 任意物料进死区即自动抓取
 
         不分顺序: 不指定目标色/抓取顺序, 画面中任一物料 (x,y) 连续
-        dz_frames 帧处于预设死区 -> 进 SETTLE 抓取 (取离预设点最近者)。
+        dz_frames 帧处于预设死区 -> 进 SETTLE 抓取 (取画面最靠下者)。
         """
         # 微调期间车在动, 转盘检测结果不可信, 只更新显示不参与判断
         self.tt.update(frame)
@@ -687,8 +695,8 @@ class MergeTurntable:
         #         mats = [m for m in mats
         #                 if m['color_id'] == self.target_color]
 
-        # 不分顺序: 选离预设抓取点最近的物料作为当前目标, 只发它的坐标
-        best, best_xyz = self._pick_nearest_mat(frame)
+        # 不分顺序: 选画面中最靠下(v 最大)的物料作为当前目标, 只发它的坐标
+        best, best_xyz = self._pick_bottom_mat(frame)
 
         if best is None:
             if self._dz_count:
@@ -796,8 +804,9 @@ class MergeTurntable:
         #     print(f'✅ 转盘停稳 -> SELECT_RING {rings} x{SELECT_RING_REPEAT}')
 
         # 颜色以当帧实拍为准: crane_done 后直接回 SETTLE 不再经过 TUNE,
-        # 若沿用 TUNE 缓存的 _cur_target_color, 每轮都会发同一个环位
-        best, _ = self._pick_nearest_mat(frame)
+        # 若沿用 TUNE 缓存的 _cur_target_color, 每轮都会发同一个环位。
+        # 选块准则与 TUNE 一致: 取画面中最靠下(v 最大)者
+        best, _ = self._pick_bottom_mat(frame)
         if best is None:
             self._stream_reason = 'settled, no material visible...'
             return
@@ -911,30 +920,21 @@ class MergeTurntable:
           黄点     = 当前检测框中心的原始坐标投影
           黄箭头   = 两者偏差, 越长说明滤波滞后越大
         WAIT (无平滑值, 尚未发送):
-          黄点 + 数值 = 最近物块的原始坐标预览 (提示将追哪个块)
+          黄点 + 数值 = 最靠下物块的原始坐标预览 (提示将追哪个块)
         """
         WAIT_BGR = (0, 255, 255)        # 黄
         SMOOTH_BGR = (255, 0, 255)      # 洋红: 滤波后 (发送值)
         RAW_BGR = (0, 255, 255)         # 黄: 原始 (检测值)
 
-        # ---- WAIT 预览: 尚未发送, 显示最近物块的原始坐标 ----
+        # ---- WAIT 预览: 尚未发送, 显示最靠下物块的原始坐标 ----
         if self._xyz_smooth is None:
             if self.args.smooth_alpha >= 1.0 or not mats:
                 return
-            # 取离原点最近的物块作为预览 (与 TUNE 选目标逻辑一致)
-            preview = None
-            preview_d = None
-            for m in mats:
-                xyz = self._mat_xyz(m)
-                if xyz is None:
-                    continue
-                d = xyz[0] ** 2 + xyz[1] ** 2
-                if preview_d is None or d < preview_d:
-                    preview = (m, xyz)
-                    preview_d = d
-            if preview is None:
+            # 取画面最靠下的物块作为预览 (与 TUNE/SETTLE 选目标逻辑一致)
+            m, xyz = self._pick_bottom_from(mats)
+            if m is None or xyz is None:
                 return
-            m, (px, py, pz) = preview
+            px, py, pz = xyz
             pt = self._mm_to_pixel(px, py, pz)
             if pt is None:
                 return
@@ -1069,7 +1069,7 @@ class MergeTurntable:
             # 画面无物料时退回 TUNE 缓存色, 保证 f 键仍能推进状态
             color = self._cur_target_color
             if frame is not None:
-                best, _ = self._pick_nearest_mat(frame)
+                best, _ = self._pick_bottom_mat(frame)
                 if best is not None:
                     color = best['color_id']
                     self._cur_target_color = color
