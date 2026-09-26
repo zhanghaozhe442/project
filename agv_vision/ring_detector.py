@@ -556,12 +556,14 @@ class RingDetector:
         """获取锁定的稳定圆心位置"""
         return self._locked_center, self._locked_radius
 
-    def draw_overlay(self, frame, result):
+    def draw_overlay(self, frame, result, labels=None):
         """
         在帧上绘制检测结果
 
         :param frame: 要绘制的图像(会被原地修改)
         :param result: process_frame()返回的结果字典
+        :param labels: 各环实际代号列表 (按x从左到右, 与centers_3/centers_2
+                       对应; 未提供或长度不符时退回 L/C/R 标注)
         """
         # 绘制准心
         cv2.line(frame,
@@ -604,8 +606,9 @@ class RingDetector:
             for i, (px, py) in enumerate(centers_3):
                 ix, iy = int(px), int(py)
                 cv2.circle(frame, (ix, iy), 5, ring_colors_draw[i], -1)
-                # 标签 (L/C/R)
-                label = ['L', 'C', 'R'][i]
+                # 标签: 实际环号代号 (未提供或长度不符时退回 L/C/R)
+                label = (labels[i] if labels and len(labels) == 3
+                         else ['L', 'C', 'R'][i])
                 cv2.putText(frame, label, (ix + 8, iy - 5),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4,
                             ring_colors_draw[i], 1)
@@ -634,7 +637,9 @@ class RingDetector:
             for i, (px, py) in enumerate(centers_2):
                 ix, iy = int(px), int(py)
                 cv2.circle(frame, (ix, iy), 5, ring_colors_draw[i], -1)
-                label = ['L', 'R'][i]
+                # 标签: 实际环号代号 (未提供或长度不符时退回 L/R)
+                label = (labels[i] if labels and len(labels) == 2
+                         else ['L', 'R'][i])
                 cv2.putText(frame, label, (ix + 8, iy - 5),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.4,
                             ring_colors_draw[i], 1)

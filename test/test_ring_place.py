@@ -3,12 +3,17 @@
 
 流程 (一次只对一号环, 帧格式见 serial_protocol.py):
   1) 摄像头实时检测圆环, 跟踪出物理环号 1/2/3
-  2) 每帧把当前目标环的圆心偏移发 CIRCLE_CENTRE(0x31) 数据流
-     (目标环不可见时退回 2 号环坐标; 都不可见则不发, 继续等)
-  3) 收到 crane_done(0x43) → 切 2 号环, 再发坐标
-  4) 3 号环也 crane_done → DONE
+  2) 每帧把 (目标环心 - 死区中心) 的偏移发 CIRCLE_CENTRE(0x31) 数据流
+     (下位机把该偏移趋零 -> 环心停在死区中心;
+      目标环不可见时退回 2 号环坐标; 都不可见则不发, 继续等)
+  3) 目标环心连续 --dz-frames 帧落在死区矩形内
+     (死区中心 --dz-center X Y mm 反投影到像素; 尺寸 --dz-size 长 宽 px,
+      默认 12x6, 也可直接改代码顶部 DZ_SIZE_PX)
+     -> 发 SELECT_RING(0x42) 触发放置 (下位机以 SELECT_RING 为放置触发)
+  4) 收到 crane_done(0x43) → 切下一环, 重复 2)~4)
+  5) 3 号环也 crane_done → DONE
 
-本脚本只发 CIRCLE_CENTRE(+(可选)SELECT_RING), 不发 MOVE;
+本脚本只发 CIRCLE_CENTRE(+SELECT_RING), 不发 MOVE;
 实际对准/移动/抓放由下位机自行完成。
 
 用法:
@@ -16,6 +21,13 @@
     python test/test_ring_place.py /dev/ttyUSB0
     python test/test_ring_place.py --camera 0 --res 640 --port /dev/ttyUSB0
     python test/test_ring_place.py --timeout 60
+    python test/test_ring_place.py --dz-size 16 8 --dz-frames 10
+    python test/test_ring_place.py --dz-center -20 -30 --dz-size 16 8
+    python test/test_ring_place.py --ros   # 串口收发记录发到ROS话题
+
+调试 (另开终端):
+    ros2 topic echo /ring_place/serial_log
+    每帧只发 1 条 CIRCLE_CENTRE (单环中心), TX 消息带 ring/x/y/dz 计数可核对
 
 按键:
     q        退出
@@ -60,6 +72,10 @@ SERIAL_RESCAN_INTERVAL = 2.0
 SELECT_RING_REPEAT = 10
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
 
+# 死区矩形尺寸 (像素): (长x, 宽y) —— 目标环心像素须落在此矩形内
+# 可直接改这里, 或运行时用 --dz-size LEN WID 覆盖
+DZ_SIZE_PX = (6.0, 4.0)
+
 PHASE_ALIGN = 'align'
 PHASE_DONE = 'done'
 
@@ -76,13 +92,30 @@ def parse_args(argv):
     p.add_argument('--res', type=int, choices=(320, 640), default=640,
                    help='分辨率 (默认640)')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='单环等待 crane_done 超时秒数, 0=不限 (默认0)')
+                   help='发出 SELECT_RING 后等待 crane_done 的超时秒数, '
+                        '0=不限 (默认0)')
+    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0, -50.0],
+                   metavar=('X', 'Y'),
+                   help='死区中心 mm (默认 %(default)s)')
+    p.add_argument('--dz-size', type=float, nargs=2, default=list(DZ_SIZE_PX),
+                   metavar=('LEN', 'WID'),
+                   help='死区矩形尺寸px (默认 %(default)s): '
+                        '目标环心像素须落在 长LENx宽WID 矩形内')
+    p.add_argument('--dz-frames', type=int, default=3,
+                   help='目标环心连续停留在死区内的帧数才发 SELECT_RING '
+                        '(默认3)')
     p.add_argument('--min-radius', type=int, default=None,
                    help='圆环最小半径px (默认: 320=12, 640=20)')
     p.add_argument('--max-radius', type=int, default=None,
                    help='圆环最大半径px (默认: 320=90, 640=180)')
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
+    p.add_argument('--ros', action='store_true',
+                   help='发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)')
+    p.add_argument('--no-ros', action='store_true',
+                   help='禁用ROS2话题发布')
+    p.add_argument('--ros-topic', default='/ring_place/serial_log',
+                   help='ROS2话题名 (默认 /ring_place/serial_log)')
     args = p.parse_args(argv)
     args.port = args.port or args.port_opt
     scale = args.res / 640.0
@@ -131,11 +164,78 @@ def connect_serial(port):
     return proto
 
 
+def ros_available():
+    """检测当前 shell 是否已 source ROS2 环境 (rclpy 可导入)"""
+    if not os.environ.get('ROS_DISTRO'):
+        return False
+    try:
+        import rclpy  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class RosSerialTxPublisher:
+    """把串口收发记录发布为 ROS2 话题 (可选)
+
+    默认话题: /ring_place/serial_log  (std_msgs/String)
+      TX ...  上位机→STM32 (CIRCLE_CENTRE 环心 / SELECT_RING)
+      RX ...  STM32→上位机 (crane_done / 其他原始帧)
+    """
+
+    def __init__(self, topic='/ring_place/serial_log'):
+        import rclpy
+        import rclpy.node
+        from rclpy.executors import SingleThreadedExecutor
+        from std_msgs.msg import String
+
+        rclpy.init(args=[])
+        self._rclpy = rclpy
+        self._t0 = time.time()
+        self._count = 0
+        self._String = String
+        self._node = rclpy.node.Node(f'ring_place_serial_log_{os.getpid()}')
+        self._pub = self._node.create_publisher(String, topic, 10)
+        self._executor = SingleThreadedExecutor(
+            context=self._node.context)
+        self._executor.add_node(self._node)
+        import threading
+        self._spin_thread = threading.Thread(
+            target=self._executor.spin, daemon=True)
+        self._spin_thread.start()
+
+    def publish(self, text):
+        try:
+            msg = self._String()
+            dt = time.time() - self._t0
+            msg.data = f'[{dt:7.2f}s #{self._count}] {text}'
+            self._pub.publish(msg)
+            self._count += 1
+        except Exception as e:
+            print(f'⚠️  ROS2 话题发布失败: {e}')
+
+    def shutdown(self):
+        try:
+            self._executor.shutdown()
+        except Exception:
+            pass
+        try:
+            self._node.destroy_node()
+        except Exception:
+            pass
+        try:
+            if self._rclpy.ok():
+                self._rclpy.shutdown()
+        except Exception:
+            pass
+
+
 class RingPlaceTest:
     """摄像头检测圆环 → 依次发 1/2/3 坐标 → 等 crane_done"""
 
-    def __init__(self, args):
+    def __init__(self, args, ros_pub=None):
         self.args = args
+        self.ros_pub = ros_pub
         self.ring_seq = list(RING_SEQUENCE)
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
@@ -146,6 +246,17 @@ class RingPlaceTest:
         self._send_t0 = None
         self._reason = ''
         self._last_serial_scan = 0.0
+        # 各槽位像素位置/代号 (绘制用: 实际代号标签 + 到死区中心偏移线)
+        self._slot_px = {}
+        self._slot_labels = []
+
+        # 死区判定: 目标环心连续 N 帧落在死区矩形内才发 SELECT_RING
+        # 死区中心可调 (--dz-center), 尺寸为像素矩形 (--dz-size / DZ_SIZE_PX)
+        self.dz_center = (float(args.dz_center[0]), float(args.dz_center[1]))
+        self.dz_size = (float(args.dz_size[0]), float(args.dz_size[1]))
+        self.dz_frames_required = max(1, args.dz_frames)
+        self._dz_count = 0
+        self._select_sent = False
 
         self.cap, self.cam_idx = open_camera(args.camera)
         if self.cap is None:
@@ -182,20 +293,35 @@ class RingPlaceTest:
         )
 
         self.stm32 = connect_serial(args.port)
+        self.stm32.on_rx_data = self._on_rx
 
     # ---------------- 发送 ----------------
+
+    def _ros_log(self, text):
+        """串口收发记录 -> ROS话题 (未启用则忽略)"""
+        if self.ros_pub is not None:
+            self.ros_pub.publish(text)
+
+    def _on_rx(self, name, raw):
+        """每收到一帧下位机数据 -> ROS话题记录"""
+        self._ros_log(f'RX {name} {bytes(raw).hex(" ")}')
 
     def _send_select_ring(self, ring_id):
         if self.stm32.is_connected:
             for _ in range(SELECT_RING_REPEAT):
                 self.stm32.select_ring(int(ring_id))
+            self._ros_log(f'TX SELECT_RING ring={ring_id} '
+                          f'x{SELECT_RING_REPEAT}')
 
-    def _send_circle_centre(self, ox, oy, ring_id, stable):
+    def _send_circle_centre(self, ox, oy, ring_id, stable, detail=''):
+        # 每帧最多调用一次 -> 每帧只发 1 条 CIRCLE_CENTRE (单环中心)
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
         if self.stm32.is_connected:
             self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id),
                                           int(stable))
             self.cc_count += 1
+            self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
+                          f'({ox_i},{oy_i})mm stable={stable} {detail}')
             return True
         return False
 
@@ -214,7 +340,12 @@ class RingPlaceTest:
         dets = [{'cx': float(c[0]), 'cy': float(c[1])} for c in centers]
         tracked = self.slot_tracker.update(dets)
         slot_mm = {}
+        # 槽位像素位置 + 实际代号 (x从左到右, 与 centers_3/centers_2 同序)
+        self._slot_px = {}
+        self._slot_labels = [str(t['slot_id']) for t in tracked]
         for t in tracked:
+            self._slot_px[t['slot_id']] = (int(round(t['cx'])),
+                                           int(round(t['cy'])))
             mm = self.converter.ring_offset_to_mm(
                 t['cx'] - self.detector.center_x,
                 t['cy'] - self.detector.center_y,
@@ -230,6 +361,17 @@ class RingPlaceTest:
                 return slot_mm[rid]
         return None, None
 
+    def _in_deadzone_px(self, result):
+        """目标环心像素是否落在死区矩形内 (DZ_SIZE_PX / --dz-size)"""
+        p = self._slot_px.get(self.target_ring)
+        d = self._dz_center_px(result)
+        if p is None or d is None:
+            return False
+        half_w = self.dz_size[0] / 2.0
+        half_h = self.dz_size[1] / 2.0
+        return (abs(p[0] - d[0]) <= half_w
+                and abs(p[1] - d[1]) <= half_h)
+
     # ---------------- 阶段 ----------------
 
     def step_align(self, result, slot_mm):
@@ -239,18 +381,44 @@ class RingPlaceTest:
         tx, ty = self._target_xy(slot_mm)
         if tx is not None:
             self.last_mm = (tx, ty)
-            self._send_circle_centre(tx, ty, self.target_ring, stable)
-            if self._send_t0 is None:
-                self._send_t0 = time.time()
+            # 发 (环心 - 死区中心): 下位机把 CIRCLE_CENTRE 坐标趋零,
+            # 环心才会停在死区中心; 发原始准心偏移则永远停在准心,
+            # --dz-center 只会改变画面框而不影响停车点
+            sx = tx - self.dz_center[0]
+            sy = ty - self.dz_center[1]
+            self._send_circle_centre(
+                sx, sy, self.target_ring, stable,
+                detail=f'visible={valid} dz={self._dz_count}'
+                       f'/{self.dz_frames_required} '
+                       f'raw=({tx:.0f},{ty:.0f})')
             if self.target_ring in valid:
-                self._reason = f'ring{self.target_ring} send ({tx:.1f},{ty:.1f})mm'
+                self._reason = (f'ring{self.target_ring} send '
+                                f'({sx:.1f},{sy:.1f})mm '
+                                f'raw({tx:.0f},{ty:.0f})')
             else:
                 self._reason = (f'ring{self.target_ring} 缺失, 退回2号环 '
-                                f'({tx:.1f},{ty:.1f})mm')
+                                f'({sx:.1f},{sy:.1f})mm')
         else:
             self._reason = f'waiting ring{self.target_ring} visible...'
 
+        # 死区计数: 仅目标环本人可见时判定 (退回2号环坐标不计)
+        if self.target_ring in valid and self._in_deadzone_px(result):
+            self._dz_count += 1
+        else:
+            self._dz_count = 0
+
+        # 目标环心连续 N 帧停在死区矩形内 -> 发 SELECT_RING
+        # (下位机以 SELECT_RING 触发放置, 故必须确认真的对准了才发)
+        if not self._select_sent and self._dz_count >= self.dz_frames_required:
+            self._send_select_ring(self.target_ring)
+            self._select_sent = True
+            self._send_t0 = time.time()
+            print(f'✅ 环{self.target_ring} 环心连续 {self._dz_count} 帧在死区 '
+                  f'{self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px '
+                  f'({tx:.1f},{ty:.1f})mm -> SELECT_RING x{SELECT_RING_REPEAT}')
+
         if self.stm32.is_crane_done:
+            self._ros_log(f'RX crane_done -> ring{self.target_ring} done')
             self._on_place_done()
             return
 
@@ -272,12 +440,14 @@ class RingPlaceTest:
             return
 
         self.target_ring = self.ring_seq[self.ring_idx]
+        self._ros_log(f'target -> ring{self.target_ring}')
         self.detector.reset_stability()
-        self.slot_tracker.reset()
-        self._send_select_ring(self.target_ring)
+        self._dz_count = 0
+        self._select_sent = False
         self._send_t0 = None
         self._reason = f'switch to ring{self.target_ring}'
-        print(f'➡️  切换到环{self.target_ring}')
+        print(f'➡️  切换到环{self.target_ring} '
+              f'(等环心连续{self.dz_frames_required}帧进死区后发 SELECT_RING)')
 
     def restart(self):
         self.ring_idx = 0
@@ -286,10 +456,12 @@ class RingPlaceTest:
         self.stm32.is_crane_done = False
         self.detector.reset_stability()
         self.slot_tracker.reset()
-        self._send_select_ring(self.target_ring)
+        self._dz_count = 0
+        self._select_sent = False
         self._send_t0 = None
         self._reason = 'restart: ring1'
-        print('🔄 重新开始: 环1')
+        print('🔄 重新开始: 环1 (等环心连续'
+              f'{self.dz_frames_required}帧进死区后发 SELECT_RING)')
 
     # ---------------- 串口自动重连 ----------------
 
@@ -317,9 +489,57 @@ class RingPlaceTest:
 
     # ---------------- 绘制 ----------------
 
+    def _dz_center_px(self, result):
+        """死区中心像素位置 (当前帧内圈半径估深度, 把 mm 反投影回像素)"""
+        min_r = result.get('min_radius') or 0.0
+        if min_r < 1.0:
+            return None
+        z = self.converter.estimate_depth(min_r * 2.0,
+                                          self.converter.ring_diameter_mm)
+        if z <= 0:
+            return None
+        return (self.detector.center_x
+                + self.dz_center[0] * self.converter.fx / z,
+                self.detector.center_y
+                + self.dz_center[1] * self.converter.fy / z,
+                z)
+
+    def _draw_deadzone(self, display, result, slot_mm):
+        """死区框 + 目标环实际位置到死区中心的偏移线"""
+
+        d = self._dz_center_px(result)
+        if d is None:
+            return
+        px, py = d[0], d[1]
+        half_w = int(round(self.dz_size[0] / 2.0))
+        half_h = int(round(self.dz_size[1] / 2.0))
+        dz_color = (0, 255, 0) if self._select_sent else (0, 140, 255)
+        cv2.rectangle(display,
+                        (int(px - half_w), int(py - half_h)),
+                        (int(px + half_w), int(py + half_h)), dz_color, 1)
+        cv2.drawMarker(display, (int(px), int(py)), dz_color,
+                        cv2.MARKER_CROSS, 12, 2)
+
+        # 只画目标环
+        rid = self.target_ring
+        if rid not in slot_mm:
+            return
+        p = self._slot_px.get(rid)
+        if p is None:
+            return
+        xmm, ymm = slot_mm[rid]
+        cv2.line(display, p, (int(px), int(py)), SLOT_COLORS[rid], 1)
+        off = (xmm - self.dz_center[0], ymm - self.dz_center[1])
+        mid = (int((p[0] + px) / 2), int((p[1] + py) / 2) - 4)
+        cv2.putText(display, f'{rid}:({off[0]:+.0f},{off[1]:+.0f})mm',
+                    mid, cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                    SLOT_COLORS[rid], 1)
+
     def draw(self, frame, result, slot_mm):
         display = frame.copy()
-        self.detector.draw_overlay(display, result)
+        self.detector.draw_overlay(display, result,
+                                   labels=self._slot_labels or None)
+        self._draw_deadzone(display, result, slot_mm)
 
         cv2.putText(display,
                     f'[PLACE] ring={self.target_ring}/3 '
@@ -338,6 +558,15 @@ class RingPlaceTest:
             cv2.putText(display, self._reason, (10, 46 + 3 * 20),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
+        dz_txt = (f'dz {self._dz_count}/{self.dz_frames_required} '
+                  f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
+                  f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px')
+        if self._select_sent:
+            dz_txt += '  SELECT_RING SENT'
+        cv2.putText(display, dz_txt, (10, 46 + 4 * 20),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                    (0, 255, 0) if self._select_sent else (0, 200, 255), 1)
+
         ser = 'serial:ON' if self.stm32.is_connected else 'serial:OFF'
         cv2.putText(display, f'{ser} CC={self.cc_count} '
                              f'placed={self.place_count}',
@@ -351,11 +580,15 @@ class RingPlaceTest:
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'✅ 圆环序列: {self.ring_seq} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
-        print('只发 CIRCLE_CENTRE(0x31), 对准/抓放由下位机执行')
+        print('只发 CIRCLE_CENTRE(0x31), 每帧仅 1 条 (单环中心), '
+              '对准/抓放由下位机执行')
+        print(f'目标环心连续 {self.dz_frames_required} 帧落在死区矩形 '
+              f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
+              f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px 内 '
+              f'-> 发 SELECT_RING(0x42) 触发放置')
         print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
         print('-' * 60)
 
-        self._send_select_ring(self.target_ring)
         self._reason = f'ring{self.target_ring} align'
 
         fail = 0
@@ -406,10 +639,25 @@ class RingPlaceTest:
 
 def main():
     args = parse_args(sys.argv[1:])
+    ros_pub = None
+    enable_ros = (not args.no_ros) and (args.ros or ros_available())
+    if enable_ros:
+        try:
+            ros_pub = RosSerialTxPublisher(topic=args.ros_topic)
+            print(f'✅ ROS2 串口收发记录话题: {args.ros_topic} (TX/RX)')
+            print(f'   另开终端查看: ros2 topic echo {args.ros_topic}')
+        except Exception as e:
+            print(f'⚠️  ROS2 话题初始化失败: {e}')
+            ros_pub = None
+    else:
+        print('ℹ️  未启用 ROS2 话题 (加 --ros 可强制启用)')
     try:
-        RingPlaceTest(args).run()
+        RingPlaceTest(args, ros_pub=ros_pub).run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
+    finally:
+        if ros_pub is not None:
+            ros_pub.shutdown()
 
 
 if __name__ == '__main__':
