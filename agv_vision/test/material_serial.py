@@ -3,8 +3,7 @@
 物块识别 + 串口发送 (全部物块, 多块发送) - 带 ROI, YOLO 可选
 
 识别管线:
-  yolo=1 (默认): 先用 YOLO (best.pt, 0=circle) 定位物块区域,
-                 再对每个 YOLO 框区域用原 HSV 颜色逻辑精检
+  yolo=1 (默认): TensorRT best.engine 识别物块, 仅选最下面的物块
   yolo=0:        只用原 HSV 颜色逻辑 (MaterialDetector.detect_all) 检测全部物块
   之后: contour_width_to_mm (最右-最左像素宽度) 换算三维坐标并发 RawData(0x33)
 
@@ -34,15 +33,9 @@ from agv_vision.material_detector import MaterialDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.serial_protocol import STM32Protocol
 
-# YOLO (可选): 先用目标检测圈出 circle(物块) 区域, 再用原HSV逻辑精检
-try:
-    from ultralytics import YOLO
-    YOLO_AVAILABLE = True
-except Exception:
-    YOLO_AVAILABLE = False
-
-YOLO_MODEL_PATH = '/home/zhanghaozhe/yolo/runs/detect/train/weights/best.pt'
-YOLO_CLASS_CIRCLE = 0   # 模型类别: 0=circle
+# 保留旧函数名供历史脚本使用, 模型识别统一走TensorRT。
+WS_DIR = os.path.dirname(os.path.dirname(PROJECT_DIR))
+YOLO_MODEL_PATH = os.path.join(WS_DIR, 'best.engine')
 YOLO_CONF = 0.125
 
 INT16_MIN = -32768
@@ -89,19 +82,10 @@ def get_color_rgb(color_name):
 
 
 def load_yolo_model(path=YOLO_MODEL_PATH):
-    """加载 YOLO 模型, 失败返回 None (降级为纯HSV逻辑)"""
-    if not YOLO_AVAILABLE:
-        print('⚠️  未安装 ultralytics, 跳过 YOLO (需 pip install ultralytics)')
-        return None
-    if not os.path.exists(path):
-        print(f'⚠️  YOLO 模型不存在: {path}, 跳过 YOLO')
-        return None
-    print(f'✅ 加载 YOLO 模型: {path}')
-    try:
-        return YOLO(path)
-    except Exception as e:
-        print(f'⚠️  YOLO 模型加载失败: {e}')
-        return None
+    """加载TensorRT，失败明确报错，不退回其他模型后端。"""
+    from agv_vision.trt_detector import TrtDetector
+    print(f'✅ 加载 TensorRT 模型: {path}')
+    return TrtDetector(model_path=path, conf=YOLO_CONF, min_area=100)
 
 
 def yolo_detect_boxes(model, img, conf=YOLO_CONF):
@@ -115,18 +99,7 @@ def yolo_detect_boxes(model, img, conf=YOLO_CONF):
     """
     if model is None:
         return []
-    try:
-        result = model.predict(img, imgsz=640, conf=conf, verbose=False)[0]
-    except Exception:
-        return []
-
-    boxes = []
-    for box in result.boxes:
-        if int(box.cls[0]) != YOLO_CLASS_CIRCLE:
-            continue
-        x1, y1, x2, y2 = [float(v) for v in box.xyxy[0]]
-        boxes.append((x1, y1, x2, y2))
-    return boxes
+    return [material['box'] for material in model.detect_all(img)]
 
 
 def detect_materials_in_boxes(detector, img, boxes, pad_ratio=0.05):
@@ -234,6 +207,27 @@ def set_camera_resolution(cap, w=640, h=480):
     return rw, rh
 
 
+class _VideoFileCapture:
+    """按视频FPS读取，保留VideoCapture的get/set/release接口。"""
+    def __init__(self, cap):
+        self.cap = cap
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        self.period = 1.0 / (fps if math.isfinite(fps) and fps > 0 else 30.0)
+        self.next_frame = None
+
+    def read(self):
+        now = time.monotonic()
+        if self.next_frame is not None and self.next_frame > now:
+            time.sleep(self.next_frame - now)
+        self.next_frame = time.monotonic() + self.period
+        return self.cap.read()
+
+    def get(self, prop): return self.cap.get(prop)
+    def set(self, prop, value): return self.cap.set(prop, value)
+    def release(self): return self.cap.release()
+    def isOpened(self): return self.cap.isOpened()
+
+
 def open_camera(preferred=None):
     """
     自动打开能真正出图的摄像头 (Linux V4L2)。
@@ -245,6 +239,16 @@ def open_camera(preferred=None):
     :param preferred: 用户指定的首选索引 (可 None)
     :return: (cap, used_index) 或 (None, -1)
     """
+    if isinstance(preferred, (str, os.PathLike)):
+        filename = os.fspath(preferred)
+        if not os.path.isfile(filename):
+            print('❌ 视频文件不存在: ' + filename)
+            return None, -1
+        cap = cv2.VideoCapture(filename)
+        if not cap.isOpened():
+            cap.release()
+            return None, -1
+        return _VideoFileCapture(cap), filename
     if sys.platform.startswith('win'):
         for idx in (([preferred] if preferred is not None else []) + [1, 0]):
             cap = cv2.VideoCapture(idx, cv2.CAP_DSHOW)
@@ -353,7 +357,7 @@ def main():
     # YOLO 可选: 1 = yolo 定位 + HSV 精检; 0 = 仅 HSV
     if yolo_enable:
         model = load_yolo_model()
-        print('模式: YOLO + HSV')
+        print('模式: TensorRT，仅最下面物块')
     else:
         model = None
         print('模式: 仅 HSV (YOLO 关闭)')
@@ -387,7 +391,7 @@ def main():
     else:
         print(f'⚠️  串口连接失败: {port} (仅显示, 不发串口)')
 
-    print('\n检测全部物块并发送 RawData(0x33), 按 q 退出, 按 s 截图')
+    print('\n只对准最下面物块，发送 RawData(0x33), 按 q 退出, 按 s 截图')
     print('-' * 60)
 
     # 主循环
@@ -415,15 +419,17 @@ def main():
         cv2.putText(frame, 'ROI (3/5)', (10, roi_height_line - 10), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
-        # 1) 先用 YOLO 定位物块区域 (circle)
-        yolo_boxes = yolo_detect_boxes(model, roi_frame)
-
-        # 2) 对 YOLO 框区域用原 HSV 逻辑精检; 无YOLO则整 ROI 用原逻辑
         if model is not None:
-            materials = detect_materials_in_boxes(detector, roi_frame,
-                                                  yolo_boxes)
+            materials = model.detect_all(roi_frame)
+            yolo_boxes = [material['box'] for material in materials]
+            for material in materials:
+                x1, y1, x2, y2 = material['box']
+                material['contour'] = np.array([[[x1, y1]], [[x2, y1]],
+                                                [[x2, y2]], [[x1, y2]]], dtype=np.int32)
         else:
             materials = detector.detect_all(roi_frame)
+            materials = [max(materials, key=lambda m: m['cy'])] if materials else []
+            yolo_boxes = []
 
         # 绘制 YOLO 框 (绿色)
         for (bx1, by1, bx2, by2) in yolo_boxes:
@@ -435,7 +441,8 @@ def main():
         # 逐个计算坐标并发串口 (坐标画在画面上, 不打印终端)
         found_mm = []   # [(m, x, y, z), ...]
         for m in materials:
-            xyz = detector.contour_width_to_mm(m['contour'], converter)
+            xyz = (model.box_width_to_mm(m['box'], converter) if model is not None else
+                   detector.contour_width_to_mm(m['contour'], converter))
             if xyz is None:
                 continue
             x, y, z = xyz

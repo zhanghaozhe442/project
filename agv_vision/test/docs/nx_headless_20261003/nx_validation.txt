@@ -1,0 +1,170 @@
+[check_headless_remote.py]
+✅ 无窗口运行, 无需显示屏; Ctrl+C 退出
+✅ 摄像头: 0 640x480
+✅ 只预览摄像头: 不检测、不连接串口、不执行动作
+✅ 程序退出
+✅ 无窗口运行, 无需显示屏; Ctrl+C 退出
+✅ 摄像头: 0 640x480
+✅ 只预览摄像头: 不检测、不连接串口、不执行动作
+❌ 连续读取帧失败, 退出
+✅ 程序退出
+✅ 网页视频预览: http://<NX_IP>:8080/
+✅ 无窗口运行, 无需显示屏; Ctrl+C 退出
+✅ 摄像头: 0 640x480
+✅ 只预览摄像头: 不检测、不连接串口、不执行动作
+✅ 程序退出
+✅ 无窗口运行, 无需显示屏; Ctrl+C 退出
+✅ 摄像头: 0 640x480
+✅ 只预览摄像头: 不检测、不连接串口、不执行动作
+❌ 连续读取帧失败, 退出
+✅ 程序退出
+test_invalid_json_shape_cannot_start (__main__.ControlHTTPChecks) ... ok
+test_missing_token_or_foreign_origin_cannot_control (__main__.ControlHTTPChecks) ... ok
+test_page_and_status_do_not_start_any_process (__main__.ControlHTTPChecks) ... ok
+test_start_stop_from_valid_page (__main__.ControlHTTPChecks) ... ok
+test_duration_limits_capture_without_gui (__main__.HeadlessChecks) ... ok
+test_headless_skips_gui_even_when_display_is_present (__main__.HeadlessChecks) ... ok
+test_interrupt_releases_camera_and_closes_stream (__main__.HeadlessChecks) ... ok
+test_no_display_automatically_skips_gui_and_releases_camera (__main__.HeadlessChecks) ... ok
+test_preview_skips_serial_and_models (__main__.HeadlessChecks) ... ok
+test_bad_input_never_launches (__main__.ProcessChecks) ... ok
+test_preview_uses_same_interpreter_and_no_serial_mode (__main__.ProcessChecks) ... ok
+test_real_managed_child_start_stop_without_hardware (__main__.ProcessChecks) ... ok
+test_stop_when_already_exited_does_not_signal (__main__.ProcessChecks) ... ok
+test_close_unblocks_a_waiting_video_client (__main__.StreamChecks) ... ok
+test_latest_jpeg_and_encoding_rate_limit (__main__.StreamChecks) ... ok
+test_multipart_frame_is_decodable (__main__.StreamChecks) ... ok
+test_waiting_snapshot_and_health (__main__.StreamChecks) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 4.757s
+
+OK
+
+[check_ring_flow.py]
+✅ [放置] 环1 环心连续 3 帧在死区 6x4px (12.0,-50.0)mm -> 发 0x44 触发放置
+➡️  [放置] i=2 (等待环心进死区)
+✅ [放置] 环2 环心连续 3 帧在死区 6x4px (12.0,-50.0)mm -> 发 0x44 触发放置
+➡️  [放置] i=3 (等待环心进死区)
+✅ [放置] 环3 环心连续 3 帧在死区 6x4px (12.0,-50.0)mm -> 发 0x44 触发放置
+🎉 1/2/3 号圆环全部放置完成, 进入抓取阶段 (i=3)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 3 (0x42) 已发送, 等一次0x43
+➡️  [抓取] i=2 (等待物料中心连续进死区)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 2 (0x42) 已发送, 等一次0x43
+➡️  [抓取] i=1 (等待物料中心连续进死区)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 1 (0x42) 已发送, 等一次0x43
+🎉 3/2/1 号圆环全部抓取完成, 流程 DONE
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 3 (0x42) 已发送, 等一次0x43
+[串口] 发送失败: simulated write failure
+[串口] 发送失败: simulated write failure
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 3 (0x42) 已发送, 等一次0x43
+🔧 尚未视觉死区到位, 不模拟抓取完成
+🔧 模拟一次塔吊抓取完成 (环3)
+➡️  [抓取] i=2 (等待物料中心连续进死区)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 3 (0x42) 已发送, 等一次0x43
+➡️  [抓取] i=2 (等待物料中心连续进死区)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 2 (0x42) 已发送, 等一次0x43
+➡️  [抓取] i=1 (等待物料中心连续进死区)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 1 (0x42) 已发送, 等一次0x43
+🎉 3/2/1 号圆环全部抓取完成, 流程 DONE
+[串口] 发送失败: simulated write failure
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 3 (0x42) 已发送, 等一次0x43
+➡️  [抓取] i=2 (等待物料中心连续进死区)
+✅ [抓取] 上位机视觉死区连续3帧到位 -> SELECT_RING 3 (0x42) 已发送, 等一次0x43
+❌ [抓取完成] 环3 等待 crane_done 超时
+test_bottom_material_selection_and_smoothing (__main__.RingFlowChecks) ... ok
+test_complete_place_grab_round_uses_exactly_six_completion_events (__main__.RingFlowChecks) ... ok
+test_deadzone_count_requires_consecutive_frames (__main__.RingFlowChecks) ... ok
+test_deadzone_projection_and_inclusive_pixel_boundaries (__main__.RingFlowChecks) ... ok
+test_deadzone_triggers_without_any_alignment_feedback (__main__.RingFlowChecks) ... ok
+test_failed_raw_write_does_not_trigger (__main__.RingFlowChecks) ... ok
+test_failed_select_rechecks_vision_when_reconnected (__main__.RingFlowChecks) ... ok
+test_feedback_before_select_is_ignored_even_after_stream_started (__main__.RingFlowChecks) ... ok
+test_missing_or_invalid_material_does_not_stream_old_coordinates (__main__.RingFlowChecks) ... ok
+test_offline_key_cannot_skip_deadzone_and_needs_one_completion (__main__.RingFlowChecks) ... ok
+test_one_feedback_per_grab_advances_321 (__main__.RingFlowChecks) ... ok
+test_packets_and_xor_use_existing_serial_encoder (__main__.RingFlowChecks) ... ok
+test_partial_select_and_fast_feedback_are_not_retriggered_or_lost (__main__.RingFlowChecks) ... ok
+test_placement_detection_and_commands_remain_unchanged (__main__.RingFlowChecks) ... ok
+test_raw_stream_outside_deadzone_never_triggers (__main__.RingFlowChecks) ... ok
+test_timeout_only_applies_after_action_trigger (__main__.RingFlowChecks) ... ok
+test_unfiltered_detection_decides_trigger (__main__.RingFlowChecks) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.277s
+
+OK
+
+[test_ring_place_grab.py --help]
+usage: test_ring_place_grab.py [-h] [--port PORT_OPT] [--res {320,640}]
+                               [--timeout TIMEOUT] [--dz-center X Y]
+                               [--dz-size LEN WID] [--dz-frames DZ_FRAMES]
+                               [--min-radius MIN_RADIUS]
+                               [--max-radius MAX_RADIUS] [--min-dist MIN_DIST]
+                               [--model MODEL] [--conf CONF] [--iou IOU]
+                               [--min-area MIN_AREA] [--grab-roi X Y W H]
+                               [--smooth-alpha SMOOTH_ALPHA]
+                               [--select-repeat SELECT_REPEAT] [--headless]
+                               [--preview-only] [--stream-port STREAM_PORT]
+                               [--stream-host STREAM_HOST]
+                               [--stream-fps STREAM_FPS]
+                               [--stream-quality STREAM_QUALITY]
+                               [--duration DURATION] [--ros] [--no-ros]
+                               [--ros-topic ROS_TOPIC]
+                               [camera] [port]
+
+放置1→2→3(0x44), 物料坐标流0x33, SELECT_RING抓取3→2→1
+
+positional arguments:
+  camera                摄像头索引 (默认自动)
+  port                  串口设备, 如 /dev/ttyUSB0 (省略则自动搜索)
+
+optional arguments:
+  -h, --help            show this help message and exit
+  --port PORT_OPT       串口设备 (同位置参数)
+  --res {320,640}       分辨率 (默认640)
+  --timeout TIMEOUT     放置/抓取触发后等待塔吊完成的超时秒数, 0=不限 (默认0)
+  --dz-center X Y       放置/抓取死区中心 mm (默认 [12.0, -50.0])
+  --dz-size LEN WID     放置/抓取死区矩形尺寸px (默认 [6.0, 4.0]): 环心/物料中心须落在 长LENx宽WID
+                        矩形内
+  --dz-frames DZ_FRAMES
+                        环心/物料中心连续停留在死区内的帧数才触发放置/抓取 (默认3)
+  --min-radius MIN_RADIUS
+                        圆环最小半径px (默认: 320=12, 640=20)
+  --max-radius MAX_RADIUS
+                        圆环最大半径px (默认: 320=90, 640=180)
+  --min-dist MIN_DIST   环间最小距离px (默认: 320=16, 640=30)
+  --model MODEL         抓取用 TensorRT 模型, 与 merge_turntable.py 相同
+  --conf CONF           抓取物料检测置信度 (默认0.35)
+  --iou IOU             抓取物料检测 NMS IoU (默认0.45)
+  --min-area MIN_AREA   物料检测框等效面积下限 (320=200, 640=800)
+  --grab-roi X Y W H    抓取物料检测区域, 默认整幅画面; 可排除车上物料
+  --smooth-alpha SMOOTH_ALPHA
+                        0x33 XYZ 的 EMA 平滑系数, 0<alpha<=1 (默认0.4)
+  --select-repeat SELECT_REPEAT
+                        每次 SELECT_RING 连发次数 (默认10, 与参考脚本相同)
+  --headless            禁用 OpenCV 窗口; Linux 无 DISPLAY/WAYLAND_DISPLAY 时自动启用
+  --preview-only        只预览原始摄像头画面, 不检测、不连接串口、不执行动作
+  --stream-port STREAM_PORT
+                        网页视频预览端口, 如8080; 默认0表示不启用
+  --stream-host STREAM_HOST
+                        视频服务监听地址 (默认0.0.0.0)
+  --stream-fps STREAM_FPS
+                        视频编码最大发送帧率 (默认10), 不限制视觉处理帧率
+  --stream-quality STREAM_QUALITY
+                        JPEG 质量1~100 (默认75)
+  --duration DURATION   运行秒数后自动退出, 默认0表示一直运行
+  --ros                 发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)
+  --no-ros              禁用ROS2话题发布
+  --ros-topic ROS_TOPIC
+                        ROS2话题名 (默认 /ring_place_grab/serial_log)
+
+[vision_control.py --help]
+usage: vision_control.py [-h] [--port PORT] [--stream-port STREAM_PORT]
+
+SSH 转发的视觉脚本启动/停止面板
+
+optional arguments:
+  -h, --help            show this help message and exit
+  --port PORT
+  --stream-port STREAM_PORT

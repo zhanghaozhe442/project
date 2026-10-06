@@ -30,6 +30,7 @@ import sys
 import time
 
 import cv2
+from headless_tools import add_video_arguments, validate_video_arguments, VideoOutput
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -83,7 +84,9 @@ def parse_args(argv):
                    help='圆环最大半径px (默认: 320=90, 640=180)')
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
+    add_video_arguments(p)
     args = p.parse_args(argv)
+    validate_video_arguments(args, p)
     args.port = args.port or args.port_opt
     scale = args.res / 640.0
     if args.min_radius is None:
@@ -147,7 +150,7 @@ class RingPlaceTest:
         self._reason = ''
         self._last_serial_scan = 0.0
 
-        self.cap, self.cam_idx = open_camera(args.camera)
+        self.cap, self.cam_idx = open_camera(args.video_file or args.camera)
         if self.cap is None:
             raise SystemExit(
                 f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
@@ -155,6 +158,9 @@ class RingPlaceTest:
         self.width, self.height = set_camera_resolution(
             self.cap, args.res, int(args.res * 0.75)
         )
+        if args.preview_only:
+            self.stm32 = None
+            return
 
         k = INTRINSICS.get(self.width) or INTRINSICS[640]
         self.converter = CoordConverter(
@@ -348,60 +354,59 @@ class RingPlaceTest:
     # ---------------- 主循环 ----------------
 
     def run(self):
-        print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
-        print(f'✅ 圆环序列: {self.ring_seq} '
-              f'(radius {self.args.min_radius}-{self.args.max_radius})')
-        print('只发 CIRCLE_CENTRE(0x31), 对准/抓放由下位机执行')
-        print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
-        print('-' * 60)
-
-        self._send_select_ring(self.target_ring)
-        self._reason = f'ring{self.target_ring} align'
-
-        fail = 0
-        while True:
-            ret, frame = self.cap.read()
-            if not ret:
-                fail += 1
-                if fail >= 5:
-                    print('❌ 连续读取帧失败, 退出')
-                    break
-                continue
+        output = None
+        try:
+            output = VideoOutput(self.args)
+            if self.args.preview_only:
+                return output.preview(self.cap)
+            print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
+            print(f'✅ 圆环序列: {self.ring_seq} (radius {self.args.min_radius}-{self.args.max_radius})')
+            print('只发 CIRCLE_CENTRE(0x31), 对准/抓放由下位机执行')
+            print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
+            print('-' * 60)
+            self._send_select_ring(self.target_ring)
+            self._reason = f'ring{self.target_ring} align'
             fail = 0
-
-            self._auto_reconnect_serial()
-
-            result = self.detector.process_frame(frame)
-            slot_mm = {}
-            if self.phase == PHASE_ALIGN:
-                slot_mm = self._detect_slots(result)
-                self.step_align(result, slot_mm)
-
-            display = self.draw(frame, result, slot_mm)
-            cv2.imshow('Ring Place Test (CIRCLE_CENTRE + crane_done)',
-                       display)
-
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
-                break
-            elif key == ord('s'):
-                path = os.path.join(
-                    SCRIPT_DIR,
-                    f'ring_place_snapshot_{time.strftime("%H%M%S")}.png')
-                cv2.imwrite(path, display)
-                print(f'✅ 截图已保存: {path}')
-            elif key == ord('r'):
-                self.restart()
-            elif key in (ord('c'), ord(' ')):
+            started = time.monotonic()
+            while not self.args.duration or time.monotonic() - started < self.args.duration:
+                ret, frame = self.cap.read()
+                if not ret:
+                    fail += 1
+                    if fail >= 5:
+                        print('❌ 连续读取帧失败, 退出')
+                        break
+                    continue
+                fail = 0
+                self._auto_reconnect_serial()
+                result = self.detector.process_frame(frame)
+                slot_mm = {}
                 if self.phase == PHASE_ALIGN:
-                    print('🔧 模拟收到 crane_done')
-                    self.stm32.is_crane_done = True
-                    self._on_place_done()
-
-        self.cap.release()
-        cv2.destroyAllWindows()
-        self.stm32.disconnect()
-        print('✅ 程序退出')
+                    slot_mm = self._detect_slots(result)
+                    self.step_align(result, slot_mm)
+                display = self.draw(frame, result, slot_mm)
+                output.show('Ring Place Test (CIRCLE_CENTRE + crane_done)', display)
+                if not output.use_gui:
+                    continue
+                key = cv2.waitKey(1) & 255
+                if key == ord('q'):
+                    break
+                elif key == ord('s'):
+                    path = os.path.join(SCRIPT_DIR, f"ring_place_snapshot_{time.strftime('%H%M%S')}.png")
+                    cv2.imwrite(path, display)
+                    print(f'✅ 截图已保存: {path}')
+                elif key == ord('r'):
+                    self.restart()
+                elif key in (ord('c'), ord(' ')):
+                    if self.phase == PHASE_ALIGN:
+                        print('🔧 模拟收到 crane_done')
+                        self.stm32.is_crane_done = True
+                        self._on_place_done()
+        finally:
+            self.cap.release()
+            if self.stm32 is not None:
+                self.stm32.disconnect()
+            if output is not None:
+                output.close()
 
 
 def main():

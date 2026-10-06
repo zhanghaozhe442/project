@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""同色两层码垛测试: RAWDATA -> 视觉死区 -> SELECT_RING 1/2/3 -> 一次0x43。
+
+第二轮依次检测第一轮第1/2/3次放置的颜色，由 --first-round-colors 指定。
+检测目标是暂存区的下层物块，颜色顺序不取自第二轮车上槽位。
+SELECT_RING 默认仍按1/2/3触发；下位机完成对应转盘和放置动作。
+--select-by-color 配合 --slot-colors 可改为触发车上同色物块的实际槽位。
+复用 agv_vision 的 TensorRT 检测器、坐标转换和串口封装。
+--dry-run 不打开串口；--preview-only 不加载模型、不连接串口。
+"""
+
+import argparse
+import math
+import os
+from pathlib import Path
+import sys
+import time
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = SCRIPT_DIR.parent
+WS_DIR = PROJECT_DIR.parent.parent
+COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
+          5: 'black', 6: 'lightblue'}
+INTRINSICS = {
+    640: dict(fx=746.69, fy=748.16, cx=329.57, cy=249.59,
+              dist=[-0.103, 0.165, 0.0, 0.0, 0.0]),
+    320: dict(fx=195.1226, fy=195.0716, cx=160.2750, cy=130.7854,
+              dist=[-0.08, 0.13, 0.0, 0.0, 0.0]),
+}
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('camera', nargs='?', type=int, default=None)
+    p.add_argument('--port', help='实机串口，例 /dev/ttyUSB0；实机运行必须指定')
+    p.add_argument('--baud', type=int, default=115200)
+    p.add_argument('--first-round-colors', nargs=3, type=int, choices=range(1, 7),
+                   metavar=('FIRST', 'SECOND', 'THIRD'),
+                   help='第一轮第1/2/3次实际放置的颜色；决定第二轮检测顺序；1红 2黄 3蓝 4绿 5黑 6浅蓝')
+    p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
+                   metavar=('SLOT1', 'SLOT2', 'SLOT3'),
+                   help='第二轮车上槽位1/2/3颜色；不改变检测顺序，供 --select-by-color 使用')
+    p.add_argument('--select-by-color', action='store_true',
+                   help='按车上同色物块槽位触发0x42；默认仍按1/2/3触发')
+    p.add_argument('--res', type=int, choices=(320, 640), default=640)
+    p.add_argument('--model', default=str(WS_DIR / 'best.engine'))
+    p.add_argument('--conf', type=float, default=0.35)
+    p.add_argument('--iou', type=float, default=0.45)
+    p.add_argument('--min-area', type=float, default=None)
+    p.add_argument('--roi', nargs=4, type=int, metavar=('X', 'Y', 'W', 'H'),
+                   help='仅检测暂存区下层物块，排除车上物料；默认全图')
+    p.add_argument('--diameter-mm', type=float, default=50.0)
+    p.add_argument('--depth-range', nargs=2, type=float, default=[1.0, 32767.0],
+                   metavar=('MIN', 'MAX'))
+    p.add_argument('--dz-center', nargs=2, type=float, default=[12.0, -50.0],
+                   metavar=('X_MM', 'Y_MM'))
+    p.add_argument('--dz-size', nargs=2, type=float, default=[6.0, 4.0],
+                   metavar=('WIDTH_PX', 'HEIGHT_PX'), help='死区完整宽、高')
+    p.add_argument('--dz-frames', type=int, default=3)
+    p.add_argument('--smooth-alpha', type=float, default=0.4)
+    p.add_argument('--select-repeat', type=int, default=1,
+                   help='默认单发；大于1要求下位机对重复指令去重')
+    p.add_argument('--timeout', type=float, default=0.0,
+                   help='触发后等待0x43秒数；0不限；超时停止，不重发')
+    p.add_argument('--dry-run', action='store_true', help='检测/状态机预演，不连接串口')
+    p.add_argument('--preview-only', action='store_true', help='只看相机，不加载模型/串口')
+    p.add_argument('--headless', action='store_true', help='禁用窗口；无DISPLAY时自动启用')
+    p.add_argument('--duration', type=float, default=0.0, help='运行秒数；0不限')
+    args = p.parse_args(argv)
+    if not args.preview_only and args.first_round_colors is None:
+        p.error('请指定 --first-round-colors，填写第一轮第1/2/3次实际放置的颜色')
+    if not args.preview_only and args.select_by_color:
+        if args.slot_colors is None:
+            p.error('--select-by-color 需要 --slot-colors，填写第二轮车上槽位颜色')
+        if len(set(args.slot_colors)) != 3:
+            p.error('按颜色选槽位时，车上三个槽位的颜色必须不同')
+        if sorted(args.first_round_colors) != sorted(args.slot_colors):
+            p.error('第一轮目标颜色和第二轮车上颜色必须一致，才能按颜色选槽位')
+    if not args.preview_only and not args.dry_run and not args.port:
+        p.error('实机运行需要 --port；预演请用 --dry-run')
+    args.min_area = args.min_area if args.min_area is not None else (800 if args.res == 640 else 200)
+    numbers = (args.conf, args.iou, args.min_area, args.diameter_mm,
+               args.smooth_alpha, args.timeout, args.duration,
+               *args.dz_center, *args.dz_size, *args.depth_range)
+    if not all(math.isfinite(v) for v in numbers):
+        p.error('数值参数必须有限，不能用 nan/inf')
+    if not (0 < args.conf <= 1 and 0 < args.iou <= 1 and 0 < args.smooth_alpha <= 1):
+        p.error('conf、iou、smooth-alpha 必须在(0,1]')
+    if min(args.dz_size) <= 0 or args.diameter_mm <= 0 or args.min_area <= 0:
+        p.error('死区尺寸、物料直径、min-area 必须为正')
+    if min(args.timeout, args.duration) < 0 or min(args.dz_frames, args.select_repeat, args.baud) < 1:
+        p.error('timeout/duration 不得为负；dz-frames/select-repeat/baud 必须为正')
+    lo, hi = args.depth_range
+    if not (0 < lo < hi <= 32767):
+        p.error('depth-range 必须满足 0<MIN<MAX<=32767')
+    if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) <= 0):
+        p.error('ROI X/Y不得为负，W/H必须为正')
+    return args
+
+
+def project_deadzone(converter, center, z):
+    """和已有抓取脚本一致，用当前原始Z投影死区，包含畸变。"""
+    import cv2
+    import numpy as np
+    point = np.array([[[center[0] / z, center[1] / z, 1.0]]], dtype=np.float64)
+    pixels, _ = cv2.projectPoints(point, np.zeros(3), np.zeros(3),
+                                  converter.K, converter.dist_coeffs)
+    return float(pixels[0, 0, 0]), float(pixels[0, 0, 1])
+
+
+class DryRunProtocol:
+    """只模拟接口，不打开串口，不发机械动作。"""
+    is_connected = True
+    is_crane_done = False
+
+    def rawdata_send(self, x, y, z):
+        return True
+
+    def select_ring(self, slot):
+        return True
+
+    def disconnect(self):
+        pass
+
+
+class StackPlaceFlow:
+    """ALIGN -> WAIT_DONE -> 第一轮下一放置颜色；放置序号1、2、3。"""
+
+    def __init__(self, args, protocol, projector, emit=print, clock=time.monotonic):
+        self.args = args
+        self.protocol = protocol
+        self.projector = projector
+        self.emit = emit
+        self.clock = clock
+        self.index = 0
+        self.phase = 'ALIGN'
+        self.count = 0
+        self.xyz = None
+        self.point = None
+        self.dz = None
+        self.sent_at = None
+        self.reason = 'waiting same-color base block'
+        self.raw_count = 0
+        self.select_count = 0
+
+    @property
+    def placement(self):
+        return self.index + 1 if self.index < 3 else None
+
+    @property
+    def slot(self):
+        if self.index >= 3:
+            return None
+        if self.args.select_by_color:
+            return self.args.slot_colors.index(self.color) + 1
+        return self.placement
+
+    @property
+    def color(self):
+        # 第一轮第几次放的颜色，就是第二轮当前的检测颜色。
+        return self.args.first_round_colors[self.index] if self.index < 3 else None
+
+    def reject(self, reason):
+        self.count = 0
+        self.xyz = self.point = self.dz = None
+        self.reason = reason
+
+    def fail(self, reason):
+        self.reject(reason)
+        self.phase = 'ERROR'
+        self.emit('[STOP] ' + reason)
+
+    def step(self, candidates):
+        """candidates = [(检测字典, 原始XYZ)]，仅包含ROI内本帧检测。"""
+        if self.phase in ('DONE', 'ERROR'):
+            return
+        if self.phase == 'WAIT_DONE':
+            if self.protocol.is_crane_done:
+                self.protocol.is_crane_done = False
+                self.emit('[RX 0x43] placement=%d color=%s select=%d complete' %
+                          (self.placement, COLORS[self.color], self.slot))
+                self.index += 1
+                self.reject('waiting next same-color base block')
+                self.sent_at = None
+                self.phase = 'DONE' if self.index == 3 else 'ALIGN'
+                if self.phase == 'DONE':
+                    self.emit('[DONE] stacked in first-round placement color order')
+                return  # 下一帧再检测，禁止复用完成反馈所在帧的旧坐标。
+            if not self.protocol.is_connected:
+                self.fail('serial disconnected after trigger; do not retry automatically')
+            elif self.args.timeout and self.clock() - self.sent_at >= self.args.timeout:
+                self.fail('0x43 timeout; do not retry automatically')
+            return  # 等塔吊完成时不发送RAWDATA，也不判断到位反馈。
+
+        self.protocol.is_crane_done = False  # 未触发的旧反馈不推进流程。
+        if not self.protocol.is_connected:
+            self.fail('serial disconnected before trigger')
+            return
+        same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == self.color]
+        if len(same_color) != 1:
+            self.reject('no same-color base block' if not same_color else
+                        'multiple same-color blocks; restrict --roi')
+            return
+        material, raw = same_color[0]
+        point = (material.get('cx'), material.get('cy'))
+        if (raw is None or len(raw) != 3 or
+                not all(isinstance(v, (float, int)) and math.isfinite(v) for v in (*raw, *point)) or
+                not self.args.depth_range[0] <= raw[2] <= self.args.depth_range[1] or
+                any(not -32768 <= v <= 32767 for v in raw)):
+            self.reject('invalid XYZ/center/depth; no data sent')
+            return
+        self.point = point
+        self.dz = self.projector(raw[2])
+        if not all(math.isfinite(v) for v in self.dz):
+            self.reject('invalid deadzone projection')
+            return
+        inside = (abs(point[0] - self.dz[0]) <= self.args.dz_size[0] / 2 and
+                  abs(point[1] - self.dz[1]) <= self.args.dz_size[1] / 2)
+        self.count = self.count + 1 if inside else 0
+        alpha = self.args.smooth_alpha
+        # 触发前最后一帧发当前原始坐标，避免把仍有EMA滞后的坐标交给放置动作。
+        self.xyz = tuple(raw) if self.xyz is None or self.count >= self.args.dz_frames else tuple(
+            old + alpha * (new - old) for old, new in zip(self.xyz, raw))
+        payload = tuple(int(round(v)) for v in self.xyz)
+        if not self.protocol.rawdata_send(*payload):
+            self.fail('RAWDATA write failed; stop before SELECT_RING')
+            return
+        self.raw_count += 1
+        self.reason = 'RAWDATA %s mm; dz=%d/%d' % (payload, self.count, self.args.dz_frames)
+        if self.count < self.args.dz_frames:
+            return
+        # 清旧反馈在发指令之前；发送过程中返回的新0x43必须保留。
+        self.protocol.is_crane_done = False
+        for _ in range(self.args.select_repeat):
+            if not self.protocol.is_connected:
+                break
+            if self.protocol.select_ring(self.slot):
+                self.select_count += 1
+                if self.phase != 'WAIT_DONE':
+                    self.phase = 'WAIT_DONE'
+                    self.sent_at = self.clock()
+            else:
+                break
+        if self.phase != 'WAIT_DONE':
+            self.fail('SELECT_RING write failed; no automatic retry')
+            return
+        self.reason = 'SELECT_RING %d sent; waiting one 0x43' % self.slot
+        self.emit('[%sTX 0x42] placement=%d color=%s select=%d; rotate/place handled by STM32' %
+                  ('DRY ' if self.args.dry_run else '', self.placement, COLORS[self.color], self.slot))
+
+    def simulate_done(self):
+        if self.args.dry_run and self.phase == 'WAIT_DONE':
+            self.protocol.is_crane_done = True
+
+
+def detect_candidates(detector, converter, frame, roi):
+    """排除边界截断框，避免错误的框宽度导致错误深度。"""
+    materials = detector.detect_all(frame)
+    height, width = frame.shape[:2]
+    rx, ry, rw, rh = roi or (0, 0, width, height)
+    candidates = []
+    for item in materials:
+        box = item.get('box')
+        if box is None or len(box) != 4 or not all(math.isfinite(v) for v in box):
+            continue
+        x1, y1, x2, y2 = box
+        # 原始检测框保持全图坐标；截断框仍作为同色候选，阻止错误消歧。
+        valid = (rx < x1 < x2 < rx + rw - 1 and ry < y1 < y2 < ry + rh - 1)
+        raw = detector.box_width_to_mm(box, converter) if valid else None
+        material = dict(item, cx=(x1 + x2) / 2, cy=(y1 + y2) / 2)
+        candidates.append((material, raw))
+    return materials, candidates
+
+
+def run(args):
+    import cv2
+    if str(PROJECT_DIR) not in sys.path:
+        sys.path.insert(0, str(PROJECT_DIR))
+    from material_serial import open_camera, set_camera_resolution
+    gui = not args.headless and (not sys.platform.startswith('linux') or
+                                bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')))
+    cap = protocol = detector = None
+    try:
+        cap, camera = open_camera(args.camera)
+        if cap is None:
+            raise RuntimeError('cannot open camera')
+        width, height = set_camera_resolution(cap, args.res, args.res * 3 // 4)
+        if not args.preview_only and (width, height) != (args.res, args.res * 3 // 4):
+            raise RuntimeError('actual camera size differs from calibrated --res')
+        if args.roi and (args.roi[0] + args.roi[2] > width or args.roi[1] + args.roi[3] > height):
+            raise ValueError('--roi exceeds camera frame')
+        flow = None
+        if not args.preview_only:
+            from agv_vision.coord_converter import CoordConverter
+            from agv_vision.trt_detector import TrtDetector
+            k = INTRINSICS[args.res]
+            converter = CoordConverter(fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'],
+                                       dist_coeffs=k['dist'], material_diameter_mm=args.diameter_mm)
+            detector = TrtDetector(model_path=args.model, conf=args.conf, iou=args.iou,
+                                   center_x=converter.cx, center_y=converter.cy,
+                                   roi=args.roi, min_area=args.min_area)
+            if args.dry_run:
+                protocol = DryRunProtocol()
+            else:
+                from agv_vision.serial_protocol import STM32Protocol
+                protocol = STM32Protocol(port=args.port, baud=args.baud)
+                if not protocol.connect():
+                    raise RuntimeError('cannot connect specified serial port: ' + args.port)
+            flow = StackPlaceFlow(args, protocol,
+                                  lambda z: project_deadzone(converter, args.dz_center, z))
+            print('Second round targets follow first-round placement colors: ' +
+                  ' -> '.join(COLORS[c] for c in args.first_round_colors))
+            select_order = ([args.slot_colors.index(c) + 1 for c in args.first_round_colors]
+                            if args.select_by_color else [1, 2, 3])
+            print('SELECT_RING order: ' + ' -> '.join(map(str, select_order)))
+        print('camera=%s %dx%d GUI=%s mode=%s' %
+              (camera, width, height, gui, 'preview' if args.preview_only else
+               'dry-run' if args.dry_run else 'serial'))
+        print('q: quit; c/space: simulate completion ONLY in dry-run WAIT_DONE')
+        started = last_status = time.monotonic()
+        while not flow or flow.phase not in ('DONE', 'ERROR'):
+            if args.duration and time.monotonic() - started >= args.duration:
+                print('[STOP] requested duration reached')
+                break
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                raise RuntimeError('camera read failed; stop')
+            if frame.shape[:2] != (height, width):
+                raise RuntimeError('camera frame size changed; stop')
+            materials = []
+            if flow:
+                # WAIT_DONE期间不跑检测；收到反馈后下一帧重新检测。
+                if flow.phase == 'ALIGN':
+                    materials, candidates = detect_candidates(detector, converter, frame, args.roi)
+                else:
+                    candidates = []
+                flow.step(candidates)
+                if time.monotonic() - last_status >= 1.0:
+                    print('%s placement=%s color=%s select=%s %s' %
+                          (flow.phase, flow.placement, flow.color, flow.slot, flow.reason))
+                    last_status = time.monotonic()
+            if gui:
+                display = frame.copy()
+                if args.roi:
+                    x, y, w, h = args.roi
+                    cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
+                if flow:
+                    detector.draw_overlay(display, materials, target_color_id=flow.color)
+                    if flow.dz is not None:
+                        x, y = flow.dz
+                        hw, hh = args.dz_size[0] / 2, args.dz_size[1] / 2
+                        cv2.rectangle(display, (int(x - hw), int(y - hh)),
+                                      (int(x + hw), int(y + hh)), (0, 255, 0), 1)
+                    cv2.putText(display, '%s place=%s color=%s select=%s' %
+                                (flow.phase, flow.placement, flow.color, flow.slot),
+                                (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
+                    cv2.putText(display, flow.reason, (10, height - 15),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
+                cv2.imshow('Stack place 1 -> 2 -> 3', display)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
+                    break
+                if flow and key in (ord('c'), ord(' ')):
+                    flow.simulate_done()
+        return 2 if flow and flow.phase == 'ERROR' else 0
+    finally:
+        if protocol is not None:
+            protocol.disconnect()
+        if cap is not None:
+            cap.release()
+        if gui:
+            cv2.destroyAllWindows()
+
+
+def main():
+    args = parse_args()
+    try:
+        return run(args)
+    except KeyboardInterrupt:
+        print('[STOP] interrupted')
+        return 130
+    except (RuntimeError, ValueError, ImportError, OSError) as error:
+        print('[ERROR] %s' % error, file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

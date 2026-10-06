@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 import time
 import math
+import warnings
 
 
 class RingDetector:
@@ -21,6 +22,9 @@ class RingDetector:
             - center_x, center_y: 画面准心坐标
             - min_radius, max_radius: 圆环半径范围(像素)
             - hough_param1, hough_param2: HoughCircles参数
+            - hough_method: auto (默认), alt 或 gradient
+            - hough_gradient_param2: 旧版圆心累加器阈值 (默认30)
+            - hough_gradient_support: 旧版圆周边缘覆盖率 (默认0.65)
             - min_dist: 圆心最小间距
             - stability_frames: 稳定判定帧数
             - stability_threshold: 稳定判定像素阈值
@@ -39,6 +43,27 @@ class RingDetector:
         self.hough_param1 = cfg.get('hough_param1', 100)
         self.hough_param2 = cfg.get('hough_param2', 0.85)
         self.min_dist = cfg.get('min_dist', 30)
+
+        # ALT 的 param2 是 0~1 的圆度；经典算法的 param2 是累加器票数。
+        # 分开配置，不能把原来的 0.85 直接传给 HOUGH_GRADIENT。
+        self.hough_gradient_param2 = cfg.get('hough_gradient_param2', 30.0)
+        self.hough_gradient_support = cfg.get('hough_gradient_support', 0.65)
+        requested_method = cfg.get('hough_method', 'auto').lower()
+        if requested_method not in ('auto', 'alt', 'gradient'):
+            raise ValueError('hough_method must be auto, alt or gradient')
+        has_alt = hasattr(cv2, 'HOUGH_GRADIENT_ALT')
+        if requested_method == 'alt' and not has_alt:
+            raise ValueError('This OpenCV has no HOUGH_GRADIENT_ALT; use auto or gradient')
+        self.hough_method = (
+            'alt' if requested_method != 'gradient' and has_alt else 'gradient'
+        )
+        if requested_method == 'auto' and not has_alt:
+            warnings.warn(
+                'OpenCV %s: HOUGH_GRADIENT_ALT unavailable; using '
+                'HOUGH_GRADIENT with concentric-edge verification (param2=%s)'
+                % (cv2.__version__, self.hough_gradient_param2),
+                RuntimeWarning, stacklevel=2,
+            )
 
         # 稳定性验证
         self.stability_frames = cfg.get('stability_frames', 8)
@@ -132,24 +157,10 @@ class RingDetector:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         blurred = cv2.GaussianBlur(gray, (9, 9), 2)
 
-        # HoughCircles 检测
-        circles = cv2.HoughCircles(
-            blurred,
-            cv2.HOUGH_GRADIENT_ALT,
-            dp=1.5,
-            minDist=self.min_dist,
-            param1=self.hough_param1,
-            param2=self.hough_param2,
-            minRadius=self.min_radius,
-            maxRadius=self.max_radius
-        )
-
-        if circles is None:
+        raw_circles = self._detect_circles(blurred)
+        if not raw_circles:
             self.reset_stability()
             return result
-
-        # 整理圆数据
-        raw_circles = [(int(c[0]), int(c[1]), int(c[2])) for c in circles[0]]
 
         # 按圆心位置聚类分组
         concentric_groups = self._group_concentric(raw_circles)
@@ -359,6 +370,57 @@ class RingDetector:
         })
 
         return result
+
+    def _detect_circles(self, blurred):
+        """新版保留 ALT；旧版先找圆心，再验证同心圆的各条真实边缘。"""
+        if self.hough_method == 'alt':
+            circles = cv2.HoughCircles(
+                blurred, cv2.HOUGH_GRADIENT_ALT, dp=1.5,
+                minDist=self.min_dist, param1=self.hough_param1,
+                param2=self.hough_param2, minRadius=self.min_radius,
+                maxRadius=self.max_radius,
+            )
+            if circles is None:
+                return []
+            return [(int(c[0]), int(c[1]), int(c[2])) for c in circles[0]]
+
+        # 经典 Hough 每个圆心通常只返回一个半径，不能直接用于多圈过滤。
+        candidates = cv2.HoughCircles(
+            blurred, cv2.HOUGH_GRADIENT, dp=1.5,
+            minDist=self.min_dist, param1=self.hough_param1,
+            param2=self.hough_gradient_param2, minRadius=self.min_radius,
+            maxRadius=self.max_radius,
+        )
+        if candidates is None:
+            return []
+        edges = cv2.Canny(blurred, self.hough_param1 / 2, self.hough_param1)
+        # 容许 Hough 圆心和像素取整引入的少量误差。
+        edges = cv2.dilate(edges, np.ones((3, 3), dtype=np.uint8))
+        max_radius = (self.max_radius if self.max_radius > 0
+                      else max(blurred.shape))
+        radii = np.arange(max(1, self.min_radius), max_radius + 1,
+                          dtype=np.float32)
+        angles = np.arange(180, dtype=np.float32) * (2 * np.pi / 180)
+        radial_x = radii[:, None] * np.cos(angles)
+        radial_y = radii[:, None] * np.sin(angles)
+        raw_circles = []
+        for cx, cy, _ in candidates[0]:
+            sampled = cv2.remap(
+                edges, radial_x + cx, radial_y + cy, cv2.INTER_NEAREST,
+                borderMode=cv2.BORDER_CONSTANT,
+            )
+            support = np.mean(sampled > 0, axis=1)
+            # 一条边缘会占据相邻几个半径，只取覆盖率最高的一个。
+            # 不复制 Hough 半径凑圈数，实心圆/孤立圆仍由 min_group_circles 过滤。
+            supported = np.flatnonzero(support >= self.hough_gradient_support)
+            if supported.size == 0:
+                continue
+            bands = np.split(supported, np.flatnonzero(np.diff(supported) > 1) + 1)
+            for band in bands:
+                best = band[np.argmax(support[band])]
+                raw_circles.append((int(round(cx)), int(round(cy)),
+                                    int(radii[best])))
+        return raw_circles
 
     def _group_concentric(self, circles, center_threshold=30):
         """
