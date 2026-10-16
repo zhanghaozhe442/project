@@ -94,14 +94,14 @@ def parse_args(argv):
     p.add_argument('--timeout', type=float, default=0.0,
                    help='发出 SELECT_RING 后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
-    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0, -50.0],
+    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0-4, -50.0],
                    metavar=('X', 'Y'),
                    help='死区中心 mm (默认 %(default)s)')
     p.add_argument('--dz-size', type=float, nargs=2, default=list(DZ_SIZE_PX),
                    metavar=('LEN', 'WID'),
                    help='死区矩形尺寸px (默认 %(default)s): '
                         '目标环心像素须落在 长LENx宽WID 矩形内')
-    p.add_argument('--dz-frames', type=int, default=3,
+    p.add_argument('--dz-frames', type=int, default=1,
                    help='目标环心连续停留在死区内的帧数才发 SELECT_RING '
                         '(默认3)')
     p.add_argument('--min-radius', type=int, default=None,
