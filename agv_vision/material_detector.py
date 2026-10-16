@@ -41,6 +41,8 @@ class MaterialSlotTracker:
     - 1号消失 → 剩余物块仍为 2,3; 3号消失 → 剩余为 1,2
     - 消失后重现 → 恢复原编号
     - 同时检测到 max_id 个物块时, 强制从左到右分配为 1,2,3
+    - 可见槽位ID必须从左到右递增: 如从左到右为 2,1 时强制输出为 1,2
+    - 可见为两环且ID为 1,3 时, 强制改为 1,2
     """
 
     def __init__(self, max_id=3, match_dist=90.0,
@@ -150,6 +152,21 @@ class MaterialSlotTracker:
                                    'y': d[1], 'missed': 0})
             # 三个物块都出现, 不再需要幽灵记忆
             self.ghosts = []
+
+        # ---- 3.7) 顺序修正: 可见轨迹ID从左到右必须递增 ----
+        # 匹配错位导致从左到右为 2,1 (或 3,1 / 3,2 等) 时,
+        # 按x排序强制把升序ID重新分配给可见轨迹, 输出恢复 1,2
+        new_active.sort(key=lambda t: t['x'])
+        visible_ids = sorted(t['id'] for t in new_active)
+        if visible_ids != [t['id'] for t in new_active]:
+            for t, new_id in zip(new_active, visible_ids):
+                t['id'] = new_id
+
+        # ---- 3.8) 两环可见且为 1,3 时, 强制改为 1,2 ----
+        # (3.7 已保证 new_active 按x从左到右排序, 直接左1右2)
+        if len(new_active) == 2 and visible_ids == [1, 3]:
+            for t, new_id in zip(new_active, (1, 2)):
+                t['id'] = new_id
 
         # ---- 4) 幽灵老化, 超时释放 ----
         kept_ghosts = []

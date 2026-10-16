@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""同色两层码垛测试: RAWDATA -> 视觉死区 -> SELECT_RING 1/2/3 -> 一次0x43。
+"""同色两层码垛测试: RAWDATA -> 视觉死区 -> 0x44(action=0, slot) -> 一次0x43。
 
 第二轮依次检测第一轮第1/2/3次放置的颜色，由 --first-round-colors 指定。
 检测目标是暂存区的下层物块，颜色顺序不取自第二轮车上槽位。
-SELECT_RING 默认仍按1/2/3触发；下位机完成对应转盘和放置动作。
---select-by-color 配合 --slot-colors 可改为触发车上同色物块的实际槽位。
+统一由0x44触发放置，0x42只用于抓取；本脚本不发送0x42。
+0x44载荷为[action=0, slot, 0, 0, 0, 0]，slot按目标颜色匹配第二轮车上槽位。
 复用 agv_vision 的 YOLO ONNX 检测器 (OpenCV DNN)、坐标转换和串口封装。
 --dry-run 不打开串口；--preview-only 不加载模型、不连接串口。
 """
@@ -18,6 +18,7 @@ import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
+CRANE_ACTION_PLACE = 0
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
 INTRINSICS = {
@@ -38,9 +39,9 @@ def parse_args(argv=None):
                    help='第一轮第1/2/3次实际放置的颜色；决定第二轮检测顺序；1红 2黄 3蓝 4绿 5黑 6浅蓝')
     p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
                    metavar=('SLOT1', 'SLOT2', 'SLOT3'),
-                   help='第二轮车上槽位1/2/3颜色；不改变检测顺序，供 --select-by-color 使用')
+                   help='第二轮车上槽位1/2/3颜色；必须指定，用于按第一轮颜色匹配车上槽位')
     p.add_argument('--select-by-color', action='store_true',
-                   help='按车上同色物块槽位触发0x42；默认仍按1/2/3触发')
+                   help='兼容旧参数；现在始终按颜色匹配第二轮车上槽位')
     p.add_argument('--res', type=int, choices=(320, 640), default=640)
     p.add_argument('--model', default=str(PROJECT_DIR / 'best.onnx'),
                    help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
@@ -58,8 +59,9 @@ def parse_args(argv=None):
                    metavar=('WIDTH_PX', 'HEIGHT_PX'), help='死区完整宽、高')
     p.add_argument('--dz-frames', type=int, default=3)
     p.add_argument('--smooth-alpha', type=float, default=0.4)
-    p.add_argument('--select-repeat', type=int, default=1,
-                   help='默认单发；大于1要求下位机对重复指令去重')
+    p.add_argument('--place-repeat', '--select-repeat', dest='place_repeat', type=int, default=1,
+                   help='0x44放置指令发送次数；默认单发；--select-repeat 为兼容别名；'
+                        '大于1要求下位机对重复指令去重')
     p.add_argument('--timeout', type=float, default=0.0,
                    help='触发后等待0x43秒数；0不限；超时停止，不重发')
     p.add_argument('--dry-run', action='store_true', help='检测/状态机预演，不连接串口')
@@ -69,9 +71,9 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if not args.preview_only and args.first_round_colors is None:
         p.error('请指定 --first-round-colors，填写第一轮第1/2/3次实际放置的颜色')
-    if not args.preview_only and args.select_by_color:
+    if not args.preview_only:
         if args.slot_colors is None:
-            p.error('--select-by-color 需要 --slot-colors，填写第二轮车上槽位颜色')
+            p.error('请指定 --slot-colors，填写第二轮车上槽位1/2/3的实际颜色')
         if len(set(args.slot_colors)) != 3:
             p.error('按颜色选槽位时，车上三个槽位的颜色必须不同')
         if sorted(args.first_round_colors) != sorted(args.slot_colors):
@@ -88,8 +90,8 @@ def parse_args(argv=None):
         p.error('conf、iou、smooth-alpha 必须在(0,1]')
     if min(args.dz_size) <= 0 or args.diameter_mm <= 0 or args.min_area <= 0:
         p.error('死区尺寸、物料直径、min-area 必须为正')
-    if min(args.timeout, args.duration) < 0 or min(args.dz_frames, args.select_repeat, args.baud) < 1:
-        p.error('timeout/duration 不得为负；dz-frames/select-repeat/baud 必须为正')
+    if min(args.timeout, args.duration) < 0 or min(args.dz_frames, args.place_repeat, args.baud) < 1:
+        p.error('timeout/duration 不得为负；dz-frames/place-repeat/baud 必须为正')
     lo, hi = args.depth_range
     if not (0 < lo < hi <= 32767):
         p.error('depth-range 必须满足 0<MIN<MAX<=32767')
@@ -116,7 +118,8 @@ class DryRunProtocol:
     def rawdata_send(self, x, y, z):
         return True
 
-    def select_ring(self, slot):
+    def crane_execute(self, action, slot=0):
+        self.is_crane_done = False
         return True
 
     def disconnect(self):
@@ -141,7 +144,7 @@ class StackPlaceFlow:
         self.sent_at = None
         self.reason = 'waiting same-color base block'
         self.raw_count = 0
-        self.select_count = 0
+        self.place_count = 0
 
     @property
     def placement(self):
@@ -151,9 +154,7 @@ class StackPlaceFlow:
     def slot(self):
         if self.index >= 3:
             return None
-        if self.args.select_by_color:
-            return self.args.slot_colors.index(self.color) + 1
-        return self.placement
+        return self.args.slot_colors.index(self.color) + 1
 
     @property
     def color(self):
@@ -177,7 +178,7 @@ class StackPlaceFlow:
         if self.phase == 'WAIT_DONE':
             if self.protocol.is_crane_done:
                 self.protocol.is_crane_done = False
-                self.emit('[RX 0x43] placement=%d color=%s select=%d complete' %
+                self.emit('[RX 0x43] placement=%d color=%s slot=%d complete' %
                           (self.placement, COLORS[self.color], self.slot))
                 self.index += 1
                 self.reject('waiting next same-color base block')
@@ -223,7 +224,7 @@ class StackPlaceFlow:
             old + alpha * (new - old) for old, new in zip(self.xyz, raw))
         payload = tuple(int(round(v)) for v in self.xyz)
         if not self.protocol.rawdata_send(*payload):
-            self.fail('RAWDATA write failed; stop before SELECT_RING')
+            self.fail('RAWDATA write failed; stop before CRANE_EXECUTE(0x44)')
             return
         self.raw_count += 1
         self.reason = 'RAWDATA %s mm; dz=%d/%d' % (payload, self.count, self.args.dz_frames)
@@ -231,21 +232,23 @@ class StackPlaceFlow:
             return
         # 清旧反馈在发指令之前；发送过程中返回的新0x43必须保留。
         self.protocol.is_crane_done = False
-        for _ in range(self.args.select_repeat):
+        for _ in range(self.args.place_repeat):
             if not self.protocol.is_connected:
                 break
-            if self.protocol.select_ring(self.slot):
-                self.select_count += 1
+            if self.protocol.crane_execute(CRANE_ACTION_PLACE, slot=self.slot):
+                self.place_count += 1
                 if self.phase != 'WAIT_DONE':
                     self.phase = 'WAIT_DONE'
                     self.sent_at = self.clock()
+                if self.protocol.is_crane_done:
+                    break
             else:
                 break
         if self.phase != 'WAIT_DONE':
-            self.fail('SELECT_RING write failed; no automatic retry')
+            self.fail('CRANE_EXECUTE(0x44) write failed; no automatic retry')
             return
-        self.reason = 'SELECT_RING %d sent; waiting one 0x43' % self.slot
-        self.emit('[%sTX 0x42] placement=%d color=%s select=%d; rotate/place handled by STM32' %
+        self.reason = 'CRANE_EXECUTE(0x44) action=0 slot=%d sent; waiting one 0x43' % self.slot
+        self.emit('[%sTX 0x44] action=0 placement=%d color=%s slot=%d; place handled by STM32' %
                   ('DRY ' if self.args.dry_run else '', self.placement, COLORS[self.color], self.slot))
 
     def simulate_done(self):
@@ -310,9 +313,9 @@ def run(args):
                                   lambda z: project_deadzone(converter, args.dz_center, z))
             print('Second round targets follow first-round placement colors: ' +
                   ' -> '.join(COLORS[c] for c in args.first_round_colors))
-            select_order = ([args.slot_colors.index(c) + 1 for c in args.first_round_colors]
-                            if args.select_by_color else [1, 2, 3])
-            print('SELECT_RING order: ' + ' -> '.join(map(str, select_order)))
+            slot_order = [args.slot_colors.index(c) + 1 for c in args.first_round_colors]
+            print('Placement trigger: CRANE_EXECUTE(0x44), action=0; no SELECT_RING')
+            print('0x44 slot order: ' + ' -> '.join(map(str, slot_order)))
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
@@ -336,7 +339,7 @@ def run(args):
                     candidates = []
                 flow.step(candidates)
                 if time.monotonic() - last_status >= 1.0:
-                    print('%s placement=%s color=%s select=%s %s' %
+                    print('%s placement=%s color=%s slot=%s %s' %
                           (flow.phase, flow.placement, flow.color, flow.slot, flow.reason))
                     last_status = time.monotonic()
             if gui:
@@ -351,7 +354,7 @@ def run(args):
                         hw, hh = args.dz_size[0] / 2, args.dz_size[1] / 2
                         cv2.rectangle(display, (int(x - hw), int(y - hh)),
                                       (int(x + hw), int(y + hh)), (0, 255, 0), 1)
-                    cv2.putText(display, '%s place=%s color=%s select=%s' %
+                    cv2.putText(display, '%s place=%s color=%s slot=%s' %
                                 (flow.phase, flow.placement, flow.color, flow.slot),
                                 (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
                     cv2.putText(display, flow.reason, (10, height - 15),

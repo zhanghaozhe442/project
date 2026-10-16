@@ -353,7 +353,7 @@ class STM32Protocol:
         payload = bytes([0x01 if on else 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
         return self._send_frame(self.CMD_LED, payload)
 
-    def crane_execute(self, action):
+    def crane_execute(self, action, slot=0):
         """
         发送指令触发STM32执行塔吊抓取/放置动作
 
@@ -361,10 +361,14 @@ class STM32Protocol:
         动作完成后回传 0x43 响应。
 
         :param action: 0=放置(张开夹爪放下), 1=抓取(闭合夹爪提起)
+        :param slot: 车上物料盘槽号1/2/3; 默认0保留原有不指定槽位的调用
+        载荷: [action, slot, 0, 0, 0, 0]。
         """
+        if slot not in (0, 1, 2, 3):
+            raise ValueError('slot must be 0, 1, 2 or 3')
         self.is_crane_done = False
-        payload = bytes([action & 0xFF])
-        payload += bytes(5)
+        payload = bytes([action & 0xFF, slot])
+        payload += bytes(4)
         return self._send_frame(self.CMD_CRANE_EXECUTE, payload)
 
     def car_move_to_zone(self, zone_id):
