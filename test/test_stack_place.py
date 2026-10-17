@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""同色两层码垛测试: RAWDATA -> 视觉死区 -> 0x44(action=0, slot) -> 一次0x43。
+"""同色两层码垛测试: RAWDATA(XY、圆盘目标索引、yaw) -> 视觉死区 -> 一次0x43。
 
 第二轮依次检测第一轮第1/2/3次放置的颜色，由 --first-round-colors 指定。
 检测目标是暂存区的下层物块，颜色顺序不取自第二轮车上槽位。
-统一由0x44触发放置，0x42只用于抓取；本脚本不发送0x42。
-0x44载荷为[action=0, slot, 0, 0, 0, 0]，slot按目标颜色匹配第二轮车上槽位。
+本脚本只发送0x33，圆盘转位与放置由下位机处理。
+原Z的两个字节改为当前待放颜色对应的车上圆盘目标槽号1/2/3。
 复用 agv_vision 的 YOLO ONNX 检测器 (OpenCV DNN)、坐标转换和串口封装。
+圆环检测车体yaw，经EmaFilterAngle(alpha=0.4)滤波后随0x33发送。
+0x33: [39][33][x:int16 LE][y:int16 LE][target_index:uint16 LE][yaw:float32 LE][XOR][FF]，共14字节。
 --dry-run 不打开串口；--preview-only 不加载模型、不连接串口。
+
+ROS2串口日志 (source ROS2环境后自动启用，也可加 --ros):
+    ros2 topic echo /stack_place/serial_log
+    --ros-topic 可改话题，--no-ros 禁用；预演发送记录标为DRY。
 """
 
 import argparse
@@ -18,7 +24,6 @@ import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
-CRANE_ACTION_PLACE = 0
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
 INTRINSICS = {
@@ -53,21 +58,23 @@ def parse_args(argv=None):
     p.add_argument('--diameter-mm', type=float, default=50.0)
     p.add_argument('--depth-range', nargs=2, type=float, default=[1.0, 32767.0],
                    metavar=('MIN', 'MAX'))
-    p.add_argument('--dz-center', nargs=2, type=float, default=[12.0, -50.0],
+    p.add_argument('--dz-center', nargs=2, type=float, default=[12.0-2, -50.0],
                    metavar=('X_MM', 'Y_MM'))
     p.add_argument('--dz-size', nargs=2, type=float, default=[6.0, 4.0],
                    metavar=('WIDTH_PX', 'HEIGHT_PX'), help='死区完整宽、高')
     p.add_argument('--dz-frames', type=int, default=3)
     p.add_argument('--smooth-alpha', type=float, default=0.4)
-    p.add_argument('--place-repeat', '--select-repeat', dest='place_repeat', type=int, default=1,
-                   help='0x44放置指令发送次数；默认单发；--select-repeat 为兼容别名；'
-                        '大于1要求下位机对重复指令去重')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='触发后等待0x43秒数；0不限；超时停止，不重发')
+                   help='死区到位后等待0x43秒数；0不限；超时停止')
     p.add_argument('--dry-run', action='store_true', help='检测/状态机预演，不连接串口')
     p.add_argument('--preview-only', action='store_true', help='只看相机，不加载模型/串口')
     p.add_argument('--headless', action='store_true', help='禁用窗口；无DISPLAY时自动启用')
     p.add_argument('--duration', type=float, default=0.0, help='运行秒数；0不限')
+    ros = p.add_mutually_exclusive_group()
+    ros.add_argument('--ros', action='store_true', help='启用ROS2串口日志；ROS环境下自动启用')
+    ros.add_argument('--no-ros', action='store_true', help='禁用ROS2串口日志')
+    p.add_argument('--ros-topic', default='/stack_place/serial_log',
+                   help='串口收发日志话题，std_msgs/String (默认 %(default)s)')
     args = p.parse_args(argv)
     if not args.preview_only and args.first_round_colors is None:
         p.error('请指定 --first-round-colors，填写第一轮第1/2/3次实际放置的颜色')
@@ -90,8 +97,8 @@ def parse_args(argv=None):
         p.error('conf、iou、smooth-alpha 必须在(0,1]')
     if min(args.dz_size) <= 0 or args.diameter_mm <= 0 or args.min_area <= 0:
         p.error('死区尺寸、物料直径、min-area 必须为正')
-    if min(args.timeout, args.duration) < 0 or min(args.dz_frames, args.place_repeat, args.baud) < 1:
-        p.error('timeout/duration 不得为负；dz-frames/place-repeat/baud 必须为正')
+    if min(args.timeout, args.duration) < 0 or min(args.dz_frames, args.baud) < 1:
+        p.error('timeout/duration 不得为负；dz-frames/baud 必须为正')
     lo, hi = args.depth_range
     if not (0 < lo < hi <= 32767):
         p.error('depth-range 必须满足 0<MIN<MAX<=32767')
@@ -110,16 +117,64 @@ def project_deadzone(converter, center, z):
     return float(pixels[0, 0, 0]), float(pixels[0, 0, 1])
 
 
+class RosSerialLogPublisher:
+    """可选ROS2日志；独立context/executor，退出时释放，不影响其他节点。"""
+
+    def __init__(self, topic='/stack_place/serial_log'):
+        import threading
+        import rclpy
+        from rclpy.context import Context
+        from rclpy.executors import SingleThreadedExecutor
+        from std_msgs.msg import String
+
+        self._rclpy = rclpy
+        self._String = String
+        self._context = Context()
+        self._node = self._executor = self._thread = None
+        self._lock = threading.Lock()
+        self._started = time.monotonic()
+        self._count = 0
+        try:
+            rclpy.init(args=[], context=self._context)
+            self._node = rclpy.create_node('stack_place_serial_log_%d' % os.getpid(),
+                                            context=self._context)
+            self._pub = self._node.create_publisher(String, topic, 10)
+            self._executor = SingleThreadedExecutor(context=self._context)
+            self._executor.add_node(self._node)
+            self._thread = threading.Thread(target=self._executor.spin, daemon=True)
+            self._thread.start()
+        except Exception:
+            self.shutdown()
+            raise
+
+    def publish(self, text):
+        try:
+            with self._lock:
+                msg = self._String()
+                msg.data = '[%7.2fs #%d] %s' % (
+                    time.monotonic() - self._started, self._count, text)
+                self._pub.publish(msg)
+                self._count += 1
+        except Exception as error:
+            print('[ROS2] log publish failed: %s' % error, file=sys.stderr)
+
+    def shutdown(self):
+        if self._executor is not None:
+            self._executor.shutdown(timeout_sec=1.0)
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+        if self._node is not None:
+            self._node.destroy_node()
+        if self._context.ok():
+            self._rclpy.shutdown(context=self._context)
+
+
 class DryRunProtocol:
     """只模拟接口，不打开串口，不发机械动作。"""
     is_connected = True
     is_crane_done = False
 
-    def rawdata_send(self, x, y, z):
-        return True
-
-    def crane_execute(self, action, slot=0):
-        self.is_crane_done = False
+    def rawdata_send(self, x, y, target_index, yaw_angle=0.0):
         return True
 
     def disconnect(self):
@@ -129,12 +184,18 @@ class DryRunProtocol:
 class StackPlaceFlow:
     """ALIGN -> WAIT_DONE -> 第一轮下一放置颜色；放置序号1、2、3。"""
 
-    def __init__(self, args, protocol, projector, emit=print, clock=time.monotonic):
+    def __init__(self, args, protocol, projector, emit=print, clock=time.monotonic,
+                 serial_log=None):
+        from agv_vision.detection_filter import EmaFilterAngle
+
         self.args = args
         self.protocol = protocol
         self.projector = projector
         self.emit = emit
         self.clock = clock
+        self.serial_log = serial_log
+        self.yaw_filter = EmaFilterAngle(alpha=0.4)
+        self.yaw_angle = 0.0
         self.index = 0
         self.phase = 'ALIGN'
         self.count = 0
@@ -171,8 +232,17 @@ class StackPlaceFlow:
         self.phase = 'ERROR'
         self.emit('[STOP] ' + reason)
 
-    def step(self, candidates):
-        """candidates = [(检测字典, 原始XYZ)]，仅包含ROI内本帧检测。"""
+    def _log_serial(self, text):
+        if self.serial_log is not None:
+            prefix = 'DRY ' if self.args.dry_run else ''
+            try:
+                self.serial_log(prefix + text)
+            except Exception as error:
+                # 观测日志失败不能中断已发送动作的状态更新。
+                print('[ROS2] serial log failed: %s' % error, file=sys.stderr)
+
+    def step(self, candidates, ring_result=None):
+        """candidates为ROI内物块；ring_result为全图圆环检测，用于车体yaw。"""
         if self.phase in ('DONE', 'ERROR'):
             return
         if self.phase == 'WAIT_DONE':
@@ -181,22 +251,33 @@ class StackPlaceFlow:
                 self.emit('[RX 0x43] placement=%d color=%s slot=%d complete' %
                           (self.placement, COLORS[self.color], self.slot))
                 self.index += 1
+                self.place_count += 1
                 self.reject('waiting next same-color base block')
+                self.yaw_filter.reset()
+                self.yaw_angle = 0.0
                 self.sent_at = None
                 self.phase = 'DONE' if self.index == 3 else 'ALIGN'
                 if self.phase == 'DONE':
                     self.emit('[DONE] stacked in first-round placement color order')
                 return  # 下一帧再检测，禁止复用完成反馈所在帧的旧坐标。
             if not self.protocol.is_connected:
-                self.fail('serial disconnected after trigger; do not retry automatically')
+                self.fail('serial disconnected while waiting for 0x43')
             elif self.args.timeout and self.clock() - self.sent_at >= self.args.timeout:
-                self.fail('0x43 timeout; do not retry automatically')
+                self.fail('0x43 timeout; stop without resending')
             return  # 等塔吊完成时不发送RAWDATA，也不判断到位反馈。
 
         self.protocol.is_crane_done = False  # 未触发的旧反馈不推进流程。
         if not self.protocol.is_connected:
-            self.fail('serial disconnected before trigger')
+            self.fail('serial disconnected before RAWDATA')
             return
+        ring_result = ring_result or {}
+        yaw = ring_result.get('yaw_angle')
+        if (ring_result.get('ring_count', 0) >= 2
+                and yaw is not None and math.isfinite(yaw)):
+            self.yaw_angle = self.yaw_filter.update(yaw)
+        else:
+            self.yaw_filter.reset()
+            self.yaw_angle = 0.0
         same_color = [(m, xyz) for m, xyz in candidates if m.get('color_id') == self.color]
         if len(same_color) != 1:
             self.reject('no same-color base block' if not same_color else
@@ -219,41 +300,35 @@ class StackPlaceFlow:
                   abs(point[1] - self.dz[1]) <= self.args.dz_size[1] / 2)
         self.count = self.count + 1 if inside else 0
         alpha = self.args.smooth_alpha
-        # 触发前最后一帧发当前原始坐标，避免把仍有EMA滞后的坐标交给放置动作。
+        # 死区到位的最后一帧发当前原始XY，避免EMA滞后；Z仅在上位机估深/投影。
         self.xyz = tuple(raw) if self.xyz is None or self.count >= self.args.dz_frames else tuple(
             old + alpha * (new - old) for old, new in zip(self.xyz, raw))
-        payload = tuple(int(round(v)) for v in self.xyz)
-        if not self.protocol.rawdata_send(*payload):
-            self.fail('RAWDATA write failed; stop before CRANE_EXECUTE(0x44)')
+        payload = (int(round(self.xyz[0])), int(round(self.xyz[1])), self.slot)
+        if not self.protocol.rawdata_send(*payload, yaw_angle=self.yaw_angle):
+            self._log_serial('TX_FAILED RAWDATA(0x33) x=%d y=%d mm target_index=%d yaw_angle=%sdeg' %
+                             (*payload, self.yaw_angle))
+            self.fail('RAWDATA write failed; stop without resending')
             return
         self.raw_count += 1
-        self.reason = 'RAWDATA %s mm; dz=%d/%d' % (payload, self.count, self.args.dz_frames)
+        self._log_serial('TX RAWDATA(0x33) x=%d y=%d mm target_index=%d '
+                         'yaw_angle=%sdeg placement=%d color=%s(%d) slot=%d dz=%d/%d' %
+                         (*payload, self.yaw_angle, self.placement, COLORS[self.color], self.color,
+                          self.slot, self.count, self.args.dz_frames))
+        self.reason = 'RAWDATA XY=%s mm target_index=%d yaw=%.2fdeg; dz=%d/%d' % (
+            payload[:2], payload[2], self.yaw_angle, self.count, self.args.dz_frames)
         if self.count < self.args.dz_frames:
             return
-        # 清旧反馈在发指令之前；发送过程中返回的新0x43必须保留。
-        self.protocol.is_crane_done = False
-        for _ in range(self.args.place_repeat):
-            if not self.protocol.is_connected:
-                break
-            if self.protocol.crane_execute(CRANE_ACTION_PLACE, slot=self.slot):
-                self.place_count += 1
-                if self.phase != 'WAIT_DONE':
-                    self.phase = 'WAIT_DONE'
-                    self.sent_at = self.clock()
-                if self.protocol.is_crane_done:
-                    break
-            else:
-                break
-        if self.phase != 'WAIT_DONE':
-            self.fail('CRANE_EXECUTE(0x44) write failed; no automatic retry')
-            return
-        self.reason = 'CRANE_EXECUTE(0x44) action=0 slot=%d sent; waiting one 0x43' % self.slot
-        self.emit('[%sTX 0x44] action=0 placement=%d color=%s slot=%d; place handled by STM32' %
+        # 0x33已携带圆盘目标槽号；保留最后一帧发送期间返回的新0x43。
+        self.phase = 'WAIT_DONE'
+        self.sent_at = self.clock()
+        self.reason = 'RAWDATA target_index=%d sent; waiting one 0x43' % self.slot
+        self.emit('[%sTX 0x33] placement=%d color=%s target_index=%d; place handled by STM32' %
                   ('DRY ' if self.args.dry_run else '', self.placement, COLORS[self.color], self.slot))
 
     def simulate_done(self):
         if self.args.dry_run and self.phase == 'WAIT_DONE':
             self.protocol.is_crane_done = True
+            self._log_serial('RX crane_done(0x43) simulated')
 
 
 def detect_candidates(detector, converter, frame, roi):
@@ -282,8 +357,16 @@ def run(args):
     from material_serial import open_camera, set_camera_resolution
     gui = not args.headless and (not sys.platform.startswith('linux') or
                                 bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')))
-    cap = protocol = detector = None
+    cap = protocol = detector = ros_pub = None
     try:
+        if (not args.preview_only and not args.no_ros
+                and (args.ros or os.environ.get('ROS_DISTRO'))):
+            try:
+                ros_pub = RosSerialLogPublisher(args.ros_topic)
+                print('ROS2 serial log: %s (std_msgs/String)' % args.ros_topic)
+                print('查看发送数据: ros2 topic echo %s' % args.ros_topic)
+            except Exception as error:
+                print('[ROS2] serial log unavailable: %s' % error, file=sys.stderr)
         cap, camera = open_camera(args.camera)
         if cap is None:
             raise RuntimeError('cannot open camera')
@@ -296,26 +379,42 @@ def run(args):
         if not args.preview_only:
             from agv_vision.coord_converter import CoordConverter
             from agv_vision.yolo_detector import YoloDetector
+            from agv_vision.ring_detector import RingDetector
             k = INTRINSICS[args.res]
             converter = CoordConverter(fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'],
                                        dist_coeffs=k['dist'], material_diameter_mm=args.diameter_mm)
             detector = YoloDetector(model_path=args.model, conf=args.conf, iou=args.iou,
                                     center_x=converter.cx, center_y=converter.cy,
                                     roi=args.roi, min_area=args.min_area)
+            scale = width / 640.0
+            ring_detector = RingDetector({
+                'center_x': width // 2, 'center_y': height // 2,
+                'min_radius': max(6, int(20 * scale)),
+                'max_radius': int(180 * scale),
+                'min_dist': max(8, int(30 * scale)),
+                'hough_param1': 100.0, 'hough_param2': 0.85,
+                'stability_frames': 8, 'stability_threshold': 5.0,
+                'color_detect': True,
+            })
             if args.dry_run:
                 protocol = DryRunProtocol()
             else:
-                from agv_vision.serial_protocol import STM32Protocol
-                protocol = STM32Protocol(port=args.port, baud=args.baud)
+                from stack_serial_protocol import StackSTM32Protocol
+                protocol = StackSTM32Protocol(port=args.port, baud=args.baud)
+                if ros_pub is not None:
+                    protocol.on_rx_data = lambda name, raw: ros_pub.publish(
+                        'RX %s hex=%s' % (name, bytes(raw).hex(' ')))
                 if not protocol.connect():
                     raise RuntimeError('cannot connect specified serial port: ' + args.port)
             flow = StackPlaceFlow(args, protocol,
-                                  lambda z: project_deadzone(converter, args.dz_center, z))
+                                  lambda z: project_deadzone(converter, args.dz_center, z),
+                                  serial_log=ros_pub.publish if ros_pub is not None else None)
             print('Second round targets follow first-round placement colors: ' +
                   ' -> '.join(COLORS[c] for c in args.first_round_colors))
             slot_order = [args.slot_colors.index(c) + 1 for c in args.first_round_colors]
-            print('Placement trigger: CRANE_EXECUTE(0x44), action=0; no SELECT_RING')
-            print('0x44 slot order: ' + ' -> '.join(map(str, slot_order)))
+            print('RAWDATA(0x33) only; turntable rotation/place handled by STM32')
+            print('0x33: XY int16 + target_index uint16 + filtered yaw float32, 14 bytes')
+            print('Target index order: ' + ' -> '.join(map(str, slot_order)))
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
@@ -333,11 +432,13 @@ def run(args):
             materials = []
             if flow:
                 # WAIT_DONE期间不跑检测；收到反馈后下一帧重新检测。
+                ring_result = None
                 if flow.phase == 'ALIGN':
                     materials, candidates = detect_candidates(detector, converter, frame, args.roi)
+                    ring_result = ring_detector.process_frame(frame)
                 else:
                     candidates = []
-                flow.step(candidates)
+                flow.step(candidates, ring_result)
                 if time.monotonic() - last_status >= 1.0:
                     print('%s placement=%s color=%s slot=%s %s' %
                           (flow.phase, flow.placement, flow.color, flow.slot, flow.reason))
@@ -373,6 +474,8 @@ def run(args):
             cap.release()
         if gui:
             cv2.destroyAllWindows()
+        if ros_pub is not None:
+            ros_pub.shutdown()
 
 
 def main():

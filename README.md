@@ -1,4 +1,7 @@
 # AGV 智能搬运视觉系统
+
+10.17更新：`test_ring_place.py` 和 `test_ring_place_grab.py` 的 `0x31` 将 `stable` 替换为小端 `float32` 偏航角，总帧长改为13字节；之前新增的 `0x61` 发送已注释。ROS 节点仍使用原10字节协议，详见下文。
+
 10.16更新，因为抓取和放置齿条行程不同，这个版本统一用0x42作为抓取触发，0x44作为放置触发，防止逻辑混乱。
 针对物体放在圆环上会把圆环挡住，所以码垛和放置后抓回统一用0x33，检测物体坐标。
 负责摄像头采集、二维码扫码、物料颜色识别、同心圆环检测，通过串口与 STM32 底盘通信，编排完整的搬运比赛流程。
@@ -58,6 +61,8 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 | 模块 | 功能 |
 |------|------|
 | serial_protocol.py | STM32 串口协议（10字节定长帧含XOR校验 + 二维码变长帧含XOR校验，115200 波特率） |
+| test/ring_serial_protocol.py | 两个圆环测试脚本的协议扩展：0x31使用13字节帧，携带float32偏航角；其他指令沿用10字节帧 |
+| test/stack_serial_protocol.py | 码垛0x33使用14字节帧：XY + 圆盘目标索引(uint16 LE) + 车体yaw(float32 LE)；码垛只发送0x33 |
 | material_detector.py | 物料颜色识别（HSV 阈值 + 轮廓检测，6 色）+ 固定ID槽位跟踪（MaterialSlotTracker/detect_slots） |
 | ring_detector.py | 同心圆环检测（HoughCircles + 同心圆过滤 + 颜色识别） |
 | qr_detector.py | 二维码扫码（OpenCV 快速 + 透视变换深度管线） |
@@ -78,6 +83,8 @@ serial_bridge    ── /serial_bridge/crane_done ── task_manager_node      
 
 XOR 校验 = 功能码 ⊕ 载荷[0] ⊕ 载荷[1] ⊕ ... ⊕ 载荷[5]
 
+例外：两个圆环测试脚本的 `0x31` 使用9字节载荷、13字节整帧；码垛脚本的 `0x33` 使用10字节载荷、14字节整帧。XOR均覆盖功能码和全部载荷；不增加长度字段，下位机须使用对应脚本的协议版本确定帧长。
+
 ### 功能码（一次性指令，指挥下位机执行操作）
 
 | 功能码 | 名称 | 说明 |
@@ -97,13 +104,13 @@ XOR 校验 = 功能码 ⊕ 载荷[0] ⊕ 载荷[1] ⊕ ... ⊕ 载荷[5]
 
 | 功能码 | 名称 | 说明 |
 |--------|------|------|
-| 0x31 | Circle_Centre | 圆环检测偏移 (mm) + 环号 + 稳定标志，检测到 1 个及以上圆环时发送（含目标环缺失回退 2 号环） |
-| 0x33 | RawData | 物料检测三维坐标 (mm)，用于码垛/取回精定位 |
+| 0x31 | Circle_Centre | 圆环偏移(mm) + 环号：两个圆环测试脚本附加float32偏航角（13字节帧）；ROS仍附加stable（原10字节帧）。含目标环缺失回退2号环 |
+| 0x33 | RawData | 码垛为XY(mm) + 圆盘目标索引(uint16) + 车体yaw(float32)，14字节帧；其他脚本/ROS仍为XYZ的10字节帧 |
 
-数据流与功能码使用相同的帧格式（10字节，XOR校验），区别在于：
+数据流持续发送，一次性指令在状态机切换时发送。默认帧长10字节；两个圆环测试脚本的 `0x31` 为13字节，码垛脚本的 `0x33` 为14字节，均带XOR校验：
 - **功能码**：状态机切换时发一次（实际连发多次防丢包）
 
-### 各指令载荷详解（普通指令帧 10 字节）
+### 各指令载荷详解（默认10字节；圆环0x31为13字节，码垛0x33为14字节）
 
 #### 0x21 CarMove_Abs — 导航到区域
 
@@ -137,7 +144,36 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 | y | int16 LE | Y 方向相对位移 (mm) |
 | time | uint8 | 运动时间 (0.1秒/单位, 最大255=25.5秒) |
 
-#### 0x31 Circle_Centre — 圆环偏移微调（含环号 + 稳定标志）
+#### 0x31 Circle_Centre — 圆环偏移、环号与浮点偏航角（测试脚本，13字节）
+
+适用于 `test/test_ring_place.py`、`test/test_ring_place_grab.py` 及其无头入口，发送实现为 [test/ring_serial_protocol.py](test/ring_serial_protocol.py)。
+
+```text
+[0x39][0x31][ ox_lo ox_hi | oy_lo oy_hi | ring_id | yaw_0 yaw_1 yaw_2 yaw_3 ][XOR][0xFF]
+             int16 LE     int16 LE      uint8        float32 LE
+```
+
+| 字节位置（从0开始） | 字段 | 类型 | 说明 |
+|------|------|------|------|
+| 0 | head | uint8 | 固定0x39 |
+| 1 | function | uint8 | 固定0x31 |
+| 2–3 | offset_x | int16 LE | 目标环心相对死区中心的X偏移，单位mm |
+| 4–5 | offset_y | int16 LE | 目标环心相对死区中心的Y偏移，单位mm |
+| 6 | ring_id | uint8 | 当前目标环号1/2/3 |
+| 7–10 | yaw_angle | IEEE 754 float32 LE | 经EmaFilterAngle滤波的偏航角，单位度，正=右偏；不取反、不转整数 |
+| 11 | XOR | uint8 | 字节1至10逐字节异或，不含帧头、校验和帧尾 |
+| 12 | tail | uint8 | 固定0xFF |
+
+- Python载荷编码为 `struct.pack('<hhBf', offset_x, offset_y, ring_id, yaw_angle)`，载荷9字节，整帧13字节。坐标仍为整数mm，角度保留小数。
+- yaw复用现有 `agv_vision/detection_filter.py` 的 `EmaFilterAngle(alpha=0.4)`，支持正负180度环绕。首个有效角度直接输出，后续按角度差做EMA平滑；角度仍使用float32发送。
+- 不再携带 `stable`；不足两个环、角度缺失或非有限值时发送 `0.0` 并重置yaw滤波历史，恢复检测后从新角度开始。切换目标环或重新开始流程时也重置滤波器。
+- 之前新增的 `0x61` 发送已注释，偏航角随 `0x31` 数据流发送。`0x33`、`0x42`、`0x44` 等指令仍为10字节。
+- 下位机需同步按13字节接收此版本的 `0x31`，将字节7–10解码为小端float32；浮点字段可能包含0xFF，不能遇到首个0xFF就截帧。
+- 原ROS桥接和其他未迁移脚本仍发送下面的10字节版本，同一连接应使用一致的协议版本。
+
+##### 原ROS版本：0x31含stable，10字节
+
+以下格式仅对应 `agv_vision/serial_protocol.py` 和原ROS流程，不适用于上述两个圆环测试脚本。
 
 ```
 [0x39][0x31][ ox_lo ox_hi | oy_lo oy_hi | ring_id | stable ][XOR][0xFF]
@@ -181,7 +217,7 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 |------|------|------|
 | position | uint8 | 圆环编号 1/2/3 |
 
-#### 0x44 Crane_Execute — 塔吊抓取/放置
+#### 0x44 Crane_Execute — 塔吊抓取/放置(抓取暂时被0x42取代)
 
 ```
 [0x39][0x44][ action | slot | 0x00 × 4 ][XOR][0xFF]
@@ -190,9 +226,51 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | action | uint8 | 0=放置（张开夹爪放下物料）；1=抓取（闭合夹爪提起物料后转物料盘） |
-| slot | uint8 | 车上物料盘槽号1/2/3；码垛时按第一轮目标颜色匹配第二轮车上槽位；0保留原调用行为 |
+| slot | uint8 | 车上物料盘槽号1/2/3；0保留原调用行为。当前码垛脚本已删除0x44发送，目标槽号通过0x33的target_index传递 |
 
-#### 0x33 RawData — 三维坐标（物料检测）
+#### 0x33 RawData — 码垛XY、圆盘目标索引与车体yaw（14字节）
+
+适用于 `test/test_stack_place.py`，发送实现为 [test/stack_serial_protocol.py](test/stack_serial_protocol.py)。码垛脚本只发送0x33，圆盘转位和放置由下位机处理。
+
+```text
+[0x39][0x33][ x_lo x_hi | y_lo y_hi | index_lo index_hi | yaw_0 yaw_1 yaw_2 yaw_3 ][XOR][0xFF]
+             int16 LE    int16 LE        uint16 LE            float32 LE
+```
+
+| 字节位置（从0开始） | 字段 | 类型 | 说明 |
+|------|------|------|------|
+| 0–1 | head/function | uint8各1字节 | 固定0x39、0x33 |
+| 2–3 | x | int16 LE | 物块相对相机光轴的X坐标，mm |
+| 4–5 | y | int16 LE | 物块相对相机光轴的Y坐标，mm |
+| 6–7 | target_index | uint16 LE | 当前待放颜色对应的车上圆盘目标槽号1/2/3；替代原Z深度字段 |
+| 8–11 | yaw_angle | IEEE 754 float32 LE | 全图圆环检测的车体偏航角，经EmaFilterAngle(alpha=0.4)滤波；单位度，正=右偏，不取反、不转整数 |
+| 12 | XOR | uint8 | 字节1至11逐字节异或 |
+| 13 | tail | uint8 | 固定0xFF |
+
+- Python载荷编码为 `struct.pack('<hhHf', x, y, target_index, yaw_angle)`，10字节载荷、14字节整帧。下位机需将字节6–7解码为uint16目标索引，不能再按Z深度使用。
+- `target_index`沿用原0x44的slot含义，是当前待放颜色在 `--slot-colors` 中的槽号，从1开始。例如第一轮放置顺序红→蓝→绿，车上槽位1/2/3为绿、红、蓝，则发送索引2→3→1。最后一次仍发送当前目标槽号。
+- Z深度仅用于上位机的有效性检查、坐标换算和死区投影，不再通过0x33发送。XY发送相机坐标，不减去 `--dz-center`。
+- yaw计算和滤波沿用圆环脚本；不足两个环、角度缺失或非有限值时发送0并清除滤波历史。切换下一码垛颜色时也重置滤波器。
+- YOLO物块ROI用于物块检测；车体yaw通过完整相机帧中的圆环检测计算。
+- 码垛已删除0x44发送，不发送0x42或独立0x61；`--place-repeat` 和 `--select-repeat` 参数也已移除。
+- ROS2日志 `/stack_place/serial_log`（`std_msgs/String`）包含XY、`target_index`、`yaw_angle`、当前颜色、死区连续帧数、发送失败和接收反馈。ROS环境下自动启用，也可用 `--ros` 强制启用、`--no-ros` 禁用、`--ros-topic` 修改话题；预演日志标注DRY。
+
+码垛流程：检测第一轮对应颜色的下层物块，每帧发送带当前目标槽号的0x33；物块中心连续 `--dz-frames` 帧进入死区后停止坐标流，等待一次0x43完成反馈。收到后切换下一颜色和目标槽号，第三次完成后结束。下位机根据0x33自行处理圆盘转位与放置，不再等待上位机0x44。最后一帧0x33发送期间返回的0x43会保留；断线或等待超时则停止。
+
+```bash
+ros2 topic echo /stack_place/serial_log
+python3 -m unittest discover -s test -p test_stack_place_logic.py -v
+```
+
+示例：XY=(12,-50) mm，圆盘目标索引=2，yaw=-3.625°，完整14字节帧：
+
+```text
+39 33 0C 00 CE FF 02 00 00 00 68 C0 A4 FF
+```
+
+##### 其他脚本/原ROS版本：0x33仅含XYZ，10字节
+
+下面的10字节格式仍用于其他未迁移脚本和原ROS桥接，不适用于码垛脚本。
 
 ```
 [0x39][0x33][ x_lo x_hi | y_lo y_hi | z_lo z_hi ][XOR][0xFF]
@@ -252,7 +330,14 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 4. 验证帧尾 `0xFF` 和 XOR 校验
 5. 校验通过 → 提取数据区内容显示到屏幕；失败 → 丢弃整帧
 
-#### 抓取逻辑
+#### 圆环测试脚本的放置与抓回流程
+
+- `test_ring_place.py`：按1→2→3放置，每帧发送带浮点偏航角的13字节 `0x31`；目标环心连续 `--dz-frames` 帧进入死区后发送 `0x44(action=0)`，等待 `0x43` 完成反馈。当前每次放置触发连发10次 `0x44`。
+- `test_ring_place_grab.py`：放置阶段同样发送13字节 `0x31`，到位后发送一次 `0x44(action=0)`；全部放置完成后，按3→2→1抓回。抓回阶段用YOLO检测目标物体并发送10字节 `0x33`，不发 `0x31`；物体中心连续进入死区后发送 `0x42` 触发抓取，等待 `0x43`。
+- 两个脚本均已注释单独的 `0x61` 发送；死区连续帧判定仍在上位机执行，不依赖原 `stable` 字段。
+- 离线验证：在项目根目录运行 `python3 -m unittest discover -s test -p test_ring_yaw_protocol.py -v`。
+
+#### 原ROS流程的抓取逻辑（仍使用10字节stable版本）
 
 1. **环槽数据流发送**：数据流开启时，`ring_offset_callback` 发送 `CIRCLE_CENTRE ox oy ring_id stable`（0x31），每帧载荷共 **6 字节**：
 
@@ -285,7 +370,7 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 XOR = 0x81 ⊕ 0x0F ⊕ 0x34 ⊕ 0x35 ⊕ ... ⊕ 0x32
 ```
 
-### 指令码发送规则
+### 原ROS流程的指令码发送规则
 
 同一时刻只发一种指令码，不混发：
 
@@ -325,7 +410,20 @@ XOR = 0x21 ⊕ 0x02 ⊕ 0x00 ⊕ 0x00 ⊕ 0x00 ⊕ 0x00 ⊕ 0x00 = 0x23
 STM32 完成后回传: 39 FF FF 39
 ```
 
-上位机发送"视觉偏移 (15.3, -8.7) mm，目标环 2，稳定"：
+圆环测试脚本发送“死区偏移(15, -9) mm，目标环2，偏航角-3.625°”：
+
+```text
+offset_x = 15       -> 0F 00
+offset_y = -9       -> F7 FF
+ring_id = 2        -> 02
+yaw_angle = -3.625 -> 00 00 68 C0 (float32 LE)
+
+载荷: 0F 00 F7 FF 02 00 00 68 C0
+XOR = 0x31 ⊕ 0x0F ⊕ 0x00 ⊕ 0xF7 ⊕ 0xFF ⊕ 0x02 ⊕ 0x00 ⊕ 0x00 ⊕ 0x68 ⊕ 0xC0 = 0x9C
+完整13字节帧: 39 31 0F 00 F7 FF 02 00 00 68 C0 9C FF
+```
+
+原ROS版本发送“视觉偏移(153, -87) mm，目标环2，stable=1”（原10字节帧）：
 
 ```
 实际发送值: offset_x = 153, offset_y = -87, ring_id = 2, stable = 1
@@ -370,7 +468,7 @@ STM32 收到 0x3A → 进入二维码帧接收 → 解析出 "452+321+254+312" �
 阶段9   回起点               GOTO_START → ALL_DONE
 ```
 
-## 圆环微调流程
+## 原ROS圆环微调流程（10字节stable版本）
 
 车到达区域后停着不动，不做环间移动。微调步骤：
 

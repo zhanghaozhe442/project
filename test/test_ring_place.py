@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """圆环放置串口流程测试 - 摄像头实时检测 1/2/3 号圆环, 依次发坐标等 crane_done
 
-流程 (一次只对一号环, 帧格式见 serial_protocol.py):
+流程 (一次只对一号环, 0x31帧格式见 ring_serial_protocol.py):
   1) 摄像头实时检测圆环, 跟踪出物理环号 1/2/3
   2) 每帧把 (目标环心 - 死区中心) 的偏移发 CIRCLE_CENTRE(0x31) 数据流
      (下位机把该偏移趋零 -> 环心停在死区中心;
@@ -13,7 +13,8 @@
   4) 收到 crane_done(0x43) → 切下一环, 重复 2)~4)
   5) 3 号环也 crane_done → DONE
 
-本脚本只发 CIRCLE_CENTRE(+CRANE_EXECUTE), 不发 MOVE;
+本脚本发送 CIRCLE_CENTRE 和 CRANE_EXECUTE, 不发 MOVE;
+0x31的 stable 字段改为 float32 LE 偏航角(度), 总长13字节; 0x61发送已注释。
 统一触发约定: 0x44 负责放置, SELECT_RING(0x42) 负责抓取。
 实际对准/移动/抓放由下位机自行完成。
 
@@ -38,6 +39,7 @@
 """
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -52,7 +54,8 @@ if PROJECT_DIR not in sys.path:
 from agv_vision.ring_detector import RingDetector
 from agv_vision.material_detector import MaterialSlotTracker
 from agv_vision.coord_converter import CoordConverter
-from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.detection_filter import EmaFilterAngle
+from ring_serial_protocol import RingSTM32Protocol as STM32Protocol
 
 from material_serial import (
     open_camera,
@@ -96,7 +99,7 @@ def parse_args(argv):
     p.add_argument('--timeout', type=float, default=0.0,
                    help='发出 CRANE_EXECUTE(0x44) 后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
-    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0-4, -50.0],
+    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0+1.0, -50.0],
                    metavar=('X', 'Y'),
                    help='死区中心 mm (默认 %(default)s)')
     p.add_argument('--dz-size', type=float, nargs=2, default=list(DZ_SIZE_PX),
@@ -238,6 +241,7 @@ class RingPlaceTest:
     def __init__(self, args, ros_pub=None):
         self.args = args
         self.ros_pub = ros_pub
+        self.yaw_filter = EmaFilterAngle(alpha=0.8)
         self.ring_seq = list(RING_SEQUENCE)
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
@@ -316,15 +320,22 @@ class RingPlaceTest:
             self._ros_log(f'TX CRANE_EXECUTE(0x44) action=0 ring={ring_id} '
                           f'x{CRANE_PLACE_REPEAT}')
 
-    def _send_circle_centre(self, ox, oy, ring_id, stable, detail=''):
+    # 0x61单独旋转指令停用, 偏航角随0x31发送。
+    # def _send_rotate(self, result):
+    #     angle = -(result.get('yaw_angle') or 0.0)
+    #     if self.stm32.is_connected:
+    #         return self.stm32.car_rotate(angle, speed=0)
+    #     return False
+
+    def _send_circle_centre(self, ox, oy, ring_id, yaw_angle, detail=''):
         # 每帧最多调用一次 -> 每帧只发 1 条 CIRCLE_CENTRE (单环中心)
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
         if self.stm32.is_connected:
             self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id),
-                                          int(stable))
+                                          yaw_angle=yaw_angle)
             self.cc_count += 1
             self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
-                          f'({ox_i},{oy_i})mm stable={stable} {detail}')
+                          f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
 
@@ -378,7 +389,14 @@ class RingPlaceTest:
     # ---------------- 阶段 ----------------
 
     def step_align(self, result, slot_mm):
-        stable = 1 if result.get('stable') else 0
+        yaw_angle = result.get('yaw_angle')
+        # 单环/丢环时的默认0不是有效角度测量, 不混入EMA历史。
+        if (result.get('ring_count', 0) >= 2
+                and yaw_angle is not None and math.isfinite(yaw_angle)):
+            yaw_angle = self.yaw_filter.update(yaw_angle)
+        else:
+            self.yaw_filter.reset()
+            yaw_angle = 0.0
         valid = [r for r in (1, 2, 3) if r in slot_mm]
 
         tx, ty = self._target_xy(slot_mm)
@@ -390,7 +408,7 @@ class RingPlaceTest:
             sx = tx - self.dz_center[0]
             sy = ty - self.dz_center[1]
             self._send_circle_centre(
-                sx, sy, self.target_ring, stable,
+                sx, sy, self.target_ring, yaw_angle,
                 detail=f'visible={valid} dz={self._dz_count}'
                        f'/{self.dz_frames_required} '
                        f'raw=({tx:.0f},{ty:.0f})')
@@ -412,6 +430,7 @@ class RingPlaceTest:
 
         # 目标环心连续 N 帧停在死区矩形内 -> 发 0x44 触发放置
         if not self._place_sent and self._dz_count >= self.dz_frames_required:
+            # self._send_rotate(result)  # 0x61停用
             self._send_crane_place(self.target_ring)
             self._place_sent = True
             self._send_t0 = time.time()
@@ -445,6 +464,7 @@ class RingPlaceTest:
         self.target_ring = self.ring_seq[self.ring_idx]
         self._ros_log(f'target -> ring{self.target_ring}')
         self.detector.reset_stability()
+        self.yaw_filter.reset()
         self._dz_count = 0
         self._place_sent = False
         self._send_t0 = None
@@ -458,6 +478,7 @@ class RingPlaceTest:
         self.phase = PHASE_ALIGN
         self.stm32.is_crane_done = False
         self.detector.reset_stability()
+        self.yaw_filter.reset()
         self.slot_tracker.reset()
         self._dz_count = 0
         self._place_sent = False

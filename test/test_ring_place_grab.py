@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""放置→抓取 全流程串口测试 (逻辑按流程图, 帧格式见 serial_protocol.py)
+"""放置→抓取 全流程串口测试 (0x31帧格式见 ring_serial_protocol.py)
 
 流程 (与流程图一一对应):
   放置阶段 (i = 1→2→3):
@@ -16,6 +16,7 @@
     5) 收到 0x43, 抓取完毕 -> i--; i=0 -> DONE
 
 本脚本发送 CIRCLE_CENTRE(0x31)、RAWDATA(0x33) 和触发指令(0x44/0x42), 不发 MOVE;
+0x31的 stable 字段改为 float32 LE 偏航角(度), 总长13字节; 0x61发送已注释。
 实际对准/移动/夹爪动作由下位机自行完成。
 
 用法:
@@ -38,6 +39,7 @@
 """
 
 import argparse
+import math
 import os
 import sys
 import time
@@ -54,7 +56,8 @@ from agv_vision.ring_detector import RingDetector
 from agv_vision.material_detector import MaterialSlotTracker
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
-from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.detection_filter import EmaFilterAngle
+from ring_serial_protocol import RingSTM32Protocol as STM32Protocol
 
 from material_serial import (
     open_camera,
@@ -248,6 +251,7 @@ class RingPlaceGrabTest:
     def __init__(self, args, ros_pub=None):
         self.args = args
         self.ros_pub = ros_pub
+        self.yaw_filter = EmaFilterAngle(alpha=0.4)
 
         # 阶段: place(i=1..3) -> grab(i=3..1) -> done
         self.phase = PHASE_PLACE
@@ -328,15 +332,15 @@ class RingPlaceGrabTest:
         """每收到一帧下位机数据 -> ROS话题记录"""
         self._ros_log(f'RX {name} {bytes(raw).hex(" ")}')
 
-    def _send_circle_centre(self, ox, oy, ring_id, stable, detail=''):
+    def _send_circle_centre(self, ox, oy, ring_id, yaw_angle, detail=''):
         # 每帧最多调用一次 -> 每帧只发 1 条 CIRCLE_CENTRE (单环中心)
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
         if self.stm32.is_connected:
             self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id),
-                                          int(stable))
+                                          yaw_angle=yaw_angle)
             self.cc_count += 1
             self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
-                          f'({ox_i},{oy_i})mm stable={stable} {detail}')
+                          f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
 
@@ -366,6 +370,13 @@ class RingPlaceGrabTest:
             self._ros_log(f'TX SELECT_RING(0x42) ring={ring_id} 触发抓取')
             return True
         return False
+
+    # 0x61单独旋转指令停用, 偏航角随0x31发送。
+    # def _send_rotate(self, result):
+    #     angle = -(result.get('yaw_angle') or 0.0)
+    #     if self.stm32.is_connected:
+    #         return self.stm32.car_rotate(angle, speed=0)
+    #     return False
 
     def _material_deadzone_px(self, z_mm):
         """用物体深度投影死区中心到原图, 与 YOLO 框中心使用相同坐标系"""
@@ -427,7 +438,14 @@ class RingPlaceGrabTest:
 
     def _stream_align(self, result, slot_mm):
         """放置阶段发送 i 号环 CIRCLE_CENTRE 流并累计死区帧数"""
-        stable = 1 if result.get('stable') else 0
+        yaw_angle = result.get('yaw_angle')
+        # 单环/丢环时的默认0不是有效角度测量, 不混入EMA历史。
+        if (result.get('ring_count', 0) >= 2
+                and yaw_angle is not None and math.isfinite(yaw_angle)):
+            yaw_angle = self.yaw_filter.update(yaw_angle)
+        else:
+            self.yaw_filter.reset()
+            yaw_angle = 0.0
         valid = [r for r in (1, 2, 3) if r in slot_mm]
 
         tx, ty = self._target_xy(slot_mm)
@@ -438,7 +456,7 @@ class RingPlaceGrabTest:
             sx = tx - self.dz_center[0]
             sy = ty - self.dz_center[1]
             self._send_circle_centre(
-                sx, sy, self.target_ring, stable,
+                sx, sy, self.target_ring, yaw_angle,
                 detail=f'visible={valid} dz={self._dz_count}'
                        f'/{self.dz_frames_required} '
                        f'raw=({tx:.0f},{ty:.0f})')
@@ -468,6 +486,7 @@ class RingPlaceGrabTest:
 
         # 上位机检测死区: 目标环心连续 N 帧停在死区矩形内 -> 0x44 触发放置
         if not self._trig_sent and self._dz_count >= self.dz_frames_required:
+            # self._send_rotate(result)  # 0x61停用
             self._send_crane_place(self.target_ring)
             self._trig_sent = True
             self._send_t0 = time.time()
@@ -521,6 +540,7 @@ class RingPlaceGrabTest:
         if (not self._trig_sent
                 and self._dz_count >= self.dz_frames_required
                 and self._send_select_ring(self.target_ring)):
+            # self._send_rotate(result)  # 0x61停用
             self._trig_sent = True
             self._send_t0 = time.time()
             print(f'✅ [抓取] YOLO 物体{self.target_ring} 中心连续 '
@@ -572,6 +592,7 @@ class RingPlaceGrabTest:
 
     def _reset_ring_state(self):
         self.detector.reset_stability()
+        self.yaw_filter.reset()
         self._dz_count = 0
         self._trig_sent = False
         self._send_t0 = None
