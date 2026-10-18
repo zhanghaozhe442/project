@@ -133,17 +133,18 @@ class SerialBridgeNode(Node):
             elif cmd == 'CIRCLE_CENTRE' and len(parts) >= 3:
                 ox, oy = float(parts[1]), float(parts[2])
                 ring_id = int(parts[3]) if len(parts) >= 4 else 0
-                stable = int(parts[4]) if len(parts) >= 5 else 0
-                self.stm32.circle_centre_send(ox, oy, ring_id, stable)
+                yaw = float(parts[4]) if len(parts) >= 5 else 0.0
+                self.stm32.circle_centre_send(ox, oy, ring_id, yaw_angle=yaw)
                 self.get_logger().info(
                     f'发送圆心偏移(mm): ({ox:.1f}, {oy:.1f}) '
-                    f'环={ring_id} stable={stable}'
+                    f'环={ring_id} yaw={yaw}deg'
                 )
 
             elif cmd == 'RAWDATA' and len(parts) >= 4:
                 x, y, z = int(float(parts[1])), int(float(parts[2])), int(float(parts[3]))
-                self.stm32.rawdata_send(x, y, z)
-                self.get_logger().info(f'发送RAWDATA(mm): ({x}, {y}, {z})')
+                yaw = float(parts[4]) if len(parts) >= 5 else 0.0
+                self.stm32.rawdata_send(x, y, z, yaw_angle=yaw)
+                self.get_logger().info(f'发送RAWDATA(mm): ({x}, {y}, {z}) yaw={yaw}deg')
 
             elif cmd == 'CRANE_EXECUTE' and len(parts) >= 2:
                 action = int(parts[1])

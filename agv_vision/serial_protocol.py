@@ -10,6 +10,12 @@ STM32 串口通信协议 - AGV底盘控制
   [0x39] [功能码] [载荷6字节] [XOR校验] [0xFF]
    帧头    1B       6B         1B      帧尾
 
+视觉数据帧 (0x31/0x33, 固定14字节):
+  [0x39] [功能码] [10字节载荷] [XOR校验] [0xFF]
+  0x31: offset_x(int16) + offset_y(int16) + ring_id(uint16) + yaw(float32)
+  0x33: x(int16) + y(int16) + z/目标槽号(2B) + yaw(float32)
+  全部小端序；XOR覆盖功能码和全部10字节载荷。
+
 二维码帧 (变长, 最大64字节):
   [0x3A] [0x81] [数据长度] [数据区] [XOR校验] [0xFF]
    帧头    固定    N字节     1B       1B      帧尾
@@ -23,6 +29,7 @@ XOR校验: 从功能码/帧类型到数据区末尾所有字节的异或和
 抓取/放置:  [0x43] [0xFF] [0xFF] [0x43]
 """
 
+import math
 import struct
 import threading
 import time
@@ -191,35 +198,19 @@ class STM32Protocol:
                 continue
 
     def _send_frame(self, func_code, payload_bytes):
-        """
-        发送10字节帧 (含XOR校验)
-
-        格式: [0x39] [功能码] [6字节载荷] [XOR] [0xFF]
-
-        :param func_code: 功能码 (1字节)
-        :param payload_bytes: 载荷 (6字节，不足补0)
-        """
+        """发送带XOR的指令帧；0x31/0x33为14字节，其余普通指令10字节。"""
         if not self.is_connected:
             return False
-
-        # 构造帧
-        frame = bytearray(10)
+        payload_len = 10 if func_code in (self.CMD_CIRCLE_CENTRE, self.CMD_RAWDATA) else 6
+        if len(payload_bytes) > payload_len:
+            raise ValueError('payload exceeds command frame size')
+        payload = bytes(payload_bytes).ljust(payload_len, b'\x00')
+        frame = bytearray(payload_len + 4)
         frame[0] = self.FRAME_HEAD
         frame[1] = func_code
-
-        # 填充载荷 (最多6字节)
-        payload = payload_bytes[:6]
-        for i in range(6):
-            if i < len(payload):
-                frame[2 + i] = payload[i]
-            else:
-                frame[2 + i] = 0x00
-
-        # XOR校验: 从功能码到载荷末尾
-        xor_data = frame[1:8]  # 功能码 + 6字节载荷
-        frame[8] = self._calc_xor(xor_data)
-        frame[9] = self.FRAME_TAIL
-
+        frame[2:2 + payload_len] = payload
+        frame[-2] = self._calc_xor(frame[1:-2])
+        frame[-1] = self.FRAME_TAIL
         with self._lock:
             try:
                 self._serial.write(frame)
@@ -276,35 +267,26 @@ class STM32Protocol:
         payload += bytes([time_ds & 0xFF, 0x00])
         return self._send_frame(self.CMD_MOVE_REL, payload)
 
-    def circle_centre_send(self, offset_x, offset_y, ring_id=0, stable=0):
-        """
-        发送圆心偏移量 - 用于视觉微调定位 (mm单位)
+    def circle_centre_send(self, offset_x, offset_y, ring_id=0, yaw_angle=0.0):
+        """发送14字节0x31: XY(int16 LE) + 环号(uint16 LE) + yaw(float32 LE)。
 
-        载荷格式: offset_x(int16) + offset_y(int16) + ring_id(1B) + stable(1B)
-        ring_id: 目标环号 1/2/3 (0=未指定)
-        stable:  1=三环稳定N帧, 0=未稳定/不足三环
-
-        :param offset_x: X偏移(mm, int16)
-        :param offset_y: Y偏移(mm, int16)
-        :param ring_id: 目标环号 (1/2/3)
-        :param stable: 稳定标志 (0/1)
+        yaw单位为度，保留小数；原stable字段已移除。
+        ring_id=0表示未指定，1/2/3为目标环号。
         """
-        ox = int(offset_x)
-        oy = int(offset_y)
-        payload = struct.pack('<hhBB', ox, oy, int(ring_id) & 0xFF, 1 if stable else 0)
+        if not math.isfinite(yaw_angle):
+            raise ValueError('yaw_angle must be finite')
+        payload = struct.pack('<hhHf', int(offset_x), int(offset_y), int(ring_id), yaw_angle)
         return self._send_frame(self.CMD_CIRCLE_CENTRE, payload)
 
-    def rawdata_send(self, x_mm, y_mm, z_mm):
-        """
-        发送三维坐标原始数据 - 物料检测用
+    def rawdata_send(self, x_mm, y_mm, z_mm, yaw_angle=0.0):
+        """发送14字节0x33: XYZ(int16 LE) + yaw(float32 LE)。
 
-        载荷格式: 3×int16 LE (x, y, z), 恰好6字节填满载荷区
-
-        :param x_mm: X坐标(mm), int16, 范围 -32768~32767
-        :param y_mm: Y坐标(mm), int16
-        :param z_mm: Z坐标(mm), int16 (深度/距离)
+        兼容原三参数调用，未提供yaw时填0.0。码垛专用封装将第三字段用作目标槽号。
+        yaw单位为度，保留小数；XOR覆盖功能码与全部10字节载荷。
         """
-        payload = struct.pack('<hhh', int(x_mm), int(y_mm), int(z_mm))
+        if not math.isfinite(yaw_angle):
+            raise ValueError('yaw_angle must be finite')
+        payload = struct.pack('<hhhf', int(x_mm), int(y_mm), int(z_mm), yaw_angle)
         return self._send_frame(self.CMD_RAWDATA, payload)
 
     def select_ring(self, ring_pos):

@@ -27,8 +27,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         protocol = StackSTM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True)
-        flow = StackPlaceFlow(self.args(slots, extra), protocol,
-                             lambda z: (100., 100.), emit=Mock())
+        flow = StackPlaceFlow(self.args(slots, extra), protocol, emit=Mock())
         return flow, protocol
 
     def candidate(self, color=1, x=100., z=375.):
@@ -53,10 +52,10 @@ class StackPlaceLogicTest(unittest.TestCase):
                         self.assertEqual(struct.unpack('<hhHf', frame[2:-2]),
                                          (12, -50, slots.index(color) + 1, 0.0))
                     flow.step(self.candidate(color))
-                    self.assertEqual(len(self.frames(protocol)), start + 3)
+                    self.assertEqual(len(self.frames(protocol)), start + 4)
                     protocol.is_crane_done = True
                     flow.step([])
-                    self.assertEqual(flow.count, 0)
+                    self.assertIsNone(flow.xyz)
                 self.assertEqual(flow.phase, 'DONE')
                 self.assertEqual(flow.place_count, 3)
                 self.assertTrue(all(f[1] == 0x33 for f in self.frames(protocol)))
@@ -64,56 +63,65 @@ class StackPlaceLogicTest(unittest.TestCase):
                 flow.step(self.candidate())
                 self.assertEqual(len(self.frames(protocol)), count)
 
-    def test_deadzone_requires_three_consecutive_matching_frames(self):
+    def test_first_frame_away_from_old_deadzone_accepts_completion(self):
         flow, protocol = self.flow()
-        for interruption in ([], self.candidate(3), self.candidate(x=104.)):
-            flow.step(self.candidate())
-            flow.step(self.candidate())
-            self.assertEqual(flow.phase, 'ALIGN')
-            flow.step(interruption)
-            self.assertEqual(flow.count, 0)
-        for _ in range(3):
-            flow.step(self.candidate())
+        flow.step(self.candidate(x=300.))
         self.assertEqual(flow.phase, 'WAIT_DONE')
-        self.assertTrue(all(f[1] == 0x33 for f in self.frames(protocol)))
+        self.assertEqual(len(self.frames(protocol)), 1)
+        protocol.is_crane_done = True
+        flow.step([])
+        self.assertEqual((flow.phase, flow.index, flow.slot), ('ALIGN', 1, 3))
+        self.assertEqual(len(self.frames(protocol)), 1)
 
-    def test_failed_rawdata_stops_without_retry(self):
+    def test_invalid_detection_skips_send_without_starting_wait(self):
+        flow, protocol = self.flow()
+        for candidates in ([], self.candidate(3), self.candidate(z=0.)):
+            flow.step(candidates)
+            self.assertEqual(flow.phase, 'ALIGN')
+            self.assertIsNone(flow.sent_at)
+            self.assertFalse(self.frames(protocol))
+
+    def test_failed_rawdata_waits_for_serial_without_resending_old_data(self):
         flow, protocol = self.flow()
         logs = []
         flow.serial_log = logs.append
+        flow.clock = Mock(return_value=0.)
         protocol.rawdata_send = Mock(return_value=False)
+        protocol.connect = Mock(return_value=False)
+        protocol.disconnect = Mock()
         for _ in range(4):
             flow.step(self.candidate())
-        self.assertEqual(flow.phase, 'ERROR')
+        self.assertEqual(flow.phase, 'WAIT_SERIAL')
         protocol.rawdata_send.assert_called_once_with(12, -50, 2, yaw_angle=0.0)
-        self.assertEqual(len(logs), 1)
+        protocol.connect.assert_called_once()
         self.assertIn('TX_FAILED RAWDATA(0x33)', logs[0])
+        self.assertIn('SERIAL_DISCONNECTED', logs[1])
+        self.assertEqual((flow.index, flow.slot), (0, 2))
         self.assertFalse(self.frames(protocol))
 
-    def test_completion_during_last_rawdata_send_is_preserved(self):
+    def test_completion_during_first_rawdata_send_is_preserved(self):
         flow, protocol = self.flow()
         calls = []
 
         def write(frame):
             calls.append(bytes(frame))
-            if len(calls) == 3:
+            if len(calls) == 1:
                 protocol.is_crane_done = True
             return len(frame)
 
         protocol._serial.write.side_effect = write
-        for _ in range(3):
-            flow.step(self.candidate())
+        flow.step(self.candidate())
         self.assertEqual(flow.phase, 'WAIT_DONE')
         self.assertTrue(protocol.is_crane_done)
         flow.step([])
         self.assertEqual(flow.index, 1)
         self.assertEqual(flow.slot, 3)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 1)
 
     def test_dry_run_and_simulated_completion(self):
         args = self.args()
         logs = []
-        flow = StackPlaceFlow(args, DryRunProtocol(), lambda z: (100., 100.),
+        flow = StackPlaceFlow(args, DryRunProtocol(),
                              emit=Mock(), serial_log=logs.append)
         for _ in range(3):
             flow.step(self.candidate())
@@ -192,13 +200,14 @@ class StackPlaceLogicTest(unittest.TestCase):
                         checksum ^= byte
                     self.assertEqual(frame[-2:], bytes([checksum, 0xff]))
 
-    def test_base_rawdata_protocol_still_has_ten_bytes(self):
+    def test_base_rawdata_protocol_has_fourteen_bytes(self):
         protocol = STM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True)
         protocol.rawdata_send(12, -50, 375)
         frame, = self.frames(protocol)
-        self.assertEqual(len(frame), 10)
+        self.assertEqual(len(frame), 14)
+        self.assertEqual(struct.unpack('<hhhf', frame[2:-2]), (12, -50, 375, 0.0))
 
     def test_invalid_index_and_nonfinite_yaw_are_not_sent(self):
         for target in (-1, 0, 4, 375, 1.5):
@@ -212,11 +221,9 @@ class StackPlaceLogicTest(unittest.TestCase):
                 protocol.rawdata_send(12, -50, 2, yaw)
             self.assertFalse(self.frames(protocol))
 
-    def test_raw_depth_stays_local_for_projection(self):
+    def test_raw_depth_stays_local_for_validation(self):
         flow, protocol = self.flow()
-        flow.projector = Mock(return_value=(100., 100.))
         flow.step(self.candidate(z=500.))
-        flow.projector.assert_called_once_with(500.)
         frame, = self.frames(protocol)
         self.assertEqual(struct.unpack('<H', frame[6:8])[0], 2)
         self.assertEqual(flow.xyz[2], 500.)
@@ -257,19 +264,193 @@ class StackPlaceLogicTest(unittest.TestCase):
         frame = self.frames(protocol)[-1]
         self.assertAlmostEqual(struct.unpack('<f', frame[8:12])[0], 179.8, places=4)
 
-    def test_timeout_and_disconnection_stop_waiting_without_sending(self):
-        for disconnect in (False, True):
-            with self.subTest(disconnect=disconnect):
-                flow, protocol = self.flow(extra=('--timeout', '1'))
-                flow.clock = Mock(return_value=10.)
-                for _ in range(3):
-                    flow.step(self.candidate())
-                flow.clock.return_value = 12.
-                if disconnect:
-                    protocol._connected = False
-                flow.step([])
-                self.assertEqual(flow.phase, 'ERROR')
-                self.assertEqual(len(self.frames(protocol)), 3)
+    def test_timeout_still_stops_connected_wait_without_sending(self):
+        flow, protocol = self.flow(extra=('--timeout', '1'))
+        flow.clock = Mock(return_value=10.)
+        for _ in range(3):
+            flow.step(self.candidate())
+        flow.clock.return_value = 12.
+        flow.step([])
+        self.assertEqual(flow.phase, 'ERROR')
+        self.assertEqual(len(self.frames(protocol)), 3)
+
+    def test_initial_connection_failure_retries_every_two_seconds(self):
+        flow, protocol = self.flow()
+        flow.clock = Mock(return_value=0.)
+        protocol._connected = False
+        protocol.disconnect = Mock()
+        attempts = []
+
+        def connect():
+            attempts.append(flow.clock())
+            protocol._connected = len(attempts) == 3
+            return protocol._connected
+
+        protocol.connect = Mock(side_effect=connect)
+        for now in (0., 0.5, 1., 2., 3.9, 4.):
+            flow.clock.return_value = now
+            flow.step(self.candidate())
+        self.assertEqual(attempts, [0., 2., 4.])
+        self.assertEqual(flow.phase, 'ALIGN')
+        self.assertEqual((flow.index, flow.slot), (0, 2))
+        self.assertFalse(self.frames(protocol))
+        self.assertEqual(protocol.disconnect.call_count, 3)
+        flow.step(self.candidate())
+        self.assertEqual(len(self.frames(protocol)), 1)
+
+    def test_reconnect_resets_old_coordinates_and_yaw(self):
+        flow, protocol = self.flow()
+        flow.clock = Mock(return_value=0.)
+        flow.step(self.candidate(), {'ring_count': 3, 'yaw_angle': 12.})
+        self.assertEqual(flow.phase, 'WAIT_DONE')
+        protocol._connected = False
+        protocol.disconnect = Mock()
+        protocol.connect = Mock(return_value=False)
+        flow.step(self.candidate())
+        self.assertEqual(flow.phase, 'WAIT_SERIAL')
+        self.assertIsNone(flow.xyz)
+        self.assertIsNone(flow.yaw_filter.value)
+
+        def connect():
+            protocol._connected = True
+            return True
+
+        flow.clock.return_value = 2.
+        protocol.connect.side_effect = connect
+        flow.step(self.candidate())
+        self.assertEqual(len(self.frames(protocol)), 1)
+        flow.step([(dict(color_id=1, cx=105., cy=100.), (32., -20., 400.))],
+                  {'ring_count': 2, 'yaw_angle': -2.5})
+        self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2]),
+                         (32, -20, 2, -2.5))
+
+    def test_wait_done_reconnect_pauses_timeout_and_resumes_fresh_stream(self):
+        flow, protocol = self.flow(extra=('--timeout', '1'))
+        flow.clock = Mock(return_value=0.)
+        for _ in range(3):
+            flow.step(self.candidate())
+        protocol._connected = False
+        protocol.disconnect = Mock()
+        protocol.connect = Mock(return_value=False)
+        flow.clock.return_value = 0.2
+        flow.step([])
+        self.assertEqual(flow.phase, 'WAIT_SERIAL')
+        flow.clock.return_value = 50.
+        flow.step([])
+        self.assertEqual(flow.phase, 'WAIT_SERIAL')
+
+        def connect():
+            protocol._connected = True
+            return True
+
+        protocol.connect.side_effect = connect
+        flow.clock.return_value = 100.
+        flow.step([])
+        self.assertEqual(flow.phase, 'WAIT_DONE')
+        self.assertAlmostEqual(flow.sent_at, 99.8)
+        self.assertIsNone(flow.xyz)
+        flow.clock.return_value = 100.1
+        flow.step([(dict(color_id=1, cx=100., cy=100.), (32., -20., 400.))])
+        self.assertEqual(flow.phase, 'WAIT_DONE')
+        self.assertEqual(len(self.frames(protocol)), 4)
+        self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2]),
+                         (32, -20, 2, 0.0))
+        self.assertEqual(flow.index, 0)
+        protocol.is_crane_done = True
+        flow.step([])
+        self.assertEqual((flow.phase, flow.index, flow.slot), ('ALIGN', 1, 3))
+        self.assertEqual(len(self.frames(protocol)), 4)
+
+    def test_wait_done_keeps_streaming_fresh_xy_and_yaw(self):
+        flow, protocol = self.flow()
+        flow.clock = Mock(return_value=0.)
+        for _ in range(3):
+            flow.step(self.candidate(), {'ring_count': 3, 'yaw_angle': 1.25})
+        self.assertEqual(flow.phase, 'WAIT_DONE')
+        for value in range(4):
+            flow.clock.return_value = value + 1.
+            flow.step([(dict(color_id=1, cx=100., cy=100.),
+                        (20. + value, -40. + value, 375.))],
+                      {'ring_count': 2, 'yaw_angle': 3.75})
+        frames = self.frames(protocol)
+        self.assertEqual(len(frames), 7)
+        self.assertEqual(struct.unpack('<hhHf', frames[-1][2:-2])[:3], (23, -37, 2))
+        self.assertAlmostEqual(struct.unpack('<f', frames[3][8:12])[0], 2.25)
+        self.assertEqual(flow.sent_at, 0.)
+        protocol.disconnect = Mock()
+        protocol.connect = Mock()
+        protocol.is_crane_done = True
+        flow.step(self.candidate())
+        self.assertEqual((flow.index, flow.slot), (1, 3))
+        self.assertEqual(len(self.frames(protocol)), 7)
+        protocol.disconnect.assert_not_called()
+        protocol.connect.assert_not_called()
+        flow.step(self.candidate(color=3))
+        self.assertEqual(struct.unpack('<H', self.frames(protocol)[-1][6:8])[0], 3)
+
+    def test_wait_done_stream_does_not_restart_timeout(self):
+        flow, protocol = self.flow(extra=('--timeout', '1'))
+        flow.clock = Mock(return_value=0.)
+        for _ in range(3):
+            flow.step(self.candidate())
+        for now in (0.2, 0.4, 0.8):
+            flow.clock.return_value = now
+            flow.step(self.candidate())
+        self.assertEqual(len(self.frames(protocol)), 6)
+        self.assertEqual(flow.sent_at, 0.)
+        flow.clock.return_value = 1.1
+        flow.step(self.candidate())
+        self.assertEqual(flow.phase, 'ERROR')
+        self.assertEqual(len(self.frames(protocol)), 6)
+
+    def test_completion_during_wait_done_stream_is_preserved(self):
+        flow, protocol = self.flow()
+        for _ in range(3):
+            flow.step(self.candidate())
+
+        def write(frame):
+            protocol.is_crane_done = True
+            return len(frame)
+
+        protocol._serial.write.side_effect = write
+        flow.step(self.candidate())
+        self.assertEqual(flow.phase, 'WAIT_DONE')
+        self.assertTrue(protocol.is_crane_done)
+        flow.step(self.candidate())
+        self.assertEqual(flow.index, 1)
+        self.assertEqual(len(self.frames(protocol)), 4)
+
+    def test_completion_already_received_survives_reconnect(self):
+        flow, protocol = self.flow()
+        for _ in range(3):
+            flow.step(self.candidate())
+        protocol.is_crane_done = True
+        protocol._connected = False
+        protocol.disconnect = Mock()
+
+        def connect():
+            protocol._connected = True
+            return True
+
+        protocol.connect = Mock(side_effect=connect)
+        flow.step([])
+        self.assertEqual(flow.phase, 'WAIT_DONE')
+        self.assertTrue(protocol.is_crane_done)
+        flow.step([])
+        self.assertEqual(flow.index, 1)
+        self.assertEqual(len(self.frames(protocol)), 3)
+
+    def test_io_errors_during_write_close_and_reconnect_do_not_crash(self):
+        flow, protocol = self.flow()
+        flow.clock = Mock(return_value=0.)
+        protocol.rawdata_send = Mock(side_effect=OSError('USB unplugged'))
+        protocol.disconnect = Mock(side_effect=OSError('close failed'))
+        protocol.connect = Mock(side_effect=OSError('port not present'))
+        flow.step(self.candidate())
+        flow.step([])
+        self.assertEqual(flow.phase, 'WAIT_SERIAL')
+        protocol.connect.assert_called_once()
+        self.assertFalse(self.frames(protocol))
 
 
 if __name__ == '__main__':

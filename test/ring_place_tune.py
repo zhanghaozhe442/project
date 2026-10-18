@@ -336,17 +336,17 @@ class RingPlaceTuner:
             ok = True
         self._pub_tx('SELECT_RING', f'ring={ring_pos} (0x42)', ok)
 
-    def _send_circle_centre(self, ox, oy, ring_id, stable):
-        """发 CIRCLE_CENTRE(0x31): 圆心偏移(mm) + 环号 + stable 标志"""
+    def _send_circle_centre(self, ox, oy, ring_id, yaw_angle):
+        """发 CIRCLE_CENTRE(0x31): 圆心偏移(mm) + uint16环号 + float32偏航角"""
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
         ok = False
         if self.stm32.is_connected:
-            self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id), int(stable))
+            self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id), yaw_angle=yaw_angle)
             self.cc_count += 1
             ok = True
         self._pub_tx('CIRCLE_CENTRE',
                      f'ox={ox_i} oy={oy_i} ring={ring_id} '
-                     f'stable={stable} (0x31)', ok)
+                     f'yaw_angle={yaw_angle}deg (0x31)', ok)
 
     def _send_rawdata(self, x, y, z):
         """发 RAWDATA(0x33): 环心三维坐标(mm), 抓取回车阶段用"""
@@ -412,12 +412,12 @@ class RingPlaceTuner:
         valid = [r for r in (1, 2, 3) if r in slot_mm]
         for rid in valid:
             rx, ry, _ = slot_mm[rid]
-            self._send_circle_centre(rx, ry, rid, stable)
+            self._send_circle_centre(rx, ry, rid, result.get('yaw_angle') or 0.0)
         # 2号环缺失 → 退回可用坐标以 ring_id=2 发送 (对齐参考)
         if 2 not in valid:
             rx, ry = self._target_xy(slot_mm)
             if rx is not None:
-                self._send_circle_centre(rx, ry, 2, stable)
+                self._send_circle_centre(rx, ry, 2, result.get('yaw_angle') or 0.0)
 
         tx, ty = self._target_xy(slot_mm)
         if tx is not None:
@@ -468,12 +468,12 @@ class RingPlaceTuner:
         valid = [r for r in (1, 2, 3) if r in slot_mm]
         for rid in valid:
             rx, ry, _ = slot_mm[rid]
-            self._send_circle_centre(rx, ry, rid, stable)
+            self._send_circle_centre(rx, ry, rid, result.get('yaw_angle') or 0.0)
         # 目标环缺失 → 退回2号环坐标, 以目标环号发送 (与 task_manager 一致)
         if self.i not in valid:
             rx, ry = self._target_xy(slot_mm)
             if rx is not None:
-                self._send_circle_centre(rx, ry, self.i, stable)
+                self._send_circle_centre(rx, ry, self.i, result.get('yaw_angle') or 0.0)
                 self._stream_reason = (f'ring{self.i} 缺失, 退回2号环 '
                                        f'vis={valid} stable={stable}')
             else:

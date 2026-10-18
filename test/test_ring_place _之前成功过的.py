@@ -313,15 +313,15 @@ class RingPlaceTest:
             self._ros_log(f'TX SELECT_RING ring={ring_id} '
                           f'x{SELECT_RING_REPEAT}')
 
-    def _send_circle_centre(self, ox, oy, ring_id, stable, detail=''):
+    def _send_circle_centre(self, ox, oy, ring_id, yaw_angle, detail=''):
         # 每帧最多调用一次 -> 每帧只发 1 条 CIRCLE_CENTRE (单环中心)
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
         if self.stm32.is_connected:
             self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id),
-                                          int(stable))
+                                          yaw_angle=yaw_angle)
             self.cc_count += 1
             self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
-                          f'({ox_i},{oy_i})mm stable={stable} {detail}')
+                          f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
 
@@ -375,7 +375,7 @@ class RingPlaceTest:
     # ---------------- 阶段 ----------------
 
     def step_align(self, result, slot_mm):
-        stable = 1 if result.get('stable') else 0
+        yaw_angle = result.get('yaw_angle') or 0.0
         valid = [r for r in (1, 2, 3) if r in slot_mm]
 
         tx, ty = self._target_xy(slot_mm)
@@ -387,7 +387,7 @@ class RingPlaceTest:
             sx = tx - self.dz_center[0]
             sy = ty - self.dz_center[1]
             self._send_circle_centre(
-                sx, sy, self.target_ring, stable,
+                sx, sy, self.target_ring, yaw_angle,
                 detail=f'visible={valid} dz={self._dz_count}'
                        f'/{self.dz_frames_required} '
                        f'raw=({tx:.0f},{ty:.0f})')

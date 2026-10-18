@@ -554,12 +554,9 @@ class TaskManagerNode(Node):
 
             # 数据流模式: 开关打开时自动发送CIRCLE_CENTRE (跟摄像头帧率)
             # 三环各发一帧, 供下位机收集三个环的坐标+id:
-            #   CIRCLE_CENTRE ox oy ring_id stable (ring_id=1/2/3)
-            # stable = 三环整体稳定标志(来自offset末尾 index10), 三帧带同一值
+            #   CIRCLE_CENTRE ox oy ring_id yaw (ring_id=1/2/3)
+            # yaw保留角度小数；稳定标志仍供上位机状态机使用。
             if self._stream_circle_centre:
-                stable = 0
-                if len(msg.data) >= 11 and not math.isnan(msg.data[10]):
-                    stable = 1 if msg.data[10] > 0 else 0
                 # 对每个可见环各发一帧, 补满下位机 ring_scan_cam[0..2]
                 for rid in valid_rings:
                     idx = 4 + (rid - 1) * 2
@@ -568,7 +565,7 @@ class TaskManagerNode(Node):
                         cmd = String()
                         cmd.data = (
                             f'CIRCLE_CENTRE {rx:.1f} {ry:.1f} '
-                            f'{rid} {stable}'
+                            f'{rid} {self._yaw_angle}'
                         )
                         self.pub_serial_cmd.publish(cmd)
 
@@ -580,7 +577,7 @@ class TaskManagerNode(Node):
                         cmd = String()
                         cmd.data = (
                             f'CIRCLE_CENTRE {rx:.1f} {ry:.1f} '
-                            f'{self._target_ring_pos} {stable}'
+                            f'{self._target_ring_pos} {self._yaw_angle}'
                         )
                         self.pub_serial_cmd.publish(cmd)
 

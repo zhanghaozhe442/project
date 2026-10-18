@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""同色两层码垛测试: RAWDATA(XY、圆盘目标索引、yaw) -> 视觉死区 -> 一次0x43。
+"""同色两层码垛测试: 持续发送RAWDATA(XY、圆盘目标索引、yaw)，收到0x43推进目标。
 
 第二轮依次检测第一轮第1/2/3次放置的颜色，由 --first-round-colors 指定。
 检测目标是暂存区的下层物块，颜色顺序不取自第二轮车上槽位。
 本脚本只发送0x33，圆盘转位与放置由下位机处理。
-原Z的两个字节改为当前待放颜色对应的车上圆盘目标槽号1/2/3。
+原Z的两个字节发送当前待放颜色对应的车上圆盘槽号1/2/3。
 复用 agv_vision 的 YOLO ONNX 检测器 (OpenCV DNN)、坐标转换和串口封装。
 圆环检测车体yaw，经EmaFilterAngle(alpha=0.4)滤波后随0x33发送。
 0x33: [39][33][x:int16 LE][y:int16 LE][target_index:uint16 LE][yaw:float32 LE][XOR][FF]，共14字节。
@@ -58,14 +58,8 @@ def parse_args(argv=None):
     p.add_argument('--diameter-mm', type=float, default=50.0)
     p.add_argument('--depth-range', nargs=2, type=float, default=[1.0, 32767.0],
                    metavar=('MIN', 'MAX'))
-    p.add_argument('--dz-center', nargs=2, type=float, default=[12.0-2, -50.0],
-                   metavar=('X_MM', 'Y_MM'))
-    p.add_argument('--dz-size', nargs=2, type=float, default=[6.0, 4.0],
-                   metavar=('WIDTH_PX', 'HEIGHT_PX'), help='死区完整宽、高')
-    p.add_argument('--dz-frames', type=int, default=3)
-    p.add_argument('--smooth-alpha', type=float, default=0.4)
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='死区到位后等待0x43秒数；0不限；超时停止')
+                   help='首次有效0x33发送后等待0x43秒数；0不限；断线等待时间不计入')
     p.add_argument('--dry-run', action='store_true', help='检测/状态机预演，不连接串口')
     p.add_argument('--preview-only', action='store_true', help='只看相机，不加载模型/串口')
     p.add_argument('--headless', action='store_true', help='禁用窗口；无DISPLAY时自动启用')
@@ -89,32 +83,21 @@ def parse_args(argv=None):
         p.error('实机运行需要 --port；预演请用 --dry-run')
     args.min_area = args.min_area if args.min_area is not None else (800 if args.res == 640 else 200)
     numbers = (args.conf, args.iou, args.min_area, args.diameter_mm,
-               args.smooth_alpha, args.timeout, args.duration,
-               *args.dz_center, *args.dz_size, *args.depth_range)
+               args.timeout, args.duration, *args.depth_range)
     if not all(math.isfinite(v) for v in numbers):
         p.error('数值参数必须有限，不能用 nan/inf')
-    if not (0 < args.conf <= 1 and 0 < args.iou <= 1 and 0 < args.smooth_alpha <= 1):
-        p.error('conf、iou、smooth-alpha 必须在(0,1]')
-    if min(args.dz_size) <= 0 or args.diameter_mm <= 0 or args.min_area <= 0:
-        p.error('死区尺寸、物料直径、min-area 必须为正')
-    if min(args.timeout, args.duration) < 0 or min(args.dz_frames, args.baud) < 1:
-        p.error('timeout/duration 不得为负；dz-frames/baud 必须为正')
+    if not (0 < args.conf <= 1 and 0 < args.iou <= 1):
+        p.error('conf、iou 必须在(0,1]')
+    if args.diameter_mm <= 0 or args.min_area <= 0:
+        p.error('物料直径、min-area 必须为正')
+    if min(args.timeout, args.duration) < 0 or args.baud < 1:
+        p.error('timeout/duration 不得为负；baud 必须为正')
     lo, hi = args.depth_range
     if not (0 < lo < hi <= 32767):
         p.error('depth-range 必须满足 0<MIN<MAX<=32767')
     if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) <= 0):
         p.error('ROI X/Y不得为负，W/H必须为正')
     return args
-
-
-def project_deadzone(converter, center, z):
-    """和已有抓取脚本一致，用当前原始Z投影死区，包含畸变。"""
-    import cv2
-    import numpy as np
-    point = np.array([[[center[0] / z, center[1] / z, 1.0]]], dtype=np.float64)
-    pixels, _ = cv2.projectPoints(point, np.zeros(3), np.zeros(3),
-                                  converter.K, converter.dist_coeffs)
-    return float(pixels[0, 0, 0]), float(pixels[0, 0, 1])
 
 
 class RosSerialLogPublisher:
@@ -184,13 +167,12 @@ class DryRunProtocol:
 class StackPlaceFlow:
     """ALIGN -> WAIT_DONE -> 第一轮下一放置颜色；放置序号1、2、3。"""
 
-    def __init__(self, args, protocol, projector, emit=print, clock=time.monotonic,
+    def __init__(self, args, protocol, emit=print, clock=time.monotonic,
                  serial_log=None):
         from agv_vision.detection_filter import EmaFilterAngle
 
         self.args = args
         self.protocol = protocol
-        self.projector = projector
         self.emit = emit
         self.clock = clock
         self.serial_log = serial_log
@@ -198,14 +180,16 @@ class StackPlaceFlow:
         self.yaw_angle = 0.0
         self.index = 0
         self.phase = 'ALIGN'
-        self.count = 0
         self.xyz = None
         self.point = None
-        self.dz = None
         self.sent_at = None
         self.reason = 'waiting same-color base block'
         self.raw_count = 0
         self.place_count = 0
+        self.resume_phase = None
+        self.disconnected_at = None
+        self.next_connect_at = None
+        self.pending_done = False
 
     @property
     def placement(self):
@@ -223,8 +207,7 @@ class StackPlaceFlow:
         return self.args.first_round_colors[self.index] if self.index < 3 else None
 
     def reject(self, reason):
-        self.count = 0
-        self.xyz = self.point = self.dz = None
+        self.xyz = self.point = None
         self.reason = reason
 
     def fail(self, reason):
@@ -241,9 +224,60 @@ class StackPlaceFlow:
                 # 观测日志失败不能中断已发送动作的状态更新。
                 print('[ROS2] serial log failed: %s' % error, file=sys.stderr)
 
+    def _wait_for_serial(self, reason):
+        if self.phase != 'WAIT_SERIAL':
+            self.resume_phase = self.phase
+            self.disconnected_at = self.clock()
+            self.next_connect_at = self.disconnected_at
+            self.pending_done = (self.resume_phase == 'WAIT_DONE'
+                                 and bool(self.protocol.is_crane_done))
+            self.phase = 'WAIT_SERIAL'
+            self.reject(reason)
+            self.yaw_filter.reset()
+            self.yaw_angle = 0.0
+            self._log_serial('SERIAL_DISCONNECTED ' + reason)
+            self.emit('[WAIT_SERIAL] %s; retry every 2s' % reason)
+
+    def _try_reconnect(self):
+        now = self.clock()
+        if now < self.next_connect_at:
+            return
+        self.next_connect_at = now + 2.0
+        self.pending_done = (self.pending_done or
+                             (self.resume_phase == 'WAIT_DONE'
+                              and bool(self.protocol.is_crane_done)))
+        try:
+            self.protocol.disconnect()
+        except OSError as error:
+            self._log_serial('SERIAL_CLOSE_FAILED %s' % error)
+        try:
+            connected = self.protocol.connect()
+        except OSError as error:
+            connected = False
+            self._log_serial('SERIAL_CONNECT_FAILED %s' % error)
+        if not connected or not self.protocol.is_connected:
+            return
+        if self.resume_phase == 'WAIT_DONE' and self.sent_at is not None:
+            self.sent_at += self.clock() - self.disconnected_at
+        self.protocol.is_crane_done = bool(self.pending_done or
+                                         (self.resume_phase == 'WAIT_DONE'
+                                          and self.protocol.is_crane_done))
+        self.phase = self.resume_phase
+        self.reason = 'serial reconnected; waiting fresh detection'
+        self._log_serial('SERIAL_RECONNECTED phase=%s target_index=%d' %
+                         (self.phase, self.slot))
+        self.emit('[SERIAL] reconnected; resume ' + self.phase)
+
     def step(self, candidates, ring_result=None):
         """candidates为ROI内物块；ring_result为全图圆环检测，用于车体yaw。"""
         if self.phase in ('DONE', 'ERROR'):
+            return
+        if self.phase == 'WAIT_SERIAL':
+            self._try_reconnect()
+            return
+        if not self.protocol.is_connected:
+            self._wait_for_serial('serial disconnected')
+            self._try_reconnect()
             return
         if self.phase == 'WAIT_DONE':
             if self.protocol.is_crane_done:
@@ -260,16 +294,13 @@ class StackPlaceFlow:
                 if self.phase == 'DONE':
                     self.emit('[DONE] stacked in first-round placement color order')
                 return  # 下一帧再检测，禁止复用完成反馈所在帧的旧坐标。
-            if not self.protocol.is_connected:
-                self.fail('serial disconnected while waiting for 0x43')
-            elif self.args.timeout and self.clock() - self.sent_at >= self.args.timeout:
-                self.fail('0x43 timeout; stop without resending')
-            return  # 等塔吊完成时不发送RAWDATA，也不判断到位反馈。
+            if self.args.timeout and self.clock() - self.sent_at >= self.args.timeout:
+                self.fail('0x43 timeout; do not retry automatically')
+                return
 
-        self.protocol.is_crane_done = False  # 未触发的旧反馈不推进流程。
-        if not self.protocol.is_connected:
-            self.fail('serial disconnected before RAWDATA')
-            return
+        waiting = self.phase == 'WAIT_DONE'
+        if not waiting:
+            self.protocol.is_crane_done = False  # 清除等待阶段以外的旧反馈。
         ring_result = ring_result or {}
         yaw = ring_result.get('yaw_angle')
         if (ring_result.get('ring_count', 0) >= 2
@@ -292,36 +323,30 @@ class StackPlaceFlow:
             self.reject('invalid XYZ/center/depth; no data sent')
             return
         self.point = point
-        self.dz = self.projector(raw[2])
-        if not all(math.isfinite(v) for v in self.dz):
-            self.reject('invalid deadzone projection')
-            return
-        inside = (abs(point[0] - self.dz[0]) <= self.args.dz_size[0] / 2 and
-                  abs(point[1] - self.dz[1]) <= self.args.dz_size[1] / 2)
-        self.count = self.count + 1 if inside else 0
-        alpha = self.args.smooth_alpha
-        # 死区到位的最后一帧发当前原始XY，避免EMA滞后；Z仅在上位机估深/投影。
-        self.xyz = tuple(raw) if self.xyz is None or self.count >= self.args.dz_frames else tuple(
-            old + alpha * (new - old) for old, new in zip(self.xyz, raw))
+        self.xyz = tuple(raw)
+        # Z只用于本地估深/有效性检查，线上第三字段是当前目标槽号。
         payload = (int(round(self.xyz[0])), int(round(self.xyz[1])), self.slot)
-        if not self.protocol.rawdata_send(*payload, yaw_angle=self.yaw_angle):
+        try:
+            sent = self.protocol.rawdata_send(*payload, yaw_angle=self.yaw_angle)
+        except OSError:
+            sent = False
+        if not sent:
             self._log_serial('TX_FAILED RAWDATA(0x33) x=%d y=%d mm target_index=%d yaw_angle=%sdeg' %
                              (*payload, self.yaw_angle))
-            self.fail('RAWDATA write failed; stop without resending')
+            self._wait_for_serial('RAWDATA write failed')
             return
         self.raw_count += 1
         self._log_serial('TX RAWDATA(0x33) x=%d y=%d mm target_index=%d '
-                         'yaw_angle=%sdeg placement=%d color=%s(%d) slot=%d dz=%d/%d' %
+                         'yaw_angle=%sdeg placement=%d color=%s(%d) slot=%d' %
                          (*payload, self.yaw_angle, self.placement, COLORS[self.color], self.color,
-                          self.slot, self.count, self.args.dz_frames))
-        self.reason = 'RAWDATA XY=%s mm target_index=%d yaw=%.2fdeg; dz=%d/%d' % (
-            payload[:2], payload[2], self.yaw_angle, self.count, self.args.dz_frames)
-        if self.count < self.args.dz_frames:
+                          self.slot))
+        self.reason = 'RAWDATA XY=%s mm target_index=%d yaw=%.2fdeg; waiting 0x43' % (
+            payload[:2], payload[2], self.yaw_angle)
+        if waiting:
             return
-        # 0x33已携带圆盘目标槽号；保留最后一帧发送期间返回的新0x43。
+        # 不再发送0x44；保留本次0x33发送期间收到的新完成反馈。
         self.phase = 'WAIT_DONE'
         self.sent_at = self.clock()
-        self.reason = 'RAWDATA target_index=%d sent; waiting one 0x43' % self.slot
         self.emit('[%sTX 0x33] placement=%d color=%s target_index=%d; place handled by STM32' %
                   ('DRY ' if self.args.dry_run else '', self.placement, COLORS[self.color], self.slot))
 
@@ -401,13 +426,17 @@ def run(args):
             else:
                 from stack_serial_protocol import StackSTM32Protocol
                 protocol = StackSTM32Protocol(port=args.port, baud=args.baud)
-                if ros_pub is not None:
-                    protocol.on_rx_data = lambda name, raw: ros_pub.publish(
-                        'RX %s hex=%s' % (name, bytes(raw).hex(' ')))
-                if not protocol.connect():
-                    raise RuntimeError('cannot connect specified serial port: ' + args.port)
+
+                def on_serial_rx(name, raw):
+                    raw_hex = bytes(raw).hex(' ')
+                    if name == 'crane_done':
+                        print('[RX 0x43] 收到码垛完成反馈 hex=%s' % raw_hex, flush=True)
+                    if ros_pub is not None:
+                        ros_pub.publish('RX %s hex=%s' % (name, raw_hex))
+
+                protocol.on_rx_data = on_serial_rx
+                # 首次连接和后续重连均由状态机处理，失败时继续相机循环。
             flow = StackPlaceFlow(args, protocol,
-                                  lambda z: project_deadzone(converter, args.dz_center, z),
                                   serial_log=ros_pub.publish if ros_pub is not None else None)
             print('Second round targets follow first-round placement colors: ' +
                   ' -> '.join(COLORS[c] for c in args.first_round_colors))
@@ -415,6 +444,7 @@ def run(args):
             print('RAWDATA(0x33) only; turntable rotation/place handled by STM32')
             print('0x33: XY int16 + target_index uint16 + filtered yaw float32, 14 bytes')
             print('Target index order: ' + ' -> '.join(map(str, slot_order)))
+            print('No deadzone; advance target on RX 43 FF FF 43')
         print('camera=%s %dx%d GUI=%s mode=%s' %
               (camera, width, height, gui, 'preview' if args.preview_only else
                'dry-run' if args.dry_run else 'serial'))
@@ -431,9 +461,9 @@ def run(args):
                 raise RuntimeError('camera frame size changed; stop')
             materials = []
             if flow:
-                # WAIT_DONE期间不跑检测；收到反馈后下一帧重新检测。
+                # 等待完成时持续检测；重连期间保持相机和界面运行。
                 ring_result = None
-                if flow.phase == 'ALIGN':
+                if flow.phase in ('ALIGN', 'WAIT_DONE'):
                     materials, candidates = detect_candidates(detector, converter, frame, args.roi)
                     ring_result = ring_detector.process_frame(frame)
                 else:
@@ -450,11 +480,6 @@ def run(args):
                     cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
                 if flow:
                     detector.draw_overlay(display, materials, target_color_id=flow.color)
-                    if flow.dz is not None:
-                        x, y = flow.dz
-                        hw, hh = args.dz_size[0] / 2, args.dz_size[1] / 2
-                        cv2.rectangle(display, (int(x - hw), int(y - hh)),
-                                      (int(x + hw), int(y + hh)), (0, 255, 0), 1)
                     cv2.putText(display, '%s place=%s color=%s slot=%s' %
                                 (flow.phase, flow.placement, flow.color, flow.slot),
                                 (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)

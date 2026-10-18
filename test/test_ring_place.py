@@ -14,7 +14,7 @@
   5) 3 号环也 crane_done → DONE
 
 本脚本发送 CIRCLE_CENTRE 和 CRANE_EXECUTE, 不发 MOVE;
-0x31的 stable 字段改为 float32 LE 偏航角(度), 总长13字节; 0x61发送已注释。
+0x31的 stable 字段改为 float32 LE 偏航角(度), 总长14字节, 环号使用uint16 LE; 0x61发送已注释。
 统一触发约定: 0x44 负责放置, SELECT_RING(0x42) 负责抓取。
 实际对准/移动/抓放由下位机自行完成。
 
