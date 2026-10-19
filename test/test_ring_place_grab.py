@@ -11,7 +11,7 @@
   抓取阶段 (i = 3→2→1):
     1) YOLO 检测物体, 只选编号 color_id 等于当前 i 的物体
     2) 根据物体检测框换算 x,y,z mm, 不依赖被遮挡的圆环
-    3) 发送该物体的 0x33 (RAWDATA) 坐标流, 不发 CIRCLE_CENTRE
+    3) 发送该物体XY及转盘索引0的14字节0x33，Z仅本地使用，不发CIRCLE_CENTRE
     4) 物体坐标发送成功后, 开始等待0x43完成反馈, 并继续坐标流
     5) 收到 0x43, 抓取完毕 -> i--; i=0 -> DONE
 
@@ -335,13 +335,12 @@ class RingPlaceGrabTest:
     #     return False
 
     def _send_rawdata_grab(self, material_id, x_mm, y_mm, z_mm):
-        """0x33 RAWDATA (x,y,z) -> 发送目标物体坐标供下位机对准"""
-        x_i, y_i, z_i = (clamp_int16(x_mm), clamp_int16(y_mm),
-                         clamp_int16(z_mm))
+        """0x33 RAWDATA：XY与未配置转盘索引0，Z仅在上位机使用"""
+        x_i, y_i = clamp_int16(x_mm), clamp_int16(y_mm)
         if (self.stm32.is_connected
-                and self.stm32.rawdata_send(x_i, y_i, z_i)):
+                and self.stm32.rawdata_send(x_i, y_i, 0)):
             self._ros_log(f'TX RAWDATA(0x33) material={material_id} '
-                          f'({x_i},{y_i},{z_i})mm')
+                          f'({x_i},{y_i})mm target_index=0')
             return True
         return False
 

@@ -7,7 +7,7 @@
 
 流程 (自动顺序模式, 指定 --order):
   1) WAIT_TT : 转盘由动到静 settle 后, 且画面能看到当前目标色物块
-  2) STREAM   : 只发送当前目标色的 RAWDATA(0x33) (x,y,z) 给 STM32
+  2) STREAM   : 只发送当前目标色的 RAWDATA(0x33) XY和转盘索引给STM32，Z仅本地使用
      持续微调; 新目标由动到静止时按颜色各发1次 SELECT_RING(0x42)
      (颜色->环位由 --task 决定, 默认 1->3, 2->2, 3->1; 之后全是数据流;
       同框多色每色仅1次, 转盘再动则清空记录, 新目标再各发1次)。
@@ -470,16 +470,16 @@ class TurntableTuner:
 
     # ---------------- 发送 ----------------
 
-    def _send_rawdata(self, x, y, z):
-        """发送 RAWDATA(0x33) 三维坐标帧 (与 material_serial 一致)"""
-        x_i, y_i, z_i = clamp_int16(x), clamp_int16(y), clamp_int16(z)
+    def _send_rawdata(self, x, y, z, target_index=0):
+        """发送RAWDATA(0x33)平面坐标与转盘索引，Z仅在上位机使用"""
+        x_i, y_i = clamp_int16(x), clamp_int16(y)
         ok = False
         if self.stm32.is_connected:
-            self.stm32.rawdata_send(x_i, y_i, z_i)
+            self.stm32.rawdata_send(x_i, y_i, target_index)
             self.send_count += 1
             ok = True
         self._pub_tx('RAWDATA',
-                     f'x={x_i} y={y_i} z={z_i}mm (0x33)', ok)
+                     f'x={x_i} y={y_i} target_index={target_index} (0x33)', ok)
 
     def _send_select_ring(self, ring_pos):
         """发送 SELECT_RING(0x42) 选环指令 (告知下位机目标环位)"""
@@ -496,8 +496,8 @@ class TurntableTuner:
         用已发颜色集合去重: 同框多色时每个颜色各发1次, 之后全是 RAWDATA,
         不会因多色锁存翻转而每帧狂发; 新目标(清空集合后)再各发1次。
         """
-        self._send_rawdata(x, y, z)
         ring = self.color_to_ring.get(color_id)
+        self._send_rawdata(x, y, z, target_index=ring or 0)
         if ring is not None and color_id not in self._selected_colors:
             self._send_select_ring(ring)
             self._selected_colors.add(color_id)

@@ -204,10 +204,10 @@ class StackPlaceLogicTest(unittest.TestCase):
         protocol = STM32Protocol()
         protocol._connected = True
         protocol._serial = Mock(is_open=True)
-        protocol.rawdata_send(12, -50, 375)
+        protocol.rawdata_send(12, -50)
         frame, = self.frames(protocol)
         self.assertEqual(len(frame), 14)
-        self.assertEqual(struct.unpack('<hhhf', frame[2:-2]), (12, -50, 375, 0.0))
+        self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (12, -50, 0, 0.0))
 
     def test_invalid_index_and_nonfinite_yaw_are_not_sent(self):
         for target in (-1, 0, 4, 375, 1.5):

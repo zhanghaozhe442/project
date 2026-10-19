@@ -1,5 +1,7 @@
 # AGV 智能搬运视觉系统
 
+10.19更新：所有串口指令不再发送深度Z。0x33统一为XY、转盘索引、float32 yaw；未配置索引填0，整帧保持14字节。
+
 10.18更新：公共 `serial_protocol.py` 中 `CIRCLE_CENTRE(0x31)`、`RAWDATA(0x33)` 全部统一为14字节；两者末尾均为float32 LE偏航角，0x31环号扩为uint16 LE，不再发送stable。圆环脚本、码垛和ROS桥接共用同一帧编码。
 
 10.16更新，因为抓取和放置齿条行程不同，这个版本统一用0x42作为抓取触发，0x44作为放置触发，防止逻辑混乱。
@@ -86,6 +88,35 @@ XOR 校验 = 功能码 ⊕ 载荷[0] ⊕ 载荷[1] ⊕ ... ⊕ 载荷[5]
 
 所有入口的 `0x31/0x33` 均使用10字节载荷、14字节整帧，不再发送旧10/13字节视觉帧。字节0为0x39，字节1为功能码，字节2–11为载荷，字节12为XOR，字节13为0xFF；XOR覆盖字节1–11。帧内不增加长度字段，下位机按功能码确定长度。其他普通指令仍为10字节。
 
+### 0x31 / 0x33 指令格式速查（均为14字节，不发送Z）
+
+`0x31`：圆环坐标偏移、环号和偏航角。
+
+```text
+[39][31][ox_lo ox_hi][oy_lo oy_hi][ring_lo ring_hi][yaw_0 yaw_1 yaw_2 yaw_3][XOR][FF]
+```
+
+`0x33`：物块坐标、转盘索引和偏航角。
+
+```text
+[39][33][x_lo x_hi][y_lo y_hi][index_lo index_hi][yaw_0 yaw_1 yaw_2 yaw_3][XOR][FF]
+```
+
+| 字节位置（从0开始） | 0x31 | 0x33 | 类型 |
+|------|------|------|------|
+| 0 | 帧头0x39 | 帧头0x39 | uint8 |
+| 1 | 功能码0x31 | 功能码0x33 | uint8 |
+| 2–3 | X偏移，mm | X坐标，mm | int16 LE |
+| 4–5 | Y偏移，mm | Y坐标，mm | int16 LE |
+| 6–7 | 环号ring_id，0表示未指定 | 转盘索引target_index，1/2/3，未配置填0 | uint16 LE |
+| 8–11 | yaw，度，默认0.0 | yaw，度，默认0.0 | IEEE 754 float32 LE |
+| 12 | XOR校验 | XOR校验 | uint8 |
+| 13 | 帧尾0xFF | 帧尾0xFF | uint8 |
+
+所有多字节字段均为小端序，低字节在前；yaw保留小数，正值表示右偏。两帧均为“帧头1 + 功能码1 + 载荷10 + XOR1 + 帧尾1”，不包含长度字段。
+
+**XOR = 字节1 ⊕ 字节2 ⊕ … ⊕ 字节11**，不包含帧头、校验字节本身或帧尾。两条指令都没有Z字段；0x33的字节6–7统一解码为转盘索引，不可再作为深度。
+
 ### 功能码（一次性指令，指挥下位机执行操作）
 
 | 功能码 | 名称 | 说明 |
@@ -106,7 +137,7 @@ XOR 校验 = 功能码 ⊕ 载荷[0] ⊕ 载荷[1] ⊕ ... ⊕ 载荷[5]
 | 功能码 | 名称 | 说明 |
 |--------|------|------|
 | 0x31 | Circle_Centre | XY偏移(int16 LE各2B) + 环号(uint16 LE) + yaw(float32 LE)，所有入口统一14字节 |
-| 0x33 | RawData | XYZ(int16 LE各2B) + yaw(float32 LE)，所有入口统一14字节；码垛专用封装将第三字段用作圆盘目标索引 |
+| 0x33 | RawData | XY(int16 LE各2B) + 转盘索引(uint16 LE，未配置为0) + yaw(float32 LE)；所有入口14字节，统一不发送Z |
 
 数据流持续发送，一次性指令在状态机切换时发送。0x31/0x33统一14字节，其余普通指令默认10字节，均带XOR校验：
 - **功能码**：状态机切换时发一次（实际连发多次防丢包）
@@ -154,7 +185,8 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 
 | 字节位置（从0开始） | 字段 | 类型 | 说明 |
 |------|------|------|------|
-| 0–1 | head/function | uint8各1B | 固定0x39、0x31 |
+| 0 | head | uint8 | 固定0x39 |
+| 1 | function | uint8 | 固定0x31 |
 | 2–3 | offset_x | int16 LE | X偏移，mm |
 | 4–5 | offset_y | int16 LE | Y偏移，mm |
 | 6–7 | ring_id | uint16 LE | 目标环号0/1/2/3，0为未指定 |
@@ -203,9 +235,9 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 | action | uint8 | 0=放置（张开夹爪放下物料）；1=抓取（闭合夹爪提起物料后转物料盘） |
 | slot | uint8 | 车上物料盘槽号1/2/3；0保留原调用行为。当前码垛脚本已删除0x44发送，目标槽号通过0x33的target_index传递 |
 
-#### 0x33 RawData — 码垛XY、圆盘目标索引与车体yaw（14字节）
+#### 0x33 RawData — XY、转盘目标索引与车体yaw（所有入口14字节）
 
-适用于 `test/test_stack_place.py`，发送实现为 [test/stack_serial_protocol.py](test/stack_serial_protocol.py)。码垛脚本只发送0x33，圆盘转位和放置由下位机处理。
+公共 `serial_protocol.py` 及所有脚本、ROS桥接均使用此格式，不发送深度Z。转盘索引为1/2/3，未配置时为0。码垛脚本 `test/test_stack_place.py` 与独立抓回 `test/test_grab.py` 复用 [test/stack_serial_protocol.py](test/stack_serial_protocol.py)，在专用封装中要求明确指定1/2/3；具体机械动作由下位机处理。
 
 ```text
 [0x39][0x33][ x_lo x_hi | y_lo y_hi | index_lo index_hi | yaw_0 yaw_1 yaw_2 yaw_3 ][XOR][0xFF]
@@ -214,11 +246,12 @@ STM32 收到后根据区域编号查表映射实际地图坐标，不再传 x/y/
 
 | 字节位置（从0开始） | 字段 | 类型 | 说明 |
 |------|------|------|------|
-| 0–1 | head/function | uint8各1字节 | 固定0x39、0x33 |
+| 0 | head | uint8 | 固定0x39 |
+| 1 | function | uint8 | 固定0x33 |
 | 2–3 | x | int16 LE | 物块相对相机光轴的X坐标，mm |
 | 4–5 | y | int16 LE | 物块相对相机光轴的Y坐标，mm |
-| 6–7 | target_index | uint16 LE | 当前待放颜色对应的车上圆盘目标槽号1/2/3；替代原Z深度字段 |
-| 8–11 | yaw_angle | IEEE 754 float32 LE | 全图圆环检测的车体偏航角，经EmaFilterAngle(alpha=0.4)滤波；单位度，正=右偏，不取反、不转整数 |
+| 6–7 | target_index | uint16 LE | 转盘目标索引1/2/3，未配置填0；所有入口均替代原Z深度字段 |
+| 8–11 | yaw_angle | IEEE 754 float32 LE | 车体偏航角，单位度，正=右偏；未提供时填0.0，使用圆环yaw的脚本发送EmaFilterAngle(alpha=0.4)滤波值，保留小数 |
 | 12 | XOR | uint8 | 字节1至11逐字节异或 |
 | 13 | tail | uint8 | 固定0xFF |
 
@@ -245,15 +278,15 @@ python3 -m unittest discover -s test -p test_stack_place_logic.py -v
 39 33 0C 00 CE FF 02 00 00 00 68 C0 A4 FF
 ```
 
-##### 公共RAWDATA接口：XYZ + yaw，同样14字节
+##### 公共RAWDATA接口：XY + 转盘索引 + yaw，统一不发送Z
 
-其他物料脚本、圆环抓回阶段和ROS桥接也发送14字节，不再发送短帧。其第三字段保持Z深度语义；码垛和独立抓回 `test/test_grab.py` 将此字段解释为目标索引，复用 `stack_serial_protocol.py`；正的1/2/3在int16和uint16中编码相同。
+所有物料脚本、圆环抓回、转盘脚本和ROS桥接都发送14字节，第三字段统一为转盘索引，不再发送Z。码垛、独立抓回保留已配置的目标索引；转盘脚本已有颜色到转盘位置映射时使用映射值；未配置的入口（包括当前 `test_ring_place_grab.py`、`material_serial.py`）填0。0x31仍发送XY偏移、环号和yaw，其他普通控制指令原本就不携带Z。深度估算仍在上位机用于XY换算、有效性检查和本地显示。
 
 ```text
-[0x39][0x33][ x:int16 LE | y:int16 LE | z:int16 LE | yaw:float32 LE ][XOR][0xFF]
+[0x39][0x33][ x:int16 LE | y:int16 LE | target_index:uint16 LE | yaw:float32 LE ][XOR][0xFF]
 ```
 
-公共调用：`rawdata_send(x_mm, y_mm, z_mm, yaw_angle=0.0)`；载荷为 `struct.pack('<hhhf', x_mm, y_mm, z_mm, yaw_angle)`。原三参数调用会自动在末尾补充float32的0.0，整帧仍为14字节。ROS命令可写 `RAWDATA x y z yaw`，省略yaw时同样填0.0。
+公共调用：`rawdata_send(x_mm, y_mm, target_index=0, yaw_angle=0.0)`；载荷为 `struct.pack('<hhHf', x_mm, y_mm, target_index, yaw_angle)`。索引仅允许0/1/2/3，传入375等旧深度值会拒绝发送；省略索引时为0，省略yaw时为0.0。ROS命令为 `RAWDATA x y [target_index [yaw]]`，例如 `RAWDATA 12 -50` 或 `RAWDATA 12 -50 2 -0.125`。
 
 #### 0x51 清除陀螺仪误差
 
@@ -368,8 +401,8 @@ XOR = 0x81 ⊕ 0x0F ⊕ 0x34 ⊕ 0x35 ⊕ ... ⊕ 0x32
 
 同一时刻只发一种指令码，不混发：
 
-- **物块抓取**（转盘）：发 RAWDATA（3D 坐标 mm），数据流持续发送，**收到 car_reach 后才放行抓取**
-- **物块取回/码垛**（粗加工区取回、暂存区码垛，颜色检测定位物块）：发 RAWDATA 数据流（3D 坐标 mm，滤波平滑后 30Hz 持续发送），**收到 car_reach 后放行**抓取/放置，供 0x44 锁定 obj_lock
+- **物块抓取**（转盘）：发 RAWDATA（XY坐标mm、转盘索引、yaw，不发送Z），数据流持续发送，**收到 car_reach 后才放行抓取**
+- **物块取回/码垛**（粗加工区取回、暂存区码垛，颜色检测定位物块）：发 RAWDATA 数据流（XY坐标mm、转盘索引、yaw，不发送Z，30Hz持续发送），**收到 car_reach 后放行**抓取/放置，供 0x44 锁定 obj_lock
 - **圆环微调**（粗加工区/暂存区放置，圆环检测）：发 CIRCLE_CENTRE（2D 偏移 mm + 环号 + 稳定标志），数据流持续发送，**收到 car_reach 后放行**放置
 - **二维码显示**（扫码成功后）：发 QRCODE（0x3A 变长帧）
 - serial_bridge 纯转发，不自动发送任何指令
@@ -469,7 +502,7 @@ STM32 收到 0x3A → 进入二维码帧接收 → 解析出 "452+321+254+312" �
 2. material_detector 在画面中查找目标颜色物块（HSV 阈值分割 + 轮廓检测）
 3. coord_converter 将像素坐标转为 mm 坐标（利用物料已知直径 50mm 估算深度）
 4. detection_filter 平滑 mm 坐标（指数加权移动平均，防抖）
-5. 每 30Hz 发送 RAWDATA (x, y, z) mm 给 STM32，数据流持续发送
+5. 每30Hz发送RAWDATA的XY(mm)、转盘索引和yaw给STM32，不发送Z，数据流持续发送
 6. **收到 car_reach 后才放行抓取**（物料已在 WAIT_TT 阶段视觉居中）；20s 超时防死锁
 7. 发送 CRANE_EXECUTE 闭合夹爪 → 等待 crane_done 确认抓取完毕
 8. 切换下一个物料，循环直到 3 个抓完
@@ -493,7 +526,7 @@ STM32 收到 0x3A → 进入二维码帧接收 → 解析出 "452+321+254+312" �
 
 | 脚本 | 用途 | 运行 |
 |------|------|------|
-| test/material_serial.py | 物块实时识别 + 三维坐标串口发送（复用 MaterialDetector/CoordConverter/STM32Protocol，后台线程读帧防卡死） | `python test/material_serial.py --camera 1 --port COM3` |
+| test/material_serial.py | 物块实时识别 + XY/转盘索引串口发送（Z仅本地使用）（复用 MaterialDetector/CoordConverter/STM32Protocol，后台线程读帧防卡死） | `python test/material_serial.py --camera 1 --port COM3` |
 | test/hsv_tuner.py | HSV 实时调参（8 滑动条，单/双区间，内置 6 色预置，可保存 JSON 并打印配置） | `python test/hsv_tuner.py --camera 1` |
 | test/ring_slot_test.py | 三环槽位跟踪测试，复现实机逻辑（RingDetector + MaterialSlotTracker + 目标环回退决策），实时显示 `[1,2,3]`/`[NAN,2,3]`/`[1,2,NAN]` | `python test/ring_slot_test.py --camera 1 --target 2` |
 | test/ring_test.py | 圆环固定ID跟踪原理测试 | `python test/ring_test.py` |

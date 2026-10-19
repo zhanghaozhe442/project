@@ -609,15 +609,15 @@ class MergeTurntableLoop:
 
     # ---------------- 发送 ----------------
 
-    def _send_rawdata(self, x, y, z):
-        """发送 RAWDATA(0x33) 三维坐标帧"""
-        x_i, y_i, z_i = clamp_int16(x), clamp_int16(y), clamp_int16(z)
+    def _send_rawdata(self, x, y, z, target_index=0):
+        """发送RAWDATA(0x33)平面坐标与转盘索引，Z仅在上位机使用"""
+        x_i, y_i = clamp_int16(x), clamp_int16(y)
         ok = False
         if self.stm32.is_connected:
-            self.stm32.rawdata_send(x_i, y_i, z_i)
+            self.stm32.rawdata_send(x_i, y_i, target_index)
             self.send_count += 1
             ok = True
-        self._pub_tx('RAWDATA', f'x={x_i} y={y_i} z={z_i}mm (0x33)', ok)
+        self._pub_tx('RAWDATA', f'x={x_i} y={y_i} target_index={target_index} (0x33)', ok)
 
     def _smooth_xyz(self, color_id, x, y, z):
         """RAWDATA 坐标一阶 EMA 平滑 (抑制检测框抖动)
@@ -808,7 +808,7 @@ class MergeTurntableLoop:
         raw_x, raw_y, raw_z = best_xyz
         # 发送前做 EMA 平滑 (坐标抖动直接反映到串口, 故只对发送值滤波)
         x, y, z = self._smooth_xyz(best['color_id'], raw_x, raw_y, raw_z)
-        self._send_rawdata(x, y, z)
+        self._send_rawdata(x, y, z, target_index=self.color_to_ring.get(best['color_id'], 0))
         self.last_mm = (x, y, z)
         self.last_dist = (x ** 2 + y ** 2) ** 0.5
         self._cur_target_color = best['color_id']

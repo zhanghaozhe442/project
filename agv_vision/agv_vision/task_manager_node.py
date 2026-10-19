@@ -757,7 +757,7 @@ class TaskManagerNode(Node):
         z_mm = filtered['z']
 
         cmd = String()
-        cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} {z_mm:.0f}'
+        cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} 0'
         self.pub_serial_cmd.publish(cmd)
 
     def _material_slots_tick(self):
@@ -1301,9 +1301,9 @@ class TaskManagerNode(Node):
         # mm平面距离
         distance_mm = math.sqrt(x_mm ** 2 + y_mm ** 2)
 
-        # 发送RAWDATA给STM32 (x, y, z 三维坐标mm, 物块抓取用RAWDATA)
+        # 发送RAWDATA给STM32 (XY平面坐标mm和未配置索引0，Z只在上位机使用)
         cmd = String()
-        cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} {z_mm:.0f}'
+        cmd.data = f'RAWDATA {x_mm:.0f} {y_mm:.0f} 0'
         self.pub_serial_cmd.publish(cmd)
 
         # 发布目标信息 (mm坐标)

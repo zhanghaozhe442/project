@@ -231,11 +231,11 @@ class TurntableTuner:
     # ---------------- 发送 ----------------
 
     def _send_rawdata(self, x, y, z):
-        """发送 RAWDATA(0x33) 三维坐标帧 (与 material_serial 一致)"""
+        """发送RAWDATA(0x33)平面坐标和未配置转盘索引0 (与 material_serial 一致)"""
         if not self.stm32.is_connected:
             return
         self.stm32.rawdata_send(clamp_int16(x), clamp_int16(y),
-                                clamp_int16(z))
+                                0)  # 未配置转盘索引；不发送Z
         self.send_count += 1
 
     # ---------------- 视觉 ----------------

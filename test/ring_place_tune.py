@@ -9,7 +9,7 @@
   1) PLACE  : i=1→2→3 升序放置: 每帧流式发各环 CIRCLE_CENTRE(0x31),
               进环时发一次 SELECT_RING(i)(0x42), 等 crane_done(0x43) → i++;
               i>3 → i=3 转 GRAB (环3放置时已 SELECT_RING, 不重发)
-  2) GRAB   : i=3→2→1 降序抓回车上: 每帧流式发 i 号环 RAWDATA(0x33, x/y/z mm),
+  2) GRAB   : i=3→2→1 降序抓回车上: 每帧流式发 i 号环 RAWDATA(0x33, XY mm与未配置索引0),
               等 crane_done(0x43) → i-- 并发 SELECT_RING(i)(0x42); i<1 → DONE
   3) DONE   : 三个放完+抓完, 结束
 
@@ -349,15 +349,15 @@ class RingPlaceTuner:
                      f'yaw_angle={yaw_angle}deg (0x31)', ok)
 
     def _send_rawdata(self, x, y, z):
-        """发 RAWDATA(0x33): 环心三维坐标(mm), 抓取回车阶段用"""
-        xi, yi, zi = clamp_int16(x), clamp_int16(y), clamp_int16(z)
+        """发 RAWDATA(0x33): 环心XY(mm)与未配置转盘索引0，Z仅本地使用"""
+        xi, yi = clamp_int16(x), clamp_int16(y)
         ok = False
         if self.stm32.is_connected:
-            self.stm32.rawdata_send(xi, yi, zi)
+            self.stm32.rawdata_send(xi, yi, 0)
             self.raw_count += 1
             ok = True
         self._pub_tx('RAWDATA',
-                     f'x={xi} y={yi} z={zi} ring={self.i} (0x33)', ok)
+                     f'x={xi} y={yi} target_index=0 ring={self.i} (0x33)', ok)
 
     def _send_rotate(self, angle_deg):
         """发 ROTATE(0x61): 车体旋转 angle_deg 度"""

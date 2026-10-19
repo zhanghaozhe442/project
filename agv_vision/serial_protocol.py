@@ -13,7 +13,7 @@ STM32 串口通信协议 - AGV底盘控制
 视觉数据帧 (0x31/0x33, 固定14字节):
   [0x39] [功能码] [10字节载荷] [XOR校验] [0xFF]
   0x31: offset_x(int16) + offset_y(int16) + ring_id(uint16) + yaw(float32)
-  0x33: x(int16) + y(int16) + z/目标槽号(2B) + yaw(float32)
+  0x33: x(int16) + y(int16) + target_index(uint16, 0=未配置) + yaw(float32)
   全部小端序；XOR覆盖功能码和全部10字节载荷。
 
 二维码帧 (变长, 最大64字节):
@@ -278,15 +278,17 @@ class STM32Protocol:
         payload = struct.pack('<hhHf', int(offset_x), int(offset_y), int(ring_id), yaw_angle)
         return self._send_frame(self.CMD_CIRCLE_CENTRE, payload)
 
-    def rawdata_send(self, x_mm, y_mm, z_mm, yaw_angle=0.0):
-        """发送14字节0x33: XYZ(int16 LE) + yaw(float32 LE)。
+    def rawdata_send(self, x_mm, y_mm, target_index=0, yaw_angle=0.0):
+        """发送14字节0x33: XY(int16 LE) + 转盘索引(uint16 LE) + yaw(float32 LE)。
 
-        兼容原三参数调用，未提供yaw时填0.0。码垛专用封装将第三字段用作目标槽号。
+        target_index为0/1/2/3，0表示未配置；不接受Z深度。
         yaw单位为度，保留小数；XOR覆盖功能码与全部10字节载荷。
         """
+        if target_index not in (0, 1, 2, 3):
+            raise ValueError('target_index must be 0, 1, 2 or 3; Z depth is not sent')
         if not math.isfinite(yaw_angle):
             raise ValueError('yaw_angle must be finite')
-        payload = struct.pack('<hhhf', int(x_mm), int(y_mm), int(z_mm), yaw_angle)
+        payload = struct.pack('<hhHf', int(x_mm), int(y_mm), int(target_index), yaw_angle)
         return self._send_frame(self.CMD_RAWDATA, payload)
 
     def select_ring(self, ring_pos):

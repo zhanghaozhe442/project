@@ -43,7 +43,7 @@ class SerialProtocolFrameTest(unittest.TestCase):
                     self.assertAlmostEqual(actual, yaw, places=5)
                     self.assertTrue(protocol.rawdata_send(12, -50, 2, yaw))
                     frame = self.frame(protocol, 14, 0x33)
-                    x, y, third, actual = struct.unpack('<hhhf', frame[2:-2])
+                    x, y, third, actual = struct.unpack('<hhHf', frame[2:-2])
                     self.assertEqual((x, y, third), (12, -50, 2))
                     self.assertAlmostEqual(actual, yaw, places=5)
 
@@ -56,9 +56,9 @@ class SerialProtocolFrameTest(unittest.TestCase):
 
     def test_existing_calls_default_yaw_to_zero_in_fourteen_byte_frames(self):
         protocol = self.protocol()
-        protocol.rawdata_send(12, -50, 375)
+        protocol.rawdata_send(12, -50)
         frame = self.frame(protocol, 14, 0x33)
-        self.assertEqual(struct.unpack('<hhhf', frame[2:-2]), (12, -50, 375, 0.))
+        self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (12, -50, 0, 0.))
         protocol.circle_centre_send(15, -9)
         frame = self.frame(protocol, 14, 0x31)
         self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (15, -9, 0, 0.))
@@ -74,11 +74,25 @@ class SerialProtocolFrameTest(unittest.TestCase):
         protocol.car_move_rel(12, -50)
         self.frame(protocol, 10, 0x22)
 
+    def test_rawdata_rejects_depth_or_invalid_index_before_writing(self):
+        protocol = self.protocol()
+        for target in (-1, 4, 375, 1.5):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                protocol.rawdata_send(12, -50, target)
+        protocol._serial.write.assert_not_called()
+
+    def test_rawdata_default_index_is_zero_at_common_entrypoints(self):
+        for cls in (STM32Protocol, RingSTM32Protocol):
+            protocol = self.protocol(cls)
+            protocol.rawdata_send(12, -50, yaw_angle=0.125)
+            frame = self.frame(protocol, 14, 0x33)
+            self.assertEqual(struct.unpack('<hhHf', frame[2:-2]), (12, -50, 0, 0.125))
+
     def test_nonfinite_yaw_is_rejected_before_writing(self):
         protocol = self.protocol()
         for value in (float('nan'), float('inf')):
             with self.assertRaises(ValueError):
-                protocol.rawdata_send(12, -50, 375, value)
+                protocol.rawdata_send(12, -50, 0, value)
             with self.assertRaises(ValueError):
                 protocol.circle_centre_send(12, -50, 2, value)
         protocol._serial.write.assert_not_called()

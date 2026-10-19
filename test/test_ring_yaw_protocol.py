@@ -70,7 +70,7 @@ class RingYawProtocolTest(unittest.TestCase):
 
     def test_rawdata_is_fourteen_and_other_commands_are_ten_bytes(self):
         proto = self.protocol()
-        proto.rawdata_send(12, -50, 375)
+        proto.rawdata_send(12, -50)
         proto.select_ring(2)
         proto.crane_execute(0)
         self.assertEqual([len(frame) for frame in self.frames(proto)], [14, 10, 10])

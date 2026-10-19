@@ -3,7 +3,7 @@
 串口通信桥接节点 - 连接视觉节点与STM32底盘
 
 订阅视觉检测结果，转换为串口指令发送给STM32:
-  - /serial_bridge/cmd → 通用指令接口 (含RAWDATA三维坐标)
+  - /serial_bridge/cmd → 通用指令接口 (含RAWDATA平面坐标和转盘索引)
 
 同时提供STM32状态反馈到ROS话题。
 
@@ -82,6 +82,7 @@ class SerialBridgeNode(Node):
           "LED on/off" - LED
           "CLEAR_GYRO" - 清除陀螺仪
           "POS_CALI enable direction" - 位置校准
+          "RAWDATA x y [target_index [yaw]]" - 平面坐标/转盘索引，未配置填0
           "CONNECT" / "DISCONNECT" - 串口连接
           "CIRCLE_CENTRE ox oy" - 圆心偏移(mm), 微调时由task_manager显式发送
         """
@@ -140,11 +141,12 @@ class SerialBridgeNode(Node):
                     f'环={ring_id} yaw={yaw}deg'
                 )
 
-            elif cmd == 'RAWDATA' and len(parts) >= 4:
-                x, y, z = int(float(parts[1])), int(float(parts[2])), int(float(parts[3]))
+            elif cmd == 'RAWDATA' and len(parts) >= 3:
+                x, y = int(float(parts[1])), int(float(parts[2]))
+                target_index = int(parts[3]) if len(parts) >= 4 else 0
                 yaw = float(parts[4]) if len(parts) >= 5 else 0.0
-                self.stm32.rawdata_send(x, y, z, yaw_angle=yaw)
-                self.get_logger().info(f'发送RAWDATA(mm): ({x}, {y}, {z}) yaw={yaw}deg')
+                self.stm32.rawdata_send(x, y, target_index=target_index, yaw_angle=yaw)
+                self.get_logger().info(f'发送RAWDATA XY(mm): ({x}, {y}) target_index={target_index} yaw={yaw}deg')
 
             elif cmd == 'CRANE_EXECUTE' and len(parts) >= 2:
                 action = int(parts[1])

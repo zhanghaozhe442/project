@@ -441,7 +441,7 @@ def main():
             x, y, z = xyz
             if stm32.is_connected:
                 stm32.rawdata_send(clamp_int16(x), clamp_int16(y),
-                                   clamp_int16(z))
+                                   0)  # 未配置转盘索引；深度Z仅本地使用
             found_mm.append((m, x, y, z))
 
         # 绘制检测结果到原始帧 (轮廓 + 名称 + 三维坐标)

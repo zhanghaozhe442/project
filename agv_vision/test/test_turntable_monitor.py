@@ -349,7 +349,7 @@ def main():
                     continue
                 x, y, z = xyz
                 stm32.rawdata_send(ms.clamp_int16(x), ms.clamp_int16(y),
-                                   ms.clamp_int16(z))
+                                   0)  # 未配置转盘索引；深度Z仅本地使用
                 send_count += 1
 
         # ---------- 绘制 ----------
