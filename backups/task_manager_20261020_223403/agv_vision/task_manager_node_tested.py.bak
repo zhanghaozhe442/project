@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""原状态机的测试脚本接入版；原版保留在 task_manager_node.py / .original.bak。
+
+原料区: merge_turntable_loop_seq.MergeTurntableLoop
+粗加工: test_ring_place_grab.RingPlaceGrabTest (二维码环位、逆序抓回)
+暂存区第一轮: test_ring_place.RingPlaceTest (二维码颜色/环位映射)
+暂存区第二轮: test_stack_place.StackPlaceFlow
+
+仅复用步骤函数，不调用脚本的 run() 或打开硬件；相机和串口由 ROS 节点提供。
+"""
+
+import importlib
+import inspect
+from pathlib import Path
+import sys
+import time
+
+import cv2
+import rclpy
+from std_msgs.msg import String
+
+from agv_vision.task_manager_node import (
+    TaskManagerNode as OriginalTaskManagerNode,
+    STATE_IDLE, STATE_GOTO_QR, STATE_GOTO_MATERIAL,
+    STATE_GOTO_PROC1, STATE_GOTO_PROC2,
+    STATE_GOTO_REPO1, STATE_GOTO_REPO2, STATE_GOTO_START, STATE_ALL_DONE,
+)
+
+
+def load_tested_modules(directory=''):
+    """支持源码目录和 colcon 安装目录，也允许参数指定脚本目录。"""
+    candidates = [Path(directory)] if directory else [
+        Path(__file__).resolve().parents[1] / 'test',
+    ]
+    if not directory:
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            candidates.append(Path(get_package_share_directory('agv_vision')) / 'tested_scripts')
+        except (ImportError, LookupError):
+            pass
+    names = ('merge_turntable_loop_seq', 'test_ring_place_grab',
+             'test_ring_place', 'test_stack_place')
+    for folder in candidates:
+        if all((folder / (name + '.py')).is_file() for name in names):
+            sys.path.insert(0, str(folder))
+            return tuple(importlib.import_module(name) for name in names)
+    raise RuntimeError('找不到已测脚本，请设置 tested_scripts_dir: ' + str(candidates))
+
+
+class BridgeProtocol:
+    """让测试步骤通过已有串口桥发命令，不直接占用串口。"""
+
+    def __init__(self, node):
+        self.node = node
+        self.is_crane_done = False
+        self.on_rx_data = None
+
+    @property
+    def is_connected(self):
+        return self.node._bridge_connected
+
+    def _send(self, command):
+        if not self.is_connected:
+            return False
+        self.node.pub_serial_cmd.publish(String(data=command))
+        return True
+
+    def rawdata_send(self, x, y, target_index=0, yaw_angle=0.0):
+        return self._send(f'RAWDATA {x} {y} {target_index} {yaw_angle}')
+
+    def circle_centre_send(self, x, y, ring_id=0, yaw_angle=0.0):
+        return self._send(f'CIRCLE_CENTRE {x} {y} {ring_id} {yaw_angle}')
+
+    def select_ring(self, ring_pos):
+        return self._send(f'SELECT_RING {ring_pos}')
+
+    def crane_execute(self, action):
+        return self._send(f'CRANE_EXECUTE {action}')
+
+    def connect(self):
+        self.node.pub_serial_cmd.publish(String(data='CONNECT'))
+        return self.is_connected
+
+    def disconnect(self):
+        # 串口生命周期属于 serial_bridge_node。
+        pass
+
+
+class FlowLog:
+    def __init__(self, publisher):
+        self.publisher = publisher
+
+    def publish(self, text):
+        self.publisher.publish(String(data=text))
+
+
+class RingColorDetector:
+    """已测抓回步骤按环号选物体；用二维码把真实颜色映射到对应环号。"""
+
+    def __init__(self, detector, color_to_ring):
+        self.detector, self.color_to_ring = detector, color_to_ring
+
+    def detect_all(self, frame):
+        return [dict(item, actual_color_id=item['color_id'],
+                     color_id=self.color_to_ring.get(item['color_id'], 0))
+                for item in self.detector.detect_all(frame)]
+
+    def box_width_to_mm(self, box, converter):
+        return self.detector.box_width_to_mm(box, converter)
+
+
+class QRPlaceGrabMixin:
+    """仅把测试脚本的固定推进顺序替换为本批二维码顺序。"""
+
+    def _send_rawdata_grab(self, material_id, x_mm, y_mm, z_mm=None):
+        # 兼容脚本移除未发送的 Z 参数前后的两个版本。
+        send = super()._send_rawdata_grab
+        if len(inspect.signature(send).parameters) == 3:
+            return send(material_id, x_mm, y_mm)
+        return send(material_id, x_mm, y_mm, z_mm)
+
+    def _on_step_done(self, tag):
+        self.stm32.is_crane_done = False
+        self._send_t0 = None
+        if tag == '放置':
+            self.place_count += 1
+            self.place_idx += 1
+            if self.place_idx == len(self.place_order):
+                self.phase = self.grab_phase
+                self.target_ring = self.grab_order[0]
+            else:
+                self.target_ring = self.place_order[self.place_idx]
+        else:
+            self.grab_count += 1
+            self.grab_idx += 1
+            if self.grab_idx == len(self.grab_order):
+                self.phase = self.done_phase
+                return
+            self.target_ring = self.grab_order[self.grab_idx]
+        self._reset_ring_state()
+
+
+def make_flow(module, cls, args, protocol, log, width, height):
+    """注入 ROS 资源；初始化步骤所需字段，避开原 __init__ 的硬件打开操作。"""
+    flow = cls.__new__(cls)
+    flow.args, flow.stm32, flow.ros_pub = args, protocol, log
+    flow.width, flow.height = width, height
+    k = module.INTRINSICS[width]
+    flow.converter = module.CoordConverter(
+        fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'], dist_coeffs=k['dist'],
+        ring_diameter_mm=50.0, material_diameter_mm=50.0,
+    )
+    if isinstance(flow, module.__dict__.get('MergeTurntableLoop', ())):
+        flow.order = list(args.order)
+        flow.order_idx, flow.round_no = 0, 1
+        flow.target_color = flow.order[0]
+        flow.seq_mode, flow.total_count, flow.done_count = True, len(flow.order), 0
+        flow.color_to_ring = dict(args.task_map)
+        flow.target_xy, flow.deadzone = tuple(args.target_xy), args.deadzone
+        flow.dz_frames_required = max(1, args.dz_frames)
+        flow.roi_h = int(height * module.ROI_RATIO)
+        flow.detect_roi = [0, 0, width, flow.roi_h]
+        flow.detector = module.YoloDetector(
+            model_path=args.model, conf=args.conf, iou=args.iou,
+            center_x=flow.converter.cx, center_y=flow.converter.cy,
+            roi=flow.detect_roi, min_area=args.min_area,
+        )
+        flow.tt = module.TurntableMonitor(config={
+            'stable_frames_required': 3, 'settle_delay': 0.3,
+            'force_settle_timeout': args.force_settle,
+            'roi': args.roi or flow.detect_roi,
+        })
+        flow.phase = module.PHASE_WAIT
+        flow.settled = flow._force_settle = False
+        flow.last_mm, flow.last_dist = None, 0.0
+        flow.send_count = flow.select_count = flow.grab_count = 0
+        flow.start_time = time.time()
+        flow._stream_reason = ''
+        flow._cur_target_color = flow.order[0]
+        flow._dz_count = 0
+        flow._last_select_ring = None
+        flow._xyz_smooth = flow._smooth_color = None
+        flow._last_crane_rx_t = 0.0
+        flow._bind_serial_callbacks()
+        return flow
+
+    flow.yaw_filter = module.EmaFilterAngle(
+        alpha=0.8 if isinstance(flow, module.__dict__.get('RingPlaceTest', ())) else 0.4)
+    flow.detector = module.RingDetector({
+        'center_x': width // 2, 'center_y': height // 2,
+        'min_radius': args.min_radius, 'max_radius': args.max_radius,
+        'hough_param1': 100.0, 'hough_param2': 0.85, 'min_dist': args.min_dist,
+        'stability_frames': 8, 'stability_threshold': 5.0, 'color_detect': True,
+    })
+    flow.detector.set_center(width // 2, height // 2)
+    flow.slot_tracker = module.MaterialSlotTracker(
+        max_id=3, match_dist=90.0 * width / 640.0, lost_frames=8, ghost_frames=30)
+    flow.place_count = flow.cc_count = 0
+    flow.last_mm = flow._send_t0 = None
+    flow._reason, flow._slot_px, flow._slot_labels = '', {}, []
+    if isinstance(flow, module.__dict__.get('RingPlaceGrabTest', ())):
+        flow.phase = module.PHASE_PLACE
+        flow.place_idx = flow.grab_idx = flow.grab_count = 0
+        flow.target_ring = module.PLACE_ORDER[0]
+        flow.align_center = tuple(args.align_center)
+        flow._waiting_done, flow._materials = False, []
+        flow.material_detector = module.YoloDetector(
+            model_path=args.model, conf=args.conf, iou=args.iou,
+            center_x=flow.converter.cx, center_y=flow.converter.cy)
+    else:
+        flow.ring_seq, flow.ring_idx = list(module.RING_SEQUENCE), 0
+        flow.target_ring, flow.phase = flow.ring_seq[0], module.PHASE_ALIGN
+        flow.dz_center, flow.dz_size = tuple(args.dz_center), tuple(args.dz_size)
+        flow.dz_frames_required = max(1, args.dz_frames)
+        flow._dz_count, flow._place_sent = 0, False
+    protocol.on_rx_data = flow._on_rx
+    return flow
+
+
+class TaskManagerNode(OriginalTaskManagerNode):
+    """保留原版扫码/导航，以已测脚本完成各区域内的全部动作。"""
+
+    def __init__(self):
+        super().__init__()
+        # 原物料发送/槽位定时器不能与脚本步骤同时运行。
+        self.rawdata_timer.cancel()
+        self.slots_timer.cancel()
+        self.declare_parameter('tested_scripts_dir', '')
+        self.modules = load_tested_modules(self.get_parameter('tested_scripts_dir').value)
+        model = str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx')
+        self.declare_parameter('tested_model_path', model)
+        self.declare_parameter('tested_action_timeout_sec', 0.0)
+        self.declare_parameter('tested_stack_roi', [0, 0, 640, 480])
+        self._bridge_connected = False
+        self._disconnected_at = None
+        self._last_connect_request = 0.0
+        self.protocol = BridgeProtocol(self)
+        self.sub_bridge_status = self.create_subscription(
+            String, '/serial_bridge/status', self._bridge_status_callback, 10)
+        self.flow_log = FlowLog(self.create_publisher(String, '/task/serial_log', 10))
+        self.flow, self.stage = None, None
+        self._frame_number = self._consumed_frame = 0
+        self._first_round_colors, self._slot_colors = [], []
+        self.get_logger().info('已测脚本状态机启动；按二维码颜色/位置执行')
+
+    def _bridge_status_callback(self, msg):
+        connected = msg.data.strip() == 'connected'
+        if self._bridge_connected and not connected:
+            self._disconnected_at = time.monotonic()
+        elif connected and self._disconnected_at is not None:
+            paused = time.monotonic() - self._disconnected_at
+            if self.flow is not None:
+                for field in ('_send_t0', 'sent_at'):
+                    started = getattr(self.flow, field, None)
+                    if started is not None:
+                        setattr(self.flow, field, started + paused)
+            self._disconnected_at = None
+        self._bridge_connected = connected
+
+    def image_callback(self, msg):
+        try:
+            self._current_frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+            self._frame_number += 1
+        except Exception as error:
+            self.get_logger().warn(f'相机图像转换失败: {error}')
+
+    def crane_done_callback(self, msg):
+        if not msg.data or self.flow is None or not self.protocol.is_connected:
+            return
+        self.protocol.is_crane_done = True
+        if self.protocol.on_rx_data is not None:
+            self.protocol.on_rx_data('crane_done', bytes.fromhex('43 ff ff 43'))
+
+    def qr_result_callback(self, msg):
+        if self.state == STATE_GOTO_QR and msg.detected:
+            from agv_vision.qr_detector import QRDetector
+            parsed = QRDetector.parse_qr_data(msg.data)
+            if parsed and parsed.get('parse_ok'):
+                if (any(sorted(parsed[key]) != [1, 2, 3]
+                        for key in ('batch1_positions', 'batch2_positions'))
+                        or len(set(parsed['batch1_colors'])) != 3
+                        or sorted(parsed['batch1_colors']) != sorted(parsed['batch2_colors'])):
+                    self._publish_status('qr_rejected: need 3 unique colors, matching batches, ring positions 1/2/3')
+                    return
+        super().qr_result_callback(msg)
+
+    def _request_connection(self):
+        now = time.monotonic()
+        if now - self._last_connect_request >= 2.0:
+            self._last_connect_request = now
+            self.protocol.connect()
+
+    def _start_stage(self, stage):
+        tt, proc, repo, stack = self.modules
+        timeout = self.get_parameter('tested_action_timeout_sec').value
+        model = self.get_parameter('tested_model_path').value
+        self.protocol.is_crane_done = False
+        self.protocol.on_rx_data = None
+        if stage == 'turntable':
+            colors, positions = self._get_batch_data()
+            args = tt.parse_args([])
+            args.order, args.task_map = list(colors), dict(zip(colors, positions))
+            args.model = model
+            self.flow = make_flow(tt, tt.MergeTurntableLoop, args, self.protocol,
+                                  self.flow_log, args.res, args.res * 3 // 4)
+        elif stage in ('process', 'repository'):
+            module = proc if stage == 'process' else repo
+            args = module.parse_args([])
+            args.timeout = timeout
+            if stage == 'process':
+                args.model = model
+            cls = (type('QRPlaceGrabFlow', (QRPlaceGrabMixin, module.RingPlaceGrabTest), {})
+                   if stage == 'process' else module.RingPlaceTest)
+            self.flow = make_flow(module, cls, args, self.protocol,
+                                  self.flow_log, args.res, args.res * 3 // 4)
+            if stage == 'process':
+                colors, positions = self._get_batch_data()
+                self.flow.place_order = tuple(positions)
+                self.flow.grab_order = tuple(reversed(positions))
+                self.flow.grab_phase, self.flow.done_phase = proc.PHASE_GRAB, proc.PHASE_DONE
+                ring_colors = dict(zip(positions, colors))
+                self.flow.grab_colors = [ring_colors[r] for r in self.flow.grab_order]
+                self.flow.material_detector = RingColorDetector(
+                    self.flow.material_detector, dict(zip(colors, positions)))
+                self.flow.target_ring = self.flow.place_order[0]
+            else:
+                mapping = dict(zip(self.batch1_colors, self.batch1_positions))
+                self.flow.ring_seq = [mapping[c] for c in self._slot_colors]
+                self.flow.target_ring = self.flow.ring_seq[0]
+        else:
+            argv = ['--dry-run', '--first-round-colors', *map(str, self._first_round_colors),
+                    '--slot-colors', *map(str, self._slot_colors)]
+            args = stack.parse_args(argv)
+            args.dry_run, args.model, args.timeout = False, model, timeout
+            args.roi = list(self.get_parameter('tested_stack_roi').value)
+            self.flow = stack.StackPlaceFlow(args, self.protocol,
+                                             serial_log=self.flow_log.publish)
+            # 与 test_stack_place.run() 的检测配置一致。
+            from agv_vision.coord_converter import CoordConverter
+            from agv_vision.yolo_detector import YoloDetector
+            from agv_vision.ring_detector import RingDetector
+            k = stack.INTRINSICS[args.res]
+            self.flow.converter = CoordConverter(
+                fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'], dist_coeffs=k['dist'],
+                material_diameter_mm=args.diameter_mm)
+            self.flow.detector = YoloDetector(
+                model_path=args.model, conf=args.conf, iou=args.iou,
+                center_x=self.flow.converter.cx, center_y=self.flow.converter.cy,
+                roi=args.roi, min_area=args.min_area)
+            self.flow.ring_detector = RingDetector({
+                'center_x': args.res // 2, 'center_y': args.res * 3 // 8,
+                'min_radius': 20, 'max_radius': 180, 'min_dist': 30,
+                'hough_param1': 100.0, 'hough_param2': 0.85,
+                'stability_frames': 8, 'stability_threshold': 5.0, 'color_detect': True})
+        self.stage = stage
+        self.state = f'b{self.current_batch}_{stage}'
+        # 等进入区域之后的新图，避免用导航途中的末帧操作。
+        self._consumed_frame = self._frame_number
+        self.get_logger().info(f'批次{self.current_batch} 开始 {stage}')
+
+    def _finish_stage(self):
+        stage = self.stage
+        if stage == 'process':
+            self._slot_colors = list(self.flow.grab_colors)
+        elif stage == 'repository':
+            self._first_round_colors = list(self._slot_colors)
+            self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
+        self.flow, self.stage = None, None
+        self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
+        if stage == 'turntable':
+            zone, state = 3, STATE_GOTO_PROC1 if self.current_batch == 1 else STATE_GOTO_PROC2
+        elif stage == 'process':
+            zone, state = 4, STATE_GOTO_REPO1 if self.current_batch == 1 else STATE_GOTO_REPO2
+        elif stage == 'repository':
+            self.current_batch = 2
+            zone, state = 2, STATE_GOTO_MATERIAL
+        else:
+            zone, state = 0, STATE_GOTO_START
+        self._send_navigate(zone)
+        self.state = state
+
+    def _step_stage(self):
+        tt, proc, repo, stack = self.modules
+        flow = self.flow
+        if self._current_frame is None or self._consumed_frame == self._frame_number:
+            return
+        self._consumed_frame = self._frame_number
+        width, height = flow.args.res, flow.args.res * 3 // 4
+        frame = self._current_frame
+        if frame.shape[1] * 3 != frame.shape[0] * 4:
+            raise ValueError('已测脚本的相机标定要求4:3图像')
+        if frame.shape[:2] != (height, width):
+            frame = cv2.resize(frame, (width, height))
+        if self.stage == 'turntable':
+            steps = {tt.PHASE_WAIT: flow.step_wait, tt.PHASE_TUNE: flow.step_tune,
+                     tt.PHASE_SETTLE: flow.step_settle, tt.PHASE_CRANE: flow.step_crane,
+                     tt.PHASE_GRAB: flow.step_grab}
+            if flow.phase in steps:
+                steps[flow.phase](frame)
+            done = flow.phase == tt.PHASE_DONE and flow.done_count == flow.total_count
+        elif self.stage == 'process':
+            if flow.phase == proc.PHASE_PLACE:
+                result = flow.detector.process_frame(frame)
+                flow.step_place(result, flow._detect_slots(result))
+            elif flow.phase == proc.PHASE_GRAB:
+                flow.step_grab(frame)
+            done = flow.place_count == len(proc.PLACE_ORDER) and flow.grab_count == len(proc.GRAB_ORDER)
+            if flow.phase == proc.PHASE_DONE and not done:
+                raise RuntimeError('粗加工动作超时，未完成全部放置和抓回')
+        elif self.stage == 'repository':
+            if flow.phase == repo.PHASE_ALIGN:
+                result = flow.detector.process_frame(frame)
+                flow.step_align(result, flow._detect_slots(result))
+            done = flow.place_count == len(flow.ring_seq)
+            if flow.phase == repo.PHASE_DONE and not done:
+                raise RuntimeError('暂存区动作超时，未完成全部放置')
+        else:
+            _, candidates = stack.detect_candidates(flow.detector, flow.converter, frame, flow.args.roi)
+            flow.step(candidates, flow.ring_detector.process_frame(frame))
+            if flow.phase == 'ERROR':
+                raise RuntimeError(flow.reason)
+            done = flow.phase == 'DONE'
+        self._publish_image(frame)
+        self._publish_status(f'{self.state}: {flow.phase}')
+        if done:
+            self._finish_stage()
+
+    def state_machine_tick(self):
+        if self.state == 'tested_error':
+            return
+        if not self.protocol.is_connected:
+            self._request_connection()
+            self._publish_status(f'{self.state}: waiting serial bridge')
+            return
+        try:
+            if self.flow is not None:
+                self._step_stage()
+            elif self.state == STATE_IDLE:
+                self._state_idle()
+            elif self.state == STATE_GOTO_QR:
+                self._handle_goto_qr()
+            elif self.state == STATE_ALL_DONE:
+                self._state_all_done()
+            elif self._check_nav_arrived():
+                if self.state == STATE_GOTO_MATERIAL:
+                    self._start_stage('turntable')
+                elif self.state in (STATE_GOTO_PROC1, STATE_GOTO_PROC2):
+                    self._start_stage('process')
+                elif self.state == STATE_GOTO_REPO1:
+                    self._start_stage('repository')
+                elif self.state == STATE_GOTO_REPO2:
+                    self._start_stage('stack')
+                elif self.state == STATE_GOTO_START:
+                    self.state = STATE_ALL_DONE
+        except Exception as error:
+            self.state = 'tested_error'
+            self.get_logger().error(f'已测脚本流程停止: {error}')
+            self._publish_status(f'tested_error: {error}')
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = TaskManagerNode()
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

@@ -67,8 +67,9 @@ import numpy as np
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
-if PROJECT_DIR not in sys.path:
-    sys.path.insert(0, PROJECT_DIR)
+if PROJECT_DIR in sys.path:
+    sys.path.remove(PROJECT_DIR)
+sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.turntable_monitor import TurntableMonitor
 from agv_vision.material_detector import COLOR_NAMES
@@ -409,7 +410,7 @@ class MergeTurntableLoop:
     抓满 --count 个后进 DONE 结束。
     """
 
-    def __init__(self, args, ros_pub=None):
+    def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
         self.camera_index = args.camera
         self.port = args.port or ''
@@ -429,14 +430,21 @@ class MergeTurntableLoop:
         self.dz_frames_required = max(1, args.dz_frames)
 
         # 摄像头 + 分辨率
-        self.cap, self.cam_idx = open_camera(self.camera_index)
-        if self.cap is None:
-            raise SystemExit(
-                f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
+        # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
+        if protocol is not None:
+            self.cap, self.cam_idx = None, None
+            self.width, self.height = frame_size or (args.res, args.res * 3 // 4)
+            if (self.width, self.height) != (args.res, args.res * 3 // 4):
+                raise ValueError('frame_size 必须匹配标定分辨率 --res')
+        else:
+            self.cap, self.cam_idx = open_camera(self.camera_index)
+            if self.cap is None:
+                raise SystemExit(
+                    f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
+                )
+            self.width, self.height = set_camera_resolution(
+                self.cap, args.res, int(args.res * 0.75)
             )
-        self.width, self.height = set_camera_resolution(
-            self.cap, args.res, int(args.res * 0.75)
-        )
 
         # 上 3/5 ROI (检测 + 转盘停稳统计都用同一区域)
         self.roi_h = int(self.height * ROI_RATIO)
@@ -470,45 +478,48 @@ class MergeTurntableLoop:
         })
 
         # ---- 串口: 手动指定优先; 未指定 / 打开失败时自动搜索 ----
-        self.stm32 = None
-        tried = []
+        if protocol is not None:
+            self.stm32 = protocol
+        else:
+            self.stm32 = None
+            tried = []
 
-        def _try_open(port):
-            proto = STM32Protocol(port=port, baud=115200)
-            if proto.connect():
-                return proto
-            return None
+            def _try_open(port):
+                proto = STM32Protocol(port=port, baud=115200)
+                if proto.connect():
+                    return proto
+                return None
 
-        if args.port:
-            tried.append(args.port)
-            proto = _try_open(args.port)
-            if proto is not None:
-                self.stm32 = proto
-                self.port = args.port
-                print(f'✅ 串口已连接: {self.port}')
-            else:
-                print(f'⚠️  手动端口 {args.port} 连接失败, 自动搜索...')
-
-        if self.stm32 is None:
-            devs = usb_serial_devices()
-            if devs:
-                print(f'🔍 发现 USB 串口: {", ".join(devs)}')
-            for port in devs:
-                if port in tried:
-                    continue
-                proto = _try_open(port)
+            if args.port:
+                tried.append(args.port)
+                proto = _try_open(args.port)
                 if proto is not None:
                     self.stm32 = proto
-                    self.port = port
-                    print(f'✅ 串口自动搜索成功: {port}')
-                    break
+                    self.port = args.port
+                    print(f'✅ 串口已连接: {self.port}')
+                else:
+                    print(f'⚠️  手动端口 {args.port} 连接失败, 自动搜索...')
+
             if self.stm32 is None:
-                self.port = args.port or (devs[0] if devs else '')
-                self.stm32 = STM32Protocol(
-                    port=self.port or '/dev/ttyUSB0', baud=115200)
+                devs = usb_serial_devices()
                 if devs:
-                    print(f'❌ 无法打开串口: {", ".join(devs)}')
-                print('⚠️  未连接串口 (自动模式可用 c 键模拟 crane_done 调试)')
+                    print(f'🔍 发现 USB 串口: {", ".join(devs)}')
+                for port in devs:
+                    if port in tried:
+                        continue
+                    proto = _try_open(port)
+                    if proto is not None:
+                        self.stm32 = proto
+                        self.port = port
+                        print(f'✅ 串口自动搜索成功: {port}')
+                        break
+                if self.stm32 is None:
+                    self.port = args.port or (devs[0] if devs else '')
+                    self.stm32 = STM32Protocol(
+                        port=self.port or '/dev/ttyUSB0', baud=115200)
+                    if devs:
+                        print(f'❌ 无法打开串口: {", ".join(devs)}')
+                    print('⚠️  未连接串口 (自动模式可用 c 键模拟 crane_done 调试)')
 
         # 状态
         self.phase = PHASE_WAIT
@@ -540,6 +551,15 @@ class MergeTurntableLoop:
     def _bind_serial_callbacks(self):
         # 每收到一帧下位机数据都记录 (终端 + ROS 话题), 含未知数据
         self.stm32.on_rx_data = self._on_rx_data
+
+    def step_frame(self, frame):
+        """状态机每张新图调用一次，完成本批全部抓取后返回 True。"""
+        steps = {PHASE_WAIT: self.step_wait, PHASE_TUNE: self.step_tune,
+                 PHASE_SETTLE: self.step_settle, PHASE_CRANE: self.step_crane,
+                 PHASE_GRAB: self.step_grab}
+        if self.phase in steps:
+            steps[self.phase](frame)
+        return self.phase == PHASE_DONE and self.done_count == self.total_count
 
     def _on_rx_data(self, name, raw):
         """收到一帧串口数据 -> 打印并发布到 ROS 话题"""

@@ -48,8 +48,9 @@ import cv2
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
-if PROJECT_DIR not in sys.path:
-    sys.path.insert(0, PROJECT_DIR)
+if PROJECT_DIR in sys.path:
+    sys.path.remove(PROJECT_DIR)
+sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.material_detector import MaterialSlotTracker
@@ -96,6 +97,14 @@ def parse_args(argv):
                    help='串口设备 (同位置参数)')
     p.add_argument('--res', type=int, choices=(320, 640), default=640,
                    help='分辨率 (默认640)')
+    p.add_argument('--ring-order', nargs=3, type=int, choices=(1, 2, 3),
+                   help='按车上颜色顺序与二维码映射得到的暂存环位顺序')
+    p.add_argument('--colors', nargs=3, type=int, choices=range(1, 7),
+                   help='第一轮二维码物料颜色')
+    p.add_argument('--positions', nargs=3, type=int, choices=(1, 2, 3),
+                   help='与 --colors 对应的暂存环位')
+    p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
+                   help='粗加工抓回后车上槽位1/2/3的实际颜色')
     p.add_argument('--timeout', type=float, default=0.0,
                    help='发出 CRANE_EXECUTE(0x44) 后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
@@ -238,11 +247,23 @@ class RosSerialTxPublisher:
 class RingPlaceTest:
     """摄像头检测圆环 → 依次发 1/2/3 坐标 → 等 crane_done"""
 
-    def __init__(self, args, ros_pub=None):
+    def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
         self.ros_pub = ros_pub
         self.yaw_filter = EmaFilterAngle(alpha=0.8)
-        self.ring_seq = list(RING_SEQUENCE)
+        self.ring_seq = list(getattr(args, 'ring_order', None) or RING_SEQUENCE)
+        colors, positions = getattr(args, 'colors', None), getattr(args, 'positions', None)
+        slots = getattr(args, 'slot_colors', None)
+        if any(v is not None for v in (colors, positions, slots)):
+            if (any(v is None for v in (colors, positions, slots))
+                    or len(set(colors)) != 3 or sorted(colors) != sorted(slots)
+                    or sorted(positions) != [1, 2, 3]):
+                raise ValueError('必须提供一致的二维码颜色、环位和车上槽位颜色')
+            mapping = dict(zip(colors, positions))
+            self.ring_seq = [mapping[color] for color in slots]
+        self.placement_colors = list(slots or [])
+        if sorted(self.ring_seq) != [1, 2, 3]:
+            raise ValueError('暂存环位顺序必须为 1/2/3 的排列')
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
@@ -264,14 +285,21 @@ class RingPlaceTest:
         self._dz_count = 0
         self._place_sent = False
 
-        self.cap, self.cam_idx = open_camera(args.camera)
-        if self.cap is None:
-            raise SystemExit(
-                f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
+        # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
+        if protocol is not None:
+            self.cap, self.cam_idx = None, None
+            self.width, self.height = frame_size or (args.res, args.res * 3 // 4)
+            if (self.width, self.height) != (args.res, args.res * 3 // 4):
+                raise ValueError('frame_size 必须匹配标定分辨率 --res')
+        else:
+            self.cap, self.cam_idx = open_camera(args.camera)
+            if self.cap is None:
+                raise SystemExit(
+                    f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
+                )
+            self.width, self.height = set_camera_resolution(
+                self.cap, args.res, int(args.res * 0.75)
             )
-        self.width, self.height = set_camera_resolution(
-            self.cap, args.res, int(args.res * 0.75)
-        )
 
         k = INTRINSICS.get(self.width) or INTRINSICS[640]
         self.converter = CoordConverter(
@@ -298,7 +326,7 @@ class RingPlaceTest:
             lost_frames=8, ghost_frames=30,
         )
 
-        self.stm32 = connect_serial(args.port)
+        self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
 
     # ---------------- 发送 ----------------
@@ -473,6 +501,7 @@ class RingPlaceTest:
               f'(等环心连续{self.dz_frames_required}帧进死区后发 0x44)')
 
     def restart(self):
+        self.place_count = 0
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
@@ -486,6 +515,16 @@ class RingPlaceTest:
         self._reason = 'restart: ring1'
         print('🔄 重新开始: 环1 (等环心连续'
               f'{self.dz_frames_required}帧进死区后发 0x44)')
+
+    def step_frame(self, frame):
+        """按本文件的环位顺序完成整段暂存放置。"""
+        if self.phase == PHASE_ALIGN:
+            result = self.detector.process_frame(frame)
+            self.step_align(result, self._detect_slots(result))
+        done = self.place_count == len(self.ring_seq)
+        if self.phase == PHASE_DONE and not done:
+            raise RuntimeError('暂存区动作超时，未完成全部放置')
+        return done
 
     # ---------------- 串口自动重连 ----------------
 

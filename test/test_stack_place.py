@@ -24,6 +24,8 @@ import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = SCRIPT_DIR.parent
+if (PROJECT_DIR / 'agv_vision' / 'yolo_detector.py').is_file():
+    sys.path.insert(0, str(PROJECT_DIR))
 COLORS = {1: 'red', 2: 'yellow', 3: 'blue', 4: 'green',
           5: 'black', 6: 'lightblue'}
 INTRINSICS = {
@@ -34,7 +36,7 @@ INTRINSICS = {
 }
 
 
-def parse_args(argv=None):
+def parse_args(argv=None, *, integrated=False):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('camera', nargs='?', type=int, default=None)
     p.add_argument('--port', help='实机串口，例 /dev/ttyUSB0；实机运行必须指定')
@@ -79,7 +81,7 @@ def parse_args(argv=None):
             p.error('按颜色选槽位时，车上三个槽位的颜色必须不同')
         if sorted(args.first_round_colors) != sorted(args.slot_colors):
             p.error('第一轮目标颜色和第二轮车上颜色必须一致，才能按颜色选槽位')
-    if not args.preview_only and not args.dry_run and not args.port:
+    if not integrated and not args.preview_only and not args.dry_run and not args.port:
         p.error('实机运行需要 --port；预演请用 --dry-run')
     args.min_area = args.min_area if args.min_area is not None else (800 if args.res == 640 else 200)
     numbers = (args.conf, args.iou, args.min_area, args.diameter_mm,
@@ -373,6 +375,48 @@ def detect_candidates(detector, converter, frame, roi):
         material = dict(item, cx=(x1 + x2) / 2, cy=(y1 + y2) / 2)
         candidates.append((material, raw))
     return materials, candidates
+
+
+class StackPlaceTask(StackPlaceFlow):
+    """供完整状态机调用；检测、坐标换算和码垛步骤均由本文件管理。"""
+
+    def __init__(self, args, protocol, ros_pub=None):
+        from agv_vision.coord_converter import CoordConverter
+        from agv_vision.yolo_detector import YoloDetector
+        from agv_vision.ring_detector import RingDetector
+
+        super().__init__(args, protocol, serial_log=ros_pub.publish if ros_pub else None)
+        self.width, self.height = args.res, args.res * 3 // 4
+        if args.roi and (min(args.roi[:2]) < 0 or min(args.roi[2:]) <= 0
+                         or args.roi[0] + args.roi[2] > self.width
+                         or args.roi[1] + args.roi[3] > self.height):
+            raise ValueError('码垛 ROI 超出图像范围')
+        k = INTRINSICS[args.res]
+        self.converter = CoordConverter(
+            fx=k['fx'], fy=k['fy'], cx=k['cx'], cy=k['cy'], dist_coeffs=k['dist'],
+            material_diameter_mm=args.diameter_mm)
+        self.detector = YoloDetector(
+            model_path=args.model, conf=args.conf, iou=args.iou,
+            center_x=self.converter.cx, center_y=self.converter.cy,
+            roi=args.roi, min_area=args.min_area)
+        scale = self.width / 640.0
+        self.ring_detector = RingDetector({
+            'center_x': self.width // 2, 'center_y': self.height // 2,
+            'min_radius': max(6, int(20 * scale)), 'max_radius': int(180 * scale),
+            'min_dist': max(8, int(30 * scale)), 'hough_param1': 100.0,
+            'hough_param2': 0.85, 'stability_frames': 8,
+            'stability_threshold': 5.0, 'color_detect': True})
+
+    def step_frame(self, frame):
+        if self.phase in ('ALIGN', 'WAIT_DONE'):
+            _, candidates = detect_candidates(self.detector, self.converter, frame, self.args.roi)
+            result = self.ring_detector.process_frame(frame)
+        else:
+            candidates, result = [], None
+        self.step(candidates, result)
+        if self.phase == 'ERROR':
+            raise RuntimeError(self.reason)
+        return self.phase == 'DONE'
 
 
 def run(args):

@@ -10,7 +10,7 @@
 
   抓取阶段 (i = 3→2→1):
     1) YOLO 检测物体, 只选编号 color_id 等于当前 i 的物体
-    2) 根据物体检测框换算 x,y,z mm, 不依赖被遮挡的圆环
+    2) 根据物体检测框换算 x,y mm, 不依赖被遮挡的圆环
     3) 发送该物体XY及转盘索引0的14字节0x33，Z仅本地使用，不发CIRCLE_CENTRE
     4) 物体坐标发送成功后, 开始等待0x43完成反馈, 并继续坐标流
     5) 收到 0x43, 抓取完毕 -> i--; i=0 -> DONE
@@ -47,8 +47,9 @@ import cv2
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
-if PROJECT_DIR not in sys.path:
-    sys.path.insert(0, PROJECT_DIR)
+if PROJECT_DIR in sys.path:
+    sys.path.remove(PROJECT_DIR)
+sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.material_detector import MaterialSlotTracker
@@ -97,6 +98,10 @@ def parse_args(argv):
     p.add_argument('--timeout', type=float, default=0.0,
                    help='首次目标坐标发送成功后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
+    p.add_argument('--colors', nargs=3, type=int, choices=range(1, 7),
+                   help='二维码本批的三个物料颜色，按抓取顺序填写')
+    p.add_argument('--positions', nargs=3, type=int, choices=(1, 2, 3),
+                   help='与 --colors 逐项对应的放置环位')
     p.add_argument('--align-center', '--dz-center', dest='align_center',
                    type=float, nargs=2, default=[12.0-2, -50.0],
                    metavar=('X', 'Y'),
@@ -120,6 +125,10 @@ def parse_args(argv):
     p.add_argument('--ros-topic', default='/ring_place_grab/serial_log',
                    help='ROS2话题名 (默认 %(default)s)')
     args = p.parse_args(argv)
+    if (args.colors is None) != (args.positions is None):
+        p.error('--colors 与 --positions 必须同时指定')
+    if args.colors is not None and (len(set(args.colors)) != 3 or sorted(args.positions) != [1, 2, 3]):
+        p.error('颜色不能重复，位置必须为 1/2/3 的排列')
     args.port = args.port or args.port_opt
     scale = args.res / 640.0
     if args.min_radius is None:
@@ -236,7 +245,7 @@ class RosSerialLogPublisher:
 class RingPlaceGrabTest:
     """放置i=1→2→3(0x31) → 抓回i=3→2→1(0x33)，收到0x43推进。"""
 
-    def __init__(self, args, ros_pub=None):
+    def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
         self.ros_pub = ros_pub
         self.yaw_filter = EmaFilterAngle(alpha=0.4)
@@ -245,7 +254,12 @@ class RingPlaceGrabTest:
         self.phase = PHASE_PLACE
         self.place_idx = 0          # i-1 (放置)
         self.grab_idx = 0           # 指向 GRAB_ORDER
-        self.target_ring = PLACE_ORDER[0]
+        self.place_order = tuple(getattr(args, 'positions', None) or PLACE_ORDER)
+        self.grab_order = tuple(reversed(self.place_order))
+        colors = getattr(args, 'colors', None)
+        self.ring_colors = dict(zip(self.place_order, colors)) if colors else {r: r for r in PLACE_ORDER}
+        self.grab_colors = [self.ring_colors[r] for r in self.grab_order]
+        self.target_ring = self.place_order[0]
         self.place_count = 0
         self.grab_count = 0
         self.last_mm = None
@@ -260,14 +274,21 @@ class RingPlaceGrabTest:
         self.align_center = tuple(map(float, args.align_center))
         self._waiting_done = False
 
-        self.cap, self.cam_idx = open_camera(args.camera)
-        if self.cap is None:
-            raise SystemExit(
-                f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
+        # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
+        if protocol is not None:
+            self.cap, self.cam_idx = None, None
+            self.width, self.height = frame_size or (args.res, args.res * 3 // 4)
+            if (self.width, self.height) != (args.res, args.res * 3 // 4):
+                raise ValueError('frame_size 必须匹配标定分辨率 --res')
+        else:
+            self.cap, self.cam_idx = open_camera(args.camera)
+            if self.cap is None:
+                raise SystemExit(
+                    f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
+                )
+            self.width, self.height = set_camera_resolution(
+                self.cap, args.res, int(args.res * 0.75)
             )
-        self.width, self.height = set_camera_resolution(
-            self.cap, args.res, int(args.res * 0.75)
-        )
 
         k = INTRINSICS.get(self.width) or INTRINSICS[640]
         self.converter = CoordConverter(
@@ -300,7 +321,7 @@ class RingPlaceGrabTest:
             lost_frames=8, ghost_frames=30,
         )
 
-        self.stm32 = connect_serial(args.port)
+        self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
 
     # ---------------- 发送 ----------------
@@ -334,7 +355,7 @@ class RingPlaceGrabTest:
     #         return True
     #     return False
 
-    def _send_rawdata_grab(self, material_id, x_mm, y_mm, z_mm):
+    def _send_rawdata_grab(self, material_id, x_mm, y_mm, z_mm=None):
         """0x33 RAWDATA：XY与未配置转盘索引0，Z仅在上位机使用"""
         x_i, y_i = clamp_int16(x_mm), clamp_int16(y_mm)
         if (self.stm32.is_connected
@@ -462,11 +483,13 @@ class RingPlaceGrabTest:
 
         self._materials = self.material_detector.detect_all(frame)
         target_sent = False
+        # 环号是物理位置，颜色来自二维码；不能把环号直接当颜色 ID。
+        target_color = getattr(self, 'ring_colors', {}).get(self.target_ring, self.target_ring)
         targets = [m for m in self._materials
-                   if m['color_id'] == self.target_ring]
+                   if m['color_id'] == target_color]
         if not targets:
             self.last_mm = None
-            self._reason = f'waiting material ID={self.target_ring}...'
+            self._reason = f'waiting color={target_color} at ring={self.target_ring}...'
         else:
             target = max(targets, key=lambda m: m['area'])
             xyz = self.material_detector.box_width_to_mm(
@@ -479,7 +502,7 @@ class RingPlaceGrabTest:
                 self.last_mm = (x, y)
                 self._reason = (f'material ID={self.target_ring} '
                                 f'({x:.1f},{y:.1f},{z:.1f})mm')
-                target_sent = self._send_rawdata_grab(self.target_ring, x, y, z)
+                target_sent = self._send_rawdata_grab(target_color, x, y)
 
         if not self._waiting_done and target_sent:
             # self._send_select_ring(self.target_ring)  # 0x42停用
@@ -499,28 +522,30 @@ class RingPlaceGrabTest:
         """收到 0x43: 当前环完毕, 推进 i (放置 i++, 抓取 i--)"""
         self.stm32.is_crane_done = False
         self._send_t0 = None
+        place_order = getattr(self, 'place_order', PLACE_ORDER)
+        grab_order = getattr(self, 'grab_order', GRAB_ORDER)
         if tag == '放置':
             self.place_count += 1
             self.place_idx += 1          # i++
-            if self.place_idx >= len(PLACE_ORDER):   # i>3 -> 抓取阶段
+            if self.place_idx >= len(place_order):
                 self.phase = PHASE_GRAB
                 self.grab_idx = 0
-                self.target_ring = GRAB_ORDER[0]     # i=3
+                self.target_ring = grab_order[0]
                 self._reset_ring_state()
                 self._reason = f'all placed, grab material ID={self.target_ring}'
                 print('🎉 1/2/3 号圆环全部放置完成, 进入抓取阶段 '
                       f'(i={self.target_ring})')
                 return
-            self.target_ring = PLACE_ORDER[self.place_idx]
+            self.target_ring = place_order[self.place_idx]
         else:
             self.grab_count += 1
             self.grab_idx += 1           # i--
-            if self.grab_idx >= len(GRAB_ORDER):     # i=0 -> done
+            if self.grab_idx >= len(grab_order):
                 self.phase = PHASE_DONE
                 self._reason = 'all done'
                 print('🎉 3/2/1 号圆环全部抓取完成, 流程 DONE')
                 return
-            self.target_ring = GRAB_ORDER[self.grab_idx]
+            self.target_ring = grab_order[self.grab_idx]
 
         self._reset_ring_state()
         self._reason = f'{tag} done, switch to ring{self.target_ring}'
@@ -539,14 +564,28 @@ class RingPlaceGrabTest:
 
     def restart(self):
         self.phase = PHASE_PLACE
+        self.place_count = self.grab_count = 0
         self.place_idx = 0
         self.grab_idx = 0
-        self.target_ring = PLACE_ORDER[0]
+        self.target_ring = getattr(self, 'place_order', PLACE_ORDER)[0]
         self.stm32.is_crane_done = False
         self.slot_tracker.reset()
         self._reset_ring_state()
         self._reason = 'restart: place ring1'
         print('🔄 重新开始: 放置阶段 环1 (持续发送0x31坐标，等待0x43)')
+
+    def step_frame(self, frame):
+        """本文件负责整段粗加工放置与抓回，以及超时/完成判定。"""
+        if self.phase == PHASE_PLACE:
+            result = self.detector.process_frame(frame)
+            self.step_place(result, self._detect_slots(result))
+        elif self.phase == PHASE_GRAB:
+            self.step_grab(frame)
+        done = (self.place_count == len(self.place_order)
+                and self.grab_count == len(self.grab_order))
+        if self.phase == PHASE_DONE and not done:
+            raise RuntimeError('粗加工动作超时，未完成全部放置和抓回')
+        return done
 
     # ---------------- 串口自动重连 ----------------
 
@@ -619,8 +658,8 @@ class RingPlaceGrabTest:
 
     def run(self):
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
-        print(f'✅ 放置顺序: {PLACE_ORDER} (0x31) | '
-              f'抓取顺序: {GRAB_ORDER} (0x33) '
+        print(f'✅ 放置顺序: {self.place_order} (0x31) | '
+              f'抓取环位: {self.grab_order}，颜色: {self.grab_colors} (0x33) '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
         print('放置阶段每帧发 1 条 CIRCLE_CENTRE(0x31), '
               '抓取阶段发目标物体 RAWDATA(0x33), 不发 CIRCLE_CENTRE')

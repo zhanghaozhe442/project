@@ -49,6 +49,10 @@ def generate_launch_description():
         'use_qr_camera', default_value='true',
         description='是否使用独立扫码摄像头'
     )
+    arg_task_manager = DeclareLaunchArgument(
+        'task_manager_executable', default_value='task_manager_node',
+        description='任务状态机；task_manager_node_tested 使用已测脚本'
+    )
 
     # 摄像头节点
     camera_node = Node(
@@ -94,7 +98,7 @@ def generate_launch_description():
     # 任务管理节点 (编排搬运流程: 扫码→转盘停止→找物料→对准→抓取)
     task_manager_node = Node(
         package='agv_vision',
-        executable='task_manager_node',
+        executable=LaunchConfiguration('task_manager_executable'),
         name='task_manager_node',
         parameters=[config],
         output='screen',
@@ -115,6 +119,7 @@ def generate_launch_description():
         arg_serial,
         arg_auto_connect,
         arg_use_qr_camera,
+        arg_task_manager,
         camera_node,
         qr_scan_node,
         ring_detect_node,
