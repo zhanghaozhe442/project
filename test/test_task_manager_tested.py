@@ -113,26 +113,25 @@ class TestedTaskManagerTest(unittest.TestCase):
         flow = n.flow
         colors, positions = n._get_batch_data()
         self.assertEqual(flow.place_order, tuple(positions))
-        self.assertEqual(flow.grab_order, tuple(positions))
-        self.assertEqual(flow.grab_colors, colors)
+        self.assertEqual(flow.grab_order, (1, 2, 3))
+        ring_colors = dict(zip(positions, colors))
+        expected_grab_colors = [ring_colors[r] for r in (1, 2, 3)]
+        self.assertEqual(flow.grab_colors, expected_grab_colors)
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (12., -50.) for r in positions})
-        source_detector = flow.material_detector
-        boxes = {c: (c * 10, 1, c * 10 + 6, 7) for c in colors}
-        source_detector.detect_all.return_value = [
-            {'color_id': c, 'area': 1000., 'box': boxes[c]} for c in colors]
-        source_detector.box_width_to_mm.return_value = (20., -30., 200.)
         for ring in positions:
             self.assertEqual(flow.target_ring, ring)
             self.frame()
             self.assertTrue(self.commands()[-1].startswith('CIRCLE_CENTRE '))
             self.feedback()
             self.frame()
-        for color, ring in zip(colors, positions):
+        for ring in (1, 2, 3):
+            color = ring_colors[ring]
+            target_index = colors.index(color) + 1
             self.assertEqual(flow.target_ring, ring)
             self.frame()
-            self.assertEqual(self.commands()[-1], 'RAWDATA 20 -30 0 0.0')
-            self.assertEqual(source_detector.box_width_to_mm.call_args.args[0], boxes[color])
+            self.assertEqual(self.commands()[-1],
+                             f'RAWDATA 12 -50 {target_index} 0.0')
             self.feedback()
             self.frame()
         self.assertIsNone(n.flow)
@@ -170,7 +169,8 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertEqual(flow.args.slot_colors, [2, 5, 4])
         with patch.object(self.modules[3], 'detect_candidates') as detect:
             flow.ring_detector.process_frame = Mock(return_value={})
-            for color, slot in zip((2, 5, 4), (1, 2, 3)):
+            for color in flow.args.order_colors:
+                slot = flow.args.slot_colors.index(color) + 1
                 detect.return_value = ([], [({'color_id': color, 'cx': 50., 'cy': 60.},
                                              (10., -20., 200.))])
                 self.frame()
@@ -220,11 +220,11 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertEqual(flow.ring_seq, [2, 3, 1])
         self.assertEqual(flow.placement_colors, [4, 5, 2])
 
-    def test_repository_rejects_reversed_loading_instead_of_reversing_task(self):
+    def test_repository_follows_actual_car_slot_order(self):
         self.node._slot_colors = [2, 5, 4]
-        with self.assertRaisesRegex(ValueError, '车上颜色顺序与二维码不一致'):
-            self.start('repository')
-        self.node.pub_serial_cmd.publish.assert_not_called()
+        flow = self.start('repository')
+        self.assertEqual(flow.ring_seq, [1, 2, 3])
+        self.assertEqual(flow.placement_colors, [2, 5, 4])
 
     def test_all_color_and_ring_permutations_follow_task_order_through_repository(self):
         n = self.node
@@ -271,11 +271,12 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.node._send_navigate.assert_not_called()
         self.assertTrue(self.node._publish_status.call_args.args[0].startswith('qr_rejected'))
 
-    def test_grab_sender_ignores_optional_local_depth(self):
+    def test_grab_sender_uses_color_turntable_index_and_ignores_optional_local_depth(self):
         flow = self.start('process')
         self.assertTrue(flow._send_rawdata_grab(4, 12, -50))
-        self.assertTrue(flow._send_rawdata_grab(4, 12, -50, 200))
-        self.assertEqual(self.commands(), ['RAWDATA 12 -50 0 0.0'] * 2)
+        self.assertTrue(flow._send_rawdata_grab(2, 12, -50, 200))
+        self.assertEqual(self.commands(),
+                         ['RAWDATA 12 -50 1 0.0', 'RAWDATA 12 -50 3 0.0'])
 
     def test_direct_execution_from_package_directory_loads_outer_package(self):
         package = Path(manager.__file__).resolve().parent

@@ -44,6 +44,8 @@ class RingYawProtocolTest(unittest.TestCase):
         flow.ros_pub = None
         flow.args = SimpleNamespace(timeout=0)
         flow.target_ring = 2
+        flow.grab_idx = 0
+        flow.place_colors = [1, 2, 3]
         flow.align_center = (12., -50.)
         flow.dz_center = (12., -50.)
         flow.dz_size = (6., 4.)
@@ -160,25 +162,21 @@ class RingYawProtocolTest(unittest.TestCase):
 
     def test_grab_only_streams_coordinates_without_action_commands(self):
         flow = self.flow(RingPlaceGrabTest)
-        flow.converter = Mock()
-        flow.material_detector = Mock()
-        flow.material_detector.detect_all.return_value = [
-            {'color_id': 2, 'area': 100., 'box': (90., 90., 110., 110.)}]
-        flow.material_detector.box_width_to_mm.return_value = (12., -50., 375.)
         with contextlib.redirect_stdout(io.StringIO()):
-            flow.step_grab(None)
+            flow.step_grab({}, {2: (12., -50.)})
             self.assertEqual([frame[1] for frame in self.frames(flow.stm32)], [0x33])
-            flow.step_grab(None)
-            flow.step_grab(None)
+            flow.step_grab({}, {2: (12., -50.)})
+            flow.step_grab({}, {2: (12., -50.)})
         self.assertEqual([frame[1] for frame in self.frames(flow.stm32)],
                          [0x33, 0x33, 0x33])
 
-    def test_place_grab_uses_same_task_order_without_deadzone(self):
+    def test_place_grab_uses_same_task_order_after_deadzone(self):
         flow = self.flow(RingPlaceGrabTest)
         flow.phase = 'place'
         flow.target_ring = 1
         flow.place_idx = flow.grab_idx = 0
         flow.place_count = flow.grab_count = 0
+        flow.dz_frames_required = 1
         flow.detector = Mock()
         flow.converter = Mock()
         flow.material_detector = Mock()
@@ -200,16 +198,17 @@ class RingYawProtocolTest(unittest.TestCase):
                 self.assertEqual(len(self.frames(flow.stm32)), start + 2)
             for ring in (1, 2, 3):
                 self.assertEqual((flow.phase, flow.target_ring), ('grab', ring))
-                flow.material_detector.detect_all.return_value = [
-                    {'color_id': ring, 'area': 100., 'box': (0., 0., 20., 20.)}]
                 start = len(self.frames(flow.stm32))
-                flow.step_grab(None)
+                flow.step_grab({}, {ring: (80., 90.)})
                 self.assertTrue(flow._waiting_done)
-                flow.step_grab(None)
+                flow.step_grab({}, {ring: (81., 91.)})
                 self.assertEqual([f[1] for f in self.frames(flow.stm32)[start:]],
                                  [0x33, 0x33])
+                targets = [struct.unpack('<hhHf', f[2:-2])[2]
+                           for f in self.frames(flow.stm32)[start:]]
+                self.assertEqual(targets, [ring, ring])
                 flow.stm32.is_crane_done = True
-                flow.step_grab(None)
+                flow.step_grab({}, {})
                 self.assertEqual(len(self.frames(flow.stm32)), start + 2)
         self.assertEqual((flow.phase, flow.place_count, flow.grab_count), ('done', 3, 3))
         flow.stm32.crane_execute.assert_not_called()
@@ -229,13 +228,8 @@ class RingYawProtocolTest(unittest.TestCase):
         flow.stm32.circle_centre_send = Mock(return_value=False)
         flow.step_place({}, {2: (80., 90.)})
         self.assertFalse(flow._waiting_done)
-        flow.material_detector = Mock()
-        flow.converter = Mock()
-        flow.material_detector.detect_all.return_value = [
-            {'color_id': 2, 'area': 100., 'box': (0., 0., 20., 20.)}]
-        flow.material_detector.box_width_to_mm.return_value = (80., 90., 375.)
         flow.stm32.rawdata_send = Mock(return_value=False)
-        flow.step_grab(None)
+        flow.step_grab({}, {2: (80., 90.)})
         self.assertFalse(flow._waiting_done)
         self.assertIsNone(flow._send_t0)
         self.assertFalse(self.frames(flow.stm32))

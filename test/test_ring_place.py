@@ -108,7 +108,7 @@ def parse_args(argv):
     p.add_argument('--timeout', type=float, default=0.0,
                    help='发出 CRANE_EXECUTE(0x44) 后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
-    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0+1.0, -50.0],
+    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0-2, -50.0],
                    metavar=('X', 'Y'),
                    help='死区中心 mm (默认 %(default)s)')
     p.add_argument('--dz-size', type=float, nargs=2, default=list(DZ_SIZE_PX),
@@ -260,12 +260,11 @@ class RingPlaceTest:
                     or sorted(positions) != [1, 2, 3]):
                 raise ValueError('必须提供一致的二维码颜色、环位和车上槽位颜色')
             mapping = dict(zip(colors, positions))
-            # 平面放置由下位机按车上槽1/2/3取料，必须先保证抓回顺序正确。
-            # 不能为了迁就逆序装盘而把规则要求的放置顺序也倒过来。
-            if list(slots) != list(colors):
-                raise ValueError('车上颜色顺序与二维码不一致，请先按任务码顺序从粗加工区抓回')
-            self.ring_seq = [mapping[color] for color in colors]
-        self.placement_colors = list(colors or [])
+            # 下位机按车上槽位1/2/3顺序取料，按各槽位实际颜色确定目标环位。
+            self.ring_seq = [mapping[color] for color in slots]
+            self.placement_colors = list(slots)
+        else:
+            self.placement_colors = []
         if sorted(self.ring_seq) != [1, 2, 3]:
             raise ValueError('暂存环位顺序必须为 1/2/3 的排列')
         self.ring_idx = 0

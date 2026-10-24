@@ -61,15 +61,18 @@ class RawdataNoDepthTest(unittest.TestCase):
             flow._send_rawdata_with_ring(12, -50, 375, color_id=4)
             self.assertEqual(self.payload(flow.stm32), (12, -50, 3, 0.0))
 
-    def test_ring_grab_and_tuner_send_zero_for_unconfigured_indices(self):
+    def test_ring_grab_sends_turntable_index_and_tuner_sends_zero(self):
         from test_ring_place_grab import RingPlaceGrabTest
         from ring_place_tune import RingPlaceTuner
 
         flow = RingPlaceGrabTest.__new__(RingPlaceGrabTest)
         flow.stm32 = self.protocol()
         flow.ros_pub = None
+        flow.place_colors = [4, 5, 2]
         self.assertTrue(flow._send_rawdata_grab(2, 12, -50, 375))
-        self.assertEqual(self.payload(flow.stm32), (12, -50, 0, 0.0))
+        self.assertEqual(self.payload(flow.stm32), (12, -50, 3, 0.0))
+        self.assertTrue(flow._send_rawdata_grab(4, 12, -50, 375))
+        self.assertEqual(self.payload(flow.stm32), (12, -50, 1, 0.0))
         flow = RingPlaceTuner.__new__(RingPlaceTuner)
         flow.stm32 = self.protocol()
         flow.raw_count = 0

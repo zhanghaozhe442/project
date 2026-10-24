@@ -261,7 +261,7 @@ class TaskManagerNode(Node):
         if stage == 'turntable':
             self._slot_colors = list(self.flow.order)
         elif stage == 'process':
-            self._slot_colors = list(self.flow.grab_colors)
+            self._slot_colors = list(self.flow.place_colors)
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)
             self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))

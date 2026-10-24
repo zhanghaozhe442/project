@@ -3,17 +3,17 @@
 
 流程 (与流程图一一对应):
   放置阶段 (按 --colors/--positions 的任务码顺序):
-    1) i=1, 发送 i 号环坐标: 每帧 CIRCLE_CENTRE(0x31) 流 (环心-对准基准 偏移mm)
-    2) 当前目标环坐标发送成功后, 开始等待0x43完成反馈
-    3) 持续发送坐标流, 不判断死区或连续帧数
+    1) i=1, 发送 i 号环坐标: 每帧 CIRCLE_CENTRE(0x31) 流 (环心-死区中心 偏移mm)
+    2) 目标环心连续 --dz-frames 帧落在死区矩形内, 开始等待0x43完成反馈
+    3) 持续发送坐标流, 未进入死区前不启动完成等待
     4) 收到 0x43 crane_done, 放置完毕 -> i++ 回到 1); i>3 进入抓取阶段
 
-  抓取阶段 (与放置任务同序，不逆序抓回):
-    1) YOLO 检测物体, 按当前任务环位映射到真实颜色，选择相应 color_id 的物体
-    2) 根据物体检测框换算 x,y mm, 不依赖被遮挡的圆环
-    3) 发送该物体XY及转盘索引0的14字节0x33，Z仅本地使用，不发CIRCLE_CENTRE
-    4) 物体坐标发送成功后, 开始等待0x43完成反馈, 并继续坐标流
-    5) 收到 0x43, 抓取完毕 -> 下一任务色；三个任务色完成后 DONE
+  抓取阶段 (按物理环号1→2→3抓回，不检测颜色):
+    1) 检测物理圆环 1/2/3 的环心坐标 (与放置共用圆环检测)
+    2) 按物理环号顺序选择当前目标环坐标, 1/2/3 必须是物理位置
+    3) 发送该物理环XY及二维码映射的转盘槽位的14字节0x33，Z仅本地使用，不发CIRCLE_CENTRE
+    4) 坐标发送成功后, 开始等待0x43完成反馈, 并继续坐标流
+    5) 收到 0x43, 抓取完毕 -> 下一个物理环；1/2/3 完成后 DONE
 
 本脚本仅发送 CIRCLE_CENTRE(0x31)、RAWDATA(0x33)，0x44/0x42发送已注释;
 0x31的 stable 字段改为 float32 LE 偏航角(度), 总长14字节, 环号使用uint16 LE; 0x61发送已注释。
@@ -73,11 +73,15 @@ INTRINSICS = {
 }
 
 PLACE_ORDER = (1, 2, 3)     # 放置顺序 i=1→2→3
-GRAB_ORDER = (1, 2, 3)      # 无任务参数时的默认顺序；有二维码时与放置任务同序
+GRAB_ORDER = (1, 2, 3)      # 抓回按物理环号1→2→3；不检测颜色
 # CRANE_ACTION_PLACE = 0    # 0x44发送停用
 
 SERIAL_RESCAN_INTERVAL = 2.0
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
+
+# 死区矩形尺寸 (像素): (长x, 宽y) —— 目标环心像素须落在此矩形内
+# 可直接改这里, 或运行时用 --dz-size LEN WID 覆盖
+DZ_SIZE_PX = (6.0, 4.0)
 
 PHASE_PLACE = 'place'
 PHASE_GRAB = 'grab'
@@ -86,7 +90,7 @@ PHASE_DONE = 'done'
 
 def parse_args(argv):
     p = argparse.ArgumentParser(
-        description='按任务码顺序放置(0x31)后同序抓回(0x33)，收到0x43推进')
+        description='按任务码顺序放置(0x31)后按物理环号1→2→3抓回(0x33)，收到0x43推进')
     p.add_argument('camera', nargs='?', type=int, default=None,
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
@@ -96,16 +100,24 @@ def parse_args(argv):
     p.add_argument('--res', type=int, choices=(320, 640), default=640,
                    help='分辨率 (默认640)')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='首次目标坐标发送成功后等待 crane_done 的超时秒数, '
+                   help='目标环连续进入死区后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
     p.add_argument('--colors', nargs=3, type=int, choices=range(1, 7),
                    help='二维码本批的三个物料颜色，按抓取顺序填写')
     p.add_argument('--positions', nargs=3, type=int, choices=(1, 2, 3),
                    help='与 --colors 逐项对应的放置环位')
-    p.add_argument('--align-center', '--dz-center', dest='align_center',
-                   type=float, nargs=2, default=[12.0-2, -50.0],
+    p.add_argument('--dz-center', '--align-center', dest='dz_center',
+                   type=float, nargs=2, default=[12.0+4, -50.0],
                    metavar=('X', 'Y'),
-                   help='0x31坐标偏移基准mm；--dz-center为兼容别名，无死区判定 (默认 %(default)s)')
+                   help='死区中心mm；0x31发送(环心-死区中心)偏移，'
+                        '--align-center为兼容别名 (默认 %(default)s)')
+    p.add_argument('--dz-size', type=float, nargs=2, default=list(DZ_SIZE_PX),
+                   metavar=('LEN', 'WID'),
+                   help='死区矩形尺寸px (默认 %(default)s): '
+                        '目标环心像素须落在 长LENx宽WID 矩形内')
+    p.add_argument('--dz-frames', type=int, default=1,
+                   help='目标环心连续停留在死区内的帧数才开始等待0x43 '
+                        '(默认 %(default)s)')
     p.add_argument('--min-radius', type=int, default=None,
                    help='圆环最小半径px (默认: 320=12, 640=20)')
     p.add_argument('--max-radius', type=int, default=None,
@@ -243,7 +255,7 @@ class RosSerialLogPublisher:
 
 
 class RingPlaceGrabTest:
-    """按二维码颜色/环位顺序放置(0x31)，再按同一任务顺序抓回(0x33)。"""
+    """按二维码环位顺序放置(0x31)，再按物理环号1→2→3抓回(0x33)。"""
 
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
@@ -255,7 +267,7 @@ class RingPlaceGrabTest:
         self.place_idx = 0          # i-1 (放置)
         self.grab_idx = 0           # 指向 GRAB_ORDER
         self.place_order = tuple(getattr(args, 'positions', None) or PLACE_ORDER)
-        self.grab_order = self.place_order
+        self.grab_order = tuple(sorted(self.place_order))
         colors = getattr(args, 'colors', None)
         self.ring_colors = dict(zip(self.place_order, colors)) if colors else {r: r for r in PLACE_ORDER}
         self.place_colors = [self.ring_colors[r] for r in self.place_order]
@@ -272,7 +284,11 @@ class RingPlaceGrabTest:
         self._slot_px = {}
         self._slot_labels = []
         self._materials = []
-        self.align_center = tuple(map(float, args.align_center))
+        self.dz_center = tuple(map(float, args.dz_center))
+        self.align_center = self.dz_center  # 兼容旧属性名
+        self.dz_size = tuple(map(float, args.dz_size))
+        self.dz_frames_required = max(1, args.dz_frames)
+        self._dz_count = 0
         self._waiting_done = False
 
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
@@ -356,13 +372,18 @@ class RingPlaceGrabTest:
     #         return True
     #     return False
 
-    def _send_rawdata_grab(self, material_id, x_mm, y_mm, z_mm=None):
-        """0x33 RAWDATA：XY与未配置转盘索引0，Z仅在上位机使用"""
+    def _send_rawdata_grab(self, material_id, x_mm, y_mm, z_mm=None,
+                           target_index=None):
+        """0x33 RAWDATA：XY与车上转盘目标槽位，Z仅在上位机使用"""
+        if target_index is None:
+            colors = getattr(self, 'place_colors', ())
+            target_index = (colors.index(material_id) + 1
+                            if material_id in colors else 1)
         x_i, y_i = clamp_int16(x_mm), clamp_int16(y_mm)
         if (self.stm32.is_connected
-                and self.stm32.rawdata_send(x_i, y_i, 0)):
+                and self.stm32.rawdata_send(x_i, y_i, target_index)):
             self._ros_log(f'TX RAWDATA(0x33) material={material_id} '
-                          f'({x_i},{y_i})mm target_index=0')
+                          f'({x_i},{y_i})mm target_index={target_index}')
             return True
         return False
 
@@ -416,8 +437,34 @@ class RingPlaceGrabTest:
                 return slot_mm[rid]
         return None, None
 
+    def _dz_center_px(self, result):
+        """死区中心像素位置 (当前帧内圈半径估深度, 把 mm 反投影回像素)"""
+        min_r = result.get('min_radius') or 0.0
+        if min_r < 1.0:
+            return None
+        z = self.converter.estimate_depth(min_r * 2.0,
+                                          self.converter.ring_diameter_mm)
+        if z <= 0:
+            return None
+        return (self.detector.center_x
+                + self.dz_center[0] * self.converter.fx / z,
+                self.detector.center_y
+                + self.dz_center[1] * self.converter.fy / z,
+                z)
+
+    def _in_deadzone_px(self, result):
+        """目标环心像素是否落在死区矩形内 (DZ_SIZE_PX / --dz-size)"""
+        p = self._slot_px.get(self.target_ring)
+        d = self._dz_center_px(result)
+        if p is None or d is None:
+            return False
+        half_w = self.dz_size[0] / 2.0
+        half_h = self.dz_size[1] / 2.0
+        return (abs(p[0] - d[0]) <= half_w
+                and abs(p[1] - d[1]) <= half_h)
+
     def _stream_align(self, result, slot_mm):
-        """发送环坐标流，返回当前目标环坐标是否发送成功。"""
+        """发送环坐标流，返回目标环是否已连续进入死区。"""
         yaw_angle = result.get('yaw_angle')
         # 单环/丢环时的默认0不是有效角度测量, 不混入EMA历史。
         if (result.get('ring_count', 0) >= 2
@@ -432,16 +479,19 @@ class RingPlaceGrabTest:
         sent = False
         if tx is not None:
             self.last_mm = (tx, ty)
-            # 保留原有坐标偏移基准，由下位机处理对准。
-            sx = tx - self.align_center[0]
-            sy = ty - self.align_center[1]
+            # 发 (环心 - 死区中心): 下位机把 CIRCLE_CENTRE 坐标趋零,
+            # 环心才会停在死区中心。
+            sx = tx - self.dz_center[0]
+            sy = ty - self.dz_center[1]
             sent = self._send_circle_centre(
                 sx, sy, self.target_ring, yaw_angle,
-                detail=f'visible={valid} '
+                detail=f'visible={valid} dz={self._dz_count}'
+                       f'/{self.dz_frames_required} '
                        f'raw=({tx:.0f},{ty:.0f})')
             if self.target_ring in valid:
                 self._reason = (f'ring{self.target_ring} send '
                                 f'({sx:.1f},{sy:.1f})mm '
+                                f'dz={self._dz_count}/{self.dz_frames_required} '
                                 f'raw({tx:.0f},{ty:.0f})')
             else:
                 self._reason = (f'ring{self.target_ring} 缺失, 退回2号环 '
@@ -449,13 +499,20 @@ class RingPlaceGrabTest:
         else:
             self._reason = f'waiting ring{self.target_ring} visible...'
 
-        # 退回2号环的坐标只用于对准，不启动缺失目标的完成等待计时。
-        return sent and self.target_ring in valid
+        # 死区计数: 仅目标环本人可见时判定 (退回2号环坐标不计)
+        if self.target_ring in valid and self._in_deadzone_px(result):
+            self._dz_count += 1
+        else:
+            self._dz_count = 0
+
+        # 坐标持续发送；目标环连续 N 帧进入死区后才启动 0x43 等待。
+        return (sent and self.target_ring in valid
+                and self._dz_count >= self.dz_frames_required)
 
     # ---------------- 阶段 ----------------
 
     def step_place(self, result, slot_mm):
-        """放置阶段: 持续0x31坐标流，收到0x43后i++。"""
+        """放置阶段: 持续0x31坐标流，环心进入死区后等0x43，收到后i++。"""
         if self.stm32.is_crane_done:
             self._ros_log(f'RX crane_done -> 放置环{self.target_ring} 完毕')
             self._on_step_done('放置')
@@ -475,41 +532,37 @@ class RingPlaceGrabTest:
 
         self._check_timeout('放置')
 
-    def step_grab(self, frame):
-        """抓取阶段: 选择当前任务颜色，收到0x43后推进到下一个任务。"""
+    def step_grab(self, result, slot_mm):
+        """抓取阶段: 按物理环号1→2→3发送0x33坐标，收到0x43后切换。"""
         if self.stm32.is_crane_done:
-            self._ros_log(f'RX crane_done -> 抓取物体{self.target_ring} 完毕')
+            self._ros_log(f'RX crane_done -> 抓取环{self.target_ring} 完毕')
             self._on_step_done('抓取')
             return
 
-        self._materials = self.material_detector.detect_all(frame)
+        target = slot_mm.get(self.target_ring)
         target_sent = False
-        # 环号是物理位置，颜色来自二维码；不能把环号直接当颜色 ID。
-        target_color = getattr(self, 'ring_colors', {}).get(self.target_ring, self.target_ring)
-        targets = [m for m in self._materials
-                   if m['color_id'] == target_color]
-        if not targets:
+        if target is None:
             self.last_mm = None
-            self._reason = f'waiting color={target_color} at ring={self.target_ring}...'
+            self._reason = f'waiting ring{self.target_ring} visible...'
         else:
-            target = max(targets, key=lambda m: m['area'])
-            xyz = self.material_detector.box_width_to_mm(
-                target['box'], self.converter)
-            if xyz is None or xyz[2] <= 0:
-                self.last_mm = None
-                self._reason = f'color={target_color} ring={self.target_ring} invalid box'
-            else:
-                x, y, z = xyz
-                self.last_mm = (x, y)
-                self._reason = (f'color={target_color} ring={self.target_ring} '
-                                f'({x:.1f},{y:.1f},{z:.1f})mm')
-                target_sent = self._send_rawdata_grab(target_color, x, y)
+            tx, ty = target
+            # 检测物理环心坐标，不检测颜色；转盘索引仍由二维码映射确定。
+            self.last_mm = (tx, ty)
+            target_color = getattr(self, 'ring_colors', {}).get(
+                self.target_ring, self.target_ring)
+            target_index = (self.place_colors.index(target_color) + 1
+                            if target_color in self.place_colors
+                            else self.target_ring)
+            self._reason = (f'ring{self.target_ring} grab '
+                            f'({tx:.1f},{ty:.1f})mm')
+            target_sent = self._send_rawdata_grab(
+                self.target_ring, tx, ty, target_index=target_index)
 
         if not self._waiting_done and target_sent:
             # self._send_select_ring(self.target_ring)  # 0x42停用
             self._waiting_done = True
             self._send_t0 = time.time()
-            print(f'✅ [抓取] 环{self.target_ring} 颜色{target_color} 0x33坐标已发送，等待0x43')
+            print(f'✅ [抓取] 物理环{self.target_ring} 0x33坐标已发送，等待0x43')
 
         self._check_timeout('抓取')
 
@@ -533,9 +586,9 @@ class RingPlaceGrabTest:
                 self.grab_idx = 0
                 self.target_ring = grab_order[0]
                 self._reset_ring_state()
-                self._reason = f'all placed, grab material ID={self.target_ring}'
+                self._reason = f'all placed, grab ring{self.target_ring}'
                 print('🎉 1/2/3 号圆环全部放置完成, 进入抓取阶段 '
-                      f'(i={self.target_ring})')
+                      f'(物理环{self.target_ring})')
                 return
             self.target_ring = place_order[self.place_idx]
         else:
@@ -544,7 +597,7 @@ class RingPlaceGrabTest:
             if self.grab_idx >= len(grab_order):
                 self.phase = PHASE_DONE
                 self._reason = 'all done'
-                print(f'🎉 按任务顺序抓回完成: 颜色{getattr(self, "grab_colors", grab_order)}')
+                print(f'🎉 按物理环号1→2→3抓回完成: {grab_order}')
                 return
             self.target_ring = grab_order[self.grab_idx]
 
@@ -552,7 +605,7 @@ class RingPlaceGrabTest:
         self._reason = f'{tag} done, switch to ring{self.target_ring}'
         condition = ('持续发送0x31坐标，等待0x43'
                      if self.phase == PHASE_PLACE
-                     else f'持续发送物体ID={self.target_ring}的0x33坐标，等待0x43')
+                     else f'持续发送物理环{self.target_ring}的0x33坐标，等待0x43')
         print(f'➡️  [{tag}] i={self.target_ring} ({condition})')
 
     def _reset_ring_state(self):
@@ -562,6 +615,7 @@ class RingPlaceGrabTest:
         self._send_t0 = None
         self.last_mm = None
         self._materials = []
+        self._dz_count = 0
 
     def restart(self):
         self.phase = PHASE_PLACE
@@ -577,11 +631,13 @@ class RingPlaceGrabTest:
 
     def step_frame(self, frame):
         """本文件负责整段粗加工放置与抓回，以及超时/完成判定。"""
-        if self.phase == PHASE_PLACE:
+        if self.phase in (PHASE_PLACE, PHASE_GRAB):
             result = self.detector.process_frame(frame)
-            self.step_place(result, self._detect_slots(result))
-        elif self.phase == PHASE_GRAB:
-            self.step_grab(frame)
+            slot_mm = self._detect_slots(result)
+            if self.phase == PHASE_PLACE:
+                self.step_place(result, slot_mm)
+            else:
+                self.step_grab(result, slot_mm)
         done = (self.place_count == len(self.place_order)
                 and self.grab_count == len(self.grab_order))
         if self.phase == PHASE_DONE and not done:
@@ -614,14 +670,43 @@ class RingPlaceGrabTest:
 
     # ---------------- 绘制 ----------------
 
+    def _draw_deadzone(self, display, result, slot_mm):
+        """死区框 + 目标环实际位置到死区中心的偏移线"""
+        d = self._dz_center_px(result)
+        if d is None:
+            return
+        px, py = d[0], d[1]
+        half_w = int(round(self.dz_size[0] / 2.0))
+        half_h = int(round(self.dz_size[1] / 2.0))
+        dz_color = ((0, 255, 0) if self._dz_count >= self.dz_frames_required
+                    else (0, 140, 255))
+        cv2.rectangle(display,
+                      (int(px - half_w), int(py - half_h)),
+                      (int(px + half_w), int(py + half_h)), dz_color, 1)
+        cv2.drawMarker(display, (int(px), int(py)), dz_color,
+                       cv2.MARKER_CROSS, 12, 2)
+
+        rid = self.target_ring
+        if rid not in slot_mm:
+            return
+        p = self._slot_px.get(rid)
+        if p is None:
+            return
+        xmm, ymm = slot_mm[rid]
+        cv2.line(display, p, (int(px), int(py)), SLOT_COLORS[rid], 1)
+        off = (xmm - self.dz_center[0], ymm - self.dz_center[1])
+        mid = (int((p[0] + px) / 2), int((p[1] + py) / 2) - 4)
+        cv2.putText(display, f'{rid}:({off[0]:+.0f},{off[1]:+.0f})mm',
+                    mid, cv2.FONT_HERSHEY_SIMPLEX, 0.4,
+                    SLOT_COLORS[rid], 1)
+
     def draw(self, frame, result, slot_mm):
         display = frame.copy()
-        if self.phase == PHASE_GRAB:
-            self.material_detector.draw_overlay(
-                display, self._materials, target_color_id=self.target_ring)
-        elif result:
+        if result:
             self.detector.draw_overlay(display, result,
                                        labels=self._slot_labels or None)
+            if self.phase == PHASE_PLACE:
+                self._draw_deadzone(display, result, slot_mm)
 
         tag = {'place': 'PLACE 0x31', 'grab': 'GRAB 0x33',
                'done': 'DONE'}[self.phase]
@@ -643,7 +728,16 @@ class RingPlaceGrabTest:
             cv2.putText(display, self._reason, (10, 46 + 3 * 20),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
 
-        wait_txt = ('waiting 0x43' if self._waiting_done else 'waiting target coordinates')
+        if self.phase == PHASE_PLACE:
+            wait_txt = (f'dz {self._dz_count}/{self.dz_frames_required} '
+                        f'center=({self.dz_center[0]:.0f},'
+                        f'{self.dz_center[1]:.0f})mm '
+                        f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px')
+            if self._waiting_done:
+                wait_txt += '  waiting 0x43'
+        else:
+            wait_txt = ('waiting 0x43' if self._waiting_done
+                        else 'waiting target coordinates')
         cv2.putText(display, wait_txt, (10, 46 + 4 * 20),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 200, 255), 1)
 
@@ -660,11 +754,14 @@ class RingPlaceGrabTest:
     def run(self):
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'✅ 放置顺序: {self.place_order} (0x31) | '
-              f'抓取环位: {self.grab_order}，颜色: {self.grab_colors} (0x33) '
+              f'抓取物理环位: {self.grab_order} (0x33)，不检测颜色 '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
         print('放置阶段每帧发 1 条 CIRCLE_CENTRE(0x31), '
-              '抓取阶段发目标物体 RAWDATA(0x33), 不发 CIRCLE_CENTRE')
-        print('仅发送坐标，无死区或连续帧数门槛；0x44/0x42发送已注释')
+              '抓取阶段发目标物理环 RAWDATA(0x33), 不发 CIRCLE_CENTRE')
+        print(f'放置阶段环心连续 {self.dz_frames_required} 帧进入死区 '
+              f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
+              f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px 后才等待0x43；'
+              f'0x44/0x42发送已注释')
         print('等 crane_done 推进 i, 按 q 退出, 按 r 重新开始')
         print('-' * 60)
 
@@ -685,12 +782,13 @@ class RingPlaceGrabTest:
 
             result = {}
             slot_mm = {}
-            if self.phase == PHASE_PLACE:
+            if self.phase in (PHASE_PLACE, PHASE_GRAB):
                 result = self.detector.process_frame(frame)
                 slot_mm = self._detect_slots(result)
-                self.step_place(result, slot_mm)
-            elif self.phase == PHASE_GRAB:
-                self.step_grab(frame)
+                if self.phase == PHASE_PLACE:
+                    self.step_place(result, slot_mm)
+                else:
+                    self.step_grab(result, slot_mm)
 
             display = self.draw(frame, result, slot_mm)
             cv2.imshow('Ring Place+Grab (0x31 place / 0x33 grab)',
