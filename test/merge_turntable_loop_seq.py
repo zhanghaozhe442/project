@@ -5,11 +5,11 @@
 物块识别: YOLO (best.onnx, agv_vision/yolo_detector.py)
 
 顺序闭环流程 (--seq "1 2 3+321"):
-  第 i 个物块固定目标色 order[i], 到位后发该色对应环位 mapping[order[i]]:
+  第 i 个物块固定目标色 order[i], 到位后发该色对应车上槽位 mapping[order[i]]:
   1) WAIT    : 等转盘由动到静 settle 且当前目标色可见 -> 进 TUNE
   2) TUNE    : 持续发目标色 RAWDATA(0x33) 微调; 目标 (x,y) 连续 dz_frames 帧
                落在死区 (--target-xy ± --deadzone) 内 -> 进 SETTLE
-  3) SETTLE  : 车已停, 直接按 颜色->环位 映射连发
+  3) SETTLE  : 车已停, 直接按 颜色->车上槽位 映射连发
                SELECT_RING(0x42) xN -> CRANE_WAIT
   4) CRANE_WAIT : 等 crane_done(0x43) 抓取完成
        收到 0x43 时不论处于 TUNE/SETTLE/CRANE_WAIT 都立即推进下一个
@@ -19,9 +19,9 @@
        - 未抓完顺序: 直接回 TUNE 抓下一个目标色 (不重新 WAIT)
        - 抓完顺序  : 进 DONE 结束
 
-  --seq 格式: "颜色序列+环位序列", 例:
+  --seq 格式: "颜色序列+车上槽位序列", 例:
     "1 2 3+321"  先抓1->环3, 再抓2->环2, 最后抓3->环1
-    "123+321"    等价 (颜色/环位逐位解析)
+    "123+321"    等价 (颜色/车上槽位逐位解析)
   不给 --seq 时退回"抓画面最靠下物块"的非顺序闭环 (同 merge_turntable_loop)。
 
 用法:
@@ -30,15 +30,15 @@
   python merge_turntable_loop_seq.py 3 /dev/ttyUSB0 --seq "1 2 3+321"
 
 常用选项:
-  --seq "1 2 3+321"  顺序抓取: 颜色序列 + 环位序列 (推荐)
-  --order "1 2 3"    只给颜色序列 (环位用 --task / 默认映射)
+  --seq "1 2 3+321"  顺序抓取: 颜色序列 + 车上槽位序列 (推荐)
+  --order "1 2 3"    只给颜色序列 (车上槽位用 --task / 默认映射)
   --count N          闭环抓取物块个数 (默认3; 给 --seq/--order 时=序列长度)
   --res 320|640      分辨率 (默认320, 自动选对应相机内参)
   --model PATH       YOLO onnx 模型路径 (默认项目根目录 best.onnx)
   --conf 0.25        YOLO 置信度阈值
   --iou 0.45         YOLO NMS IoU 阈值
   --min-area N       物块检测框等效面积过滤 (默认: 320=200, 640=800)
-  --task "123+321"   任务码, 决定 颜色->环位 映射 (默认 123+321)
+  --task "123+321"   任务码, 决定 颜色->车上槽位 映射 (默认 123+321)
   --target-xy "-2 -50"  预设抓取点 (mm, 相机主点为原点)
   --deadzone 10      死区容差 (mm)
   --dz-frames 5      目标需连续停留在死区内的帧数才触发 SETTLE
@@ -101,7 +101,7 @@ COLOR_BGR = {
     6: (255, 200, 0),
 }
 
-# 颜色编号 -> 目标环位 (123 对应 321): 1红->3, 2黄->2, 3蓝->1
+# 颜色编号 -> 目标车上槽位 (123 对应 321): 1红->3, 2黄->2, 3蓝->1
 COLOR_TO_RING = {1: 3, 2: 2, 3: 1}
 
 # 停稳/继续抓取时 SELECT_RING 连发帧数 (防丢包)
@@ -167,13 +167,13 @@ def parse_args(argv):
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
     p.add_argument('--seq', default=None,
-                   help='顺序抓取 "颜色序列+环位序列", 如 "1 2 3+321" '
+                   help='顺序抓取 "颜色序列+车上槽位序列", 如 "1 2 3+321" '
                         '(先抓1->环3, 再抓2->环2, 最后抓3->环1)')
     p.add_argument('--count', type=int, default=3,
                    help='闭环抓取物块个数 (默认3)')
     p.add_argument('--task', default=None,
-                   help='任务码, 决定 颜色->环位 映射, 如 "123+321" 或 '
-                        '"452+321+254+312" (前一组颜色, 后一组环位)')
+                   help='任务码, 决定 颜色->车上槽位 映射, 如 "123+321" 或 '
+                        '"452+321+254+312" (前一组颜色, 后一组车上槽位)')
     p.add_argument('--target-xy', type=float, nargs=2, default=[12, -50.0],
                    metavar=('X', 'Y'),
                    help='预设抓取点 mm (默认 -2 -50, 相机主点为原点)')
@@ -217,9 +217,9 @@ def parse_args(argv):
 
 
 def parse_seq(seq_str):
-    """解析 "--seq 1 2 3+321" 为 (颜色序列, {颜色:环位})
+    """解析 "--seq 1 2 3+321" 为 (颜色序列, {颜色:车上槽位})
 
-    格式: "颜色序列+环位序列", 两段都逐位/逐项取 1 位数字:
+    格式: "颜色序列+车上槽位序列", 两段都逐位/逐项取 1 位数字:
       "1 2 3+321" -> ([1,2,3], {1:3, 2:2, 3:1})
       "123+321"   -> 同上
     只给颜色段 (无 '+') 时映射为空, 由默认映射/--task 决定。
@@ -247,7 +247,7 @@ def parse_seq(seq_str):
             if 1 <= r <= 3:
                 mapping[c] = r
             else:
-                print(f'⚠️  --seq 忽略无效环位: 颜色{c} 环位{r}')
+                print(f'⚠️  --seq 忽略无效车上槽位: 颜色{c} 车上槽位{r}')
 
     desc = ' -> '.join(
         f'{COLOR_NAMES[c]}({c})'
@@ -292,10 +292,10 @@ def check_smooth_alpha(alpha):
 
 
 def parse_task(task_str):
-    """解析 --task 任务码为 {颜色编号: 环位} 映射
+    """解析 --task 任务码为 {颜色编号: 车上槽位} 映射
 
     支持 "123+321" (2组) 或 "452+321+254+312" (4组, 同二维码格式):
-    每组三位数字, 颜色组在前、环位组在后。颜色 1-6, 环位 1-3。
+    每组三位数字, 颜色组在前、车上槽位组在后。颜色 1-6, 车上槽位 1-3。
     非法输入返回 None。
     """
     if not task_str:
@@ -317,11 +317,11 @@ def parse_task(task_str):
             if ci in COLOR_NAMES and 1 <= ri <= 3:
                 mapping.setdefault(ci, ri)
             else:
-                print(f'⚠️  --task 忽略无效项: 颜色{ci} 环位{ri}')
+                print(f'⚠️  --task 忽略无效项: 颜色{ci} 车上槽位{ri}')
     if not mapping:
         print(f'⚠️  --task 未解析出有效映射: "{task_str}"')
         return None
-    print('✅ 任务映射 (颜色->环位): '
+    print('✅ 任务映射 (颜色->车上槽位): '
           + ', '.join(f'{COLOR_NAMES[c]}({c})->{r}'
                       for c, r in mapping.items()))
     return mapping
@@ -536,7 +536,7 @@ class MergeTurntableLoop:
                                   else self.target_color)
         self._last_serial_scan = 0.0
         self._dz_count = 5              # 目标连续处于死区内的帧数
-        self._last_select_ring = None   # 最近一次发的环位 (显示用)
+        self._last_select_ring = None   # 最近一次发的车上槽位 (显示用)
         self._xyz_smooth = None         # EMA 平滑后的 (x,y,z)mm
         self._smooth_color = None       # _xyz_smooth 对应的颜色 (换目标需清零)
         self._last_crane_rx_t = 0.0     # 上次收到 0x43 的时刻 (重复帧抑制)
@@ -697,7 +697,7 @@ class MergeTurntableLoop:
     def _ring_for_color(self, color_id):
         ring = self.color_to_ring.get(color_id)
         if ring is None:
-            print(f'⚠️  颜色 {color_id} 无环位映射 '
+            print(f'⚠️  颜色 {color_id} 无车上槽位映射 '
                   f'(color_to_ring={self.color_to_ring}), 不发 SELECT_RING')
         return ring
 
@@ -866,11 +866,11 @@ class MergeTurntableLoop:
         self._stream_reason = 'at target, sending SELECT_RING...'
 
     def step_settle(self, frame):
-        """SETTLE: 微调完成车已停, 直接按 颜色->环位 映射连发 SELECT_RING"""
+        """SETTLE: 微调完成车已停, 直接按 颜色->车上槽位 映射连发 SELECT_RING"""
         self.settled = True
 
         if self.seq_mode:
-            # 顺序模式: 固定用当前目标色 -> 环位映射, 与 TUNE 锁定的一致
+            # 顺序模式: 固定用当前目标色 -> 车上槽位映射, 与 TUNE 锁定的一致
             color = self._cur_target_color
         else:
             # 非顺序: 取画面中最靠下(v 最大)物块的颜色
@@ -1117,7 +1117,7 @@ class MergeTurntableLoop:
 
         WAIT  -> TUNE   (不等转盘停稳)
         TUNE  -> SETTLE (不等进死区)
-        SETTLE-> CRANE  (不等停稳, 按画面可见颜色发对应环位 SELECT_RING)
+        SETTLE-> CRANE  (不等停稳, 按画面可见颜色发对应车上槽位 SELECT_RING)
         CRANE -> TUNE/DONE (不等 crane_done, 视为抓取完成并计数)
         GRAB  -> WAIT   (不等 crane_done, 视为抓取完成)
         """
@@ -1149,7 +1149,7 @@ class MergeTurntableLoop:
                       f'[{COLOR_NAMES.get(color, "?")}({color})])')
                 self._send_select_ring_repeat(ring)
             else:
-                print('→ [强制] SETTLE -> CRANE (无环位映射, '
+                print('→ [强制] SETTLE -> CRANE (无车上槽位映射, '
                       '跳过 SELECT_RING)')
             self.stm32.is_crane_done = False
             self.phase = PHASE_CRANE

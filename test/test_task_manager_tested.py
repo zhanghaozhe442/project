@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+from itertools import permutations
 from pathlib import Path
 import sys
 import subprocess
@@ -88,17 +89,19 @@ class TestedTaskManagerTest(unittest.TestCase):
         flow = n.flow
         colors, positions = n._get_batch_data()
         self.assertEqual(flow.order, colors)
-        self.assertEqual(flow.color_to_ring, dict(zip(colors, positions)))
+        self.assertEqual(flow.color_to_ring, {c: i for i, c in enumerate(colors, 1)})
         flow.tt = Mock(update=Mock(return_value=True))
         flow.detector.find_target.return_value = {'color_id': colors[0], 'box': (1, 1, 30, 30)}
         flow.detector.box_width_to_mm.return_value = (12., -50., 200.)
         flow.dz_frames_required = 1
         self.frame()  # WAIT -> TUNE
-        for color, ring in zip(colors, positions):
+        for slot, color in enumerate(colors, 1):
             flow.detector.find_target.return_value = {'color_id': color, 'box': (1, 1, 30, 30)}
             self.frame()  # TUNE -> SETTLE
             self.frame()  # SELECT_RING -> CRANE
-            self.assertIn(f'SELECT_RING {ring}', self.commands())
+            self.assertIn(f'SELECT_RING {slot}', self.commands())
+            raw = next(c for c in reversed(self.commands()) if c.startswith('RAWDATA '))
+            self.assertEqual(int(raw.split()[3]), slot)
             self.feedback()
         self.frame()
         self.assertIsNone(n.flow)
@@ -110,11 +113,14 @@ class TestedTaskManagerTest(unittest.TestCase):
         flow = n.flow
         colors, positions = n._get_batch_data()
         self.assertEqual(flow.place_order, tuple(positions))
+        self.assertEqual(flow.grab_order, tuple(positions))
+        self.assertEqual(flow.grab_colors, colors)
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (12., -50.) for r in positions})
         source_detector = flow.material_detector
+        boxes = {c: (c * 10, 1, c * 10 + 6, 7) for c in colors}
         source_detector.detect_all.return_value = [
-            {'color_id': c, 'area': 1000., 'box': (1, 1, 30, 30)} for c in colors]
+            {'color_id': c, 'area': 1000., 'box': boxes[c]} for c in colors]
         source_detector.box_width_to_mm.return_value = (20., -30., 200.)
         for ring in positions:
             self.assertEqual(flow.target_ring, ring)
@@ -122,14 +128,15 @@ class TestedTaskManagerTest(unittest.TestCase):
             self.assertTrue(self.commands()[-1].startswith('CIRCLE_CENTRE '))
             self.feedback()
             self.frame()
-        for ring in reversed(positions):
+        for color, ring in zip(colors, positions):
             self.assertEqual(flow.target_ring, ring)
             self.frame()
             self.assertEqual(self.commands()[-1], 'RAWDATA 20 -30 0 0.0')
+            self.assertEqual(source_detector.box_width_to_mm.call_args.args[0], boxes[color])
             self.feedback()
             self.frame()
         self.assertIsNone(n.flow)
-        self.assertEqual(n._slot_colors, list(reversed(colors)))
+        self.assertEqual(n._slot_colors, colors)
         self.assertEqual(n._send_navigate.call_args.args, (4,))
 
     def test_full_two_batch_route_and_color_mapping(self):
@@ -142,7 +149,8 @@ class TestedTaskManagerTest(unittest.TestCase):
         n = self.node
         n.state_machine_tick()
         flow = n.flow
-        self.assertEqual(flow.ring_seq, [1, 2, 3])
+        self.assertEqual(flow.ring_seq, [3, 2, 1])
+        self.assertEqual(flow.placement_colors, [4, 5, 2])
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (13., -50.) for r in (1, 2, 3)})
         flow._in_deadzone_px = Mock(return_value=True)
@@ -150,18 +158,19 @@ class TestedTaskManagerTest(unittest.TestCase):
             self.frame()
             self.feedback()
             self.frame()
-        self.assertEqual(n._first_round_colors, [2, 5, 4])
-        self.assertEqual(n.color_to_ring, {2: 1, 5: 2, 4: 3})
+        self.assertEqual(n._first_round_colors, [4, 5, 2])
+        self.assertEqual(n.color_to_ring, {4: 3, 5: 2, 2: 1})
         self.assertEqual(n.current_batch, 2)
         self.run_turntable()
         self.run_process()
         n.state_machine_tick()
         flow = n.flow
-        self.assertEqual(flow.args.first_round_colors, [2, 5, 4])
-        self.assertEqual(flow.args.slot_colors, [4, 5, 2])
+        self.assertEqual(flow.args.first_round_colors, [4, 5, 2])
+        self.assertEqual(flow.args.order_colors, [2, 5, 4])
+        self.assertEqual(flow.args.slot_colors, [2, 5, 4])
         with patch.object(self.modules[3], 'detect_candidates') as detect:
             flow.ring_detector.process_frame = Mock(return_value={})
-            for color, slot in zip((2, 5, 4), (3, 2, 1)):
+            for color, slot in zip((2, 5, 4), (1, 2, 3)):
                 detect.return_value = ([], [({'color_id': color, 'cx': 50., 'cy': 60.},
                                              (10., -20., 200.))])
                 self.frame()
@@ -204,11 +213,45 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertEqual(self.node.state, 'tested_error')
         self.node._send_navigate.assert_not_called()
 
-    def test_repository_follows_qr_mapping_after_reverse_pickup(self):
+    def test_repository_follows_qr_order_and_destination_positions(self):
         self.node.batch1_positions = [2, 3, 1]
-        self.node._slot_colors = [2, 5, 4]
+        self.node._slot_colors = [4, 5, 2]
         flow = self.start('repository')
-        self.assertEqual(flow.ring_seq, [1, 3, 2])
+        self.assertEqual(flow.ring_seq, [2, 3, 1])
+        self.assertEqual(flow.placement_colors, [4, 5, 2])
+
+    def test_repository_rejects_reversed_loading_instead_of_reversing_task(self):
+        self.node._slot_colors = [2, 5, 4]
+        with self.assertRaisesRegex(ValueError, '车上颜色顺序与二维码不一致'):
+            self.start('repository')
+        self.node.pub_serial_cmd.publish.assert_not_called()
+
+    def test_all_color_and_ring_permutations_follow_task_order_through_repository(self):
+        n = self.node
+        for colors in permutations((1, 4, 6)):
+            for positions in permutations((1, 2, 3)):
+                with self.subTest(colors=colors, positions=positions):
+                    n.current_batch = 1
+                    n.batch1_colors, n.batch1_positions = list(colors), list(positions)
+                    n.flow = n.stage = None
+                    n.state = manager.STATE_GOTO_MATERIAL
+                    n.pub_serial_cmd.reset_mock()
+                    self.run_turntable()
+                    self.run_process()
+                    n.state_machine_tick()
+                    flow = n.flow
+                    flow.detector.process_frame = Mock(return_value={})
+                    flow._detect_slots = Mock(return_value={r: (13., -50.) for r in positions})
+                    flow._in_deadzone_px = Mock(return_value=True)
+                    for color, ring in zip(colors, positions):
+                        self.assertEqual(flow.target_ring, ring)
+                        self.assertEqual(flow.placement_colors[flow.ring_idx], color)
+                        self.frame()
+                        self.feedback()
+                        self.frame()
+                    self.assertIsNone(n.flow)
+                    self.assertEqual(n._first_round_colors, list(colors))
+                    self.assertEqual(n.color_to_ring, dict(zip(colors, positions)))
 
     def test_no_stage_ignores_completion(self):
         self.feedback()

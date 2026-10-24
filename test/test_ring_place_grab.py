@@ -2,18 +2,18 @@
 """放置→抓取 全流程串口测试 (0x31帧格式见 ring_serial_protocol.py)
 
 流程 (与流程图一一对应):
-  放置阶段 (i = 1→2→3):
+  放置阶段 (按 --colors/--positions 的任务码顺序):
     1) i=1, 发送 i 号环坐标: 每帧 CIRCLE_CENTRE(0x31) 流 (环心-对准基准 偏移mm)
     2) 当前目标环坐标发送成功后, 开始等待0x43完成反馈
     3) 持续发送坐标流, 不判断死区或连续帧数
     4) 收到 0x43 crane_done, 放置完毕 -> i++ 回到 1); i>3 进入抓取阶段
 
-  抓取阶段 (i = 3→2→1):
-    1) YOLO 检测物体, 只选编号 color_id 等于当前 i 的物体
+  抓取阶段 (与放置任务同序，不逆序抓回):
+    1) YOLO 检测物体, 按当前任务环位映射到真实颜色，选择相应 color_id 的物体
     2) 根据物体检测框换算 x,y mm, 不依赖被遮挡的圆环
     3) 发送该物体XY及转盘索引0的14字节0x33，Z仅本地使用，不发CIRCLE_CENTRE
     4) 物体坐标发送成功后, 开始等待0x43完成反馈, 并继续坐标流
-    5) 收到 0x43, 抓取完毕 -> i--; i=0 -> DONE
+    5) 收到 0x43, 抓取完毕 -> 下一任务色；三个任务色完成后 DONE
 
 本脚本仅发送 CIRCLE_CENTRE(0x31)、RAWDATA(0x33)，0x44/0x42发送已注释;
 0x31的 stable 字段改为 float32 LE 偏航角(度), 总长14字节, 环号使用uint16 LE; 0x61发送已注释。
@@ -73,7 +73,7 @@ INTRINSICS = {
 }
 
 PLACE_ORDER = (1, 2, 3)     # 放置顺序 i=1→2→3
-GRAB_ORDER = (3, 2, 1)      # 抓取顺序 i=3→2→1
+GRAB_ORDER = (1, 2, 3)      # 无任务参数时的默认顺序；有二维码时与放置任务同序
 # CRANE_ACTION_PLACE = 0    # 0x44发送停用
 
 SERIAL_RESCAN_INTERVAL = 2.0
@@ -86,7 +86,7 @@ PHASE_DONE = 'done'
 
 def parse_args(argv):
     p = argparse.ArgumentParser(
-        description='放置1→2→3(0x31) 后抓取3→2→1(0x33)，仅坐标流，收到0x43推进')
+        description='按任务码顺序放置(0x31)后同序抓回(0x33)，收到0x43推进')
     p.add_argument('camera', nargs='?', type=int, default=None,
                    help='摄像头索引 (默认自动)')
     p.add_argument('port', nargs='?', default=None,
@@ -243,21 +243,22 @@ class RosSerialLogPublisher:
 
 
 class RingPlaceGrabTest:
-    """放置i=1→2→3(0x31) → 抓回i=3→2→1(0x33)，收到0x43推进。"""
+    """按二维码颜色/环位顺序放置(0x31)，再按同一任务顺序抓回(0x33)。"""
 
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
         self.ros_pub = ros_pub
         self.yaw_filter = EmaFilterAngle(alpha=0.4)
 
-        # 阶段: place(i=1..3) -> grab(i=3..1) -> done
+        # 阶段: 放完本批三个任务色，再按本批任务色顺序逐一抓回。
         self.phase = PHASE_PLACE
         self.place_idx = 0          # i-1 (放置)
         self.grab_idx = 0           # 指向 GRAB_ORDER
         self.place_order = tuple(getattr(args, 'positions', None) or PLACE_ORDER)
-        self.grab_order = tuple(reversed(self.place_order))
+        self.grab_order = self.place_order
         colors = getattr(args, 'colors', None)
         self.ring_colors = dict(zip(self.place_order, colors)) if colors else {r: r for r in PLACE_ORDER}
+        self.place_colors = [self.ring_colors[r] for r in self.place_order]
         self.grab_colors = [self.ring_colors[r] for r in self.grab_order]
         self.target_ring = self.place_order[0]
         self.place_count = 0
@@ -475,7 +476,7 @@ class RingPlaceGrabTest:
         self._check_timeout('放置')
 
     def step_grab(self, frame):
-        """抓取阶段: 持续0x33坐标流，收到0x43后i--。"""
+        """抓取阶段: 选择当前任务颜色，收到0x43后推进到下一个任务。"""
         if self.stm32.is_crane_done:
             self._ros_log(f'RX crane_done -> 抓取物体{self.target_ring} 完毕')
             self._on_step_done('抓取')
@@ -496,11 +497,11 @@ class RingPlaceGrabTest:
                 target['box'], self.converter)
             if xyz is None or xyz[2] <= 0:
                 self.last_mm = None
-                self._reason = f'material ID={self.target_ring} invalid box'
+                self._reason = f'color={target_color} ring={self.target_ring} invalid box'
             else:
                 x, y, z = xyz
                 self.last_mm = (x, y)
-                self._reason = (f'material ID={self.target_ring} '
+                self._reason = (f'color={target_color} ring={self.target_ring} '
                                 f'({x:.1f},{y:.1f},{z:.1f})mm')
                 target_sent = self._send_rawdata_grab(target_color, x, y)
 
@@ -508,7 +509,7 @@ class RingPlaceGrabTest:
             # self._send_select_ring(self.target_ring)  # 0x42停用
             self._waiting_done = True
             self._send_t0 = time.time()
-            print(f'✅ [抓取] YOLO 物体{self.target_ring} 0x33坐标已发送，等待0x43')
+            print(f'✅ [抓取] 环{self.target_ring} 颜色{target_color} 0x33坐标已发送，等待0x43')
 
         self._check_timeout('抓取')
 
@@ -519,7 +520,7 @@ class RingPlaceGrabTest:
                 self.phase = PHASE_DONE
 
     def _on_step_done(self, tag):
-        """收到 0x43: 当前环完毕, 推进 i (放置 i++, 抓取 i--)"""
+        """收到0x43才推进任务下标；放置和抓回均按二维码顺序。"""
         self.stm32.is_crane_done = False
         self._send_t0 = None
         place_order = getattr(self, 'place_order', PLACE_ORDER)
@@ -539,11 +540,11 @@ class RingPlaceGrabTest:
             self.target_ring = place_order[self.place_idx]
         else:
             self.grab_count += 1
-            self.grab_idx += 1           # i--
+            self.grab_idx += 1
             if self.grab_idx >= len(grab_order):
                 self.phase = PHASE_DONE
                 self._reason = 'all done'
-                print('🎉 3/2/1 号圆环全部抓取完成, 流程 DONE')
+                print(f'🎉 按任务顺序抓回完成: 颜色{getattr(self, "grab_colors", grab_order)}')
                 return
             self.target_ring = grab_order[self.grab_idx]
 

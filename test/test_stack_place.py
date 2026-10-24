@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """同色两层码垛测试: 持续发送RAWDATA(XY、圆盘目标索引、yaw)，收到0x43推进目标。
 
-第二轮依次检测第一轮第1/2/3次放置的颜色，由 --first-round-colors 指定。
-检测目标是暂存区的下层物块，颜色顺序不取自第二轮车上槽位。
+第二轮按 --order-colors 指定的本批任务码颜色顺序码垛；默认按 --slot-colors 顺序。
+每次检测暂存区已有的同色下层物块；--first-round-colors 仅描述第一批已有颜色。
 本脚本只发送0x33，圆盘转位与放置由下位机处理。
 原Z的两个字节发送当前待放颜色对应的车上圆盘槽号1/2/3。
 复用 agv_vision 的 YOLO ONNX 检测器 (OpenCV DNN)、坐标转换和串口封装。
@@ -43,10 +43,13 @@ def parse_args(argv=None, *, integrated=False):
     p.add_argument('--baud', type=int, default=115200)
     p.add_argument('--first-round-colors', nargs=3, type=int, choices=range(1, 7),
                    metavar=('FIRST', 'SECOND', 'THIRD'),
-                   help='第一轮第1/2/3次实际放置的颜色；决定第二轮检测顺序；1红 2黄 3蓝 4绿 5黑 6浅蓝')
+                   help='第一轮实际放置的颜色，用于确认已有同色底层；1红 2黄 3蓝 4绿 5黑 6浅蓝')
+    p.add_argument('--order-colors', '--second-round-colors', nargs=3, type=int,
+                   choices=range(1, 7), dest='order_colors',
+                   help='第二轮任务码规定的颜色顺序；默认按 --slot-colors 顺序')
     p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
                    metavar=('SLOT1', 'SLOT2', 'SLOT3'),
-                   help='第二轮车上槽位1/2/3颜色；必须指定，用于按第一轮颜色匹配车上槽位')
+                   help='第二轮车上槽位1/2/3颜色；用于匹配当前任务色的车上槽号')
     p.add_argument('--select-by-color', action='store_true',
                    help='兼容旧参数；现在始终按颜色匹配第二轮车上槽位')
     p.add_argument('--res', type=int, choices=(320, 640), default=640)
@@ -81,6 +84,9 @@ def parse_args(argv=None, *, integrated=False):
             p.error('按颜色选槽位时，车上三个槽位的颜色必须不同')
         if sorted(args.first_round_colors) != sorted(args.slot_colors):
             p.error('第一轮目标颜色和第二轮车上颜色必须一致，才能按颜色选槽位')
+        args.order_colors = list(args.order_colors or args.slot_colors)
+        if sorted(args.order_colors) != sorted(args.first_round_colors):
+            p.error('第二轮任务顺序必须包含第一轮的三个颜色各一次')
     if not integrated and not args.preview_only and not args.dry_run and not args.port:
         p.error('实机运行需要 --port；预演请用 --dry-run')
     args.min_area = args.min_area if args.min_area is not None else (800 if args.res == 640 else 200)
@@ -167,7 +173,7 @@ class DryRunProtocol:
 
 
 class StackPlaceFlow:
-    """ALIGN -> WAIT_DONE -> 第一轮下一放置颜色；放置序号1、2、3。"""
+    """ALIGN -> WAIT_DONE -> 第二轮任务的下一颜色；每次检测同色底层。"""
 
     def __init__(self, args, protocol, emit=print, clock=time.monotonic,
                  serial_log=None):
@@ -205,8 +211,8 @@ class StackPlaceFlow:
 
     @property
     def color(self):
-        # 第一轮第几次放的颜色，就是第二轮当前的检测颜色。
-        return self.args.first_round_colors[self.index] if self.index < 3 else None
+        order = self.args.order_colors
+        return order[self.index] if self.index < 3 else None
 
     def reject(self, reason):
         self.xyz = self.point = None
@@ -294,7 +300,7 @@ class StackPlaceFlow:
                 self.sent_at = None
                 self.phase = 'DONE' if self.index == 3 else 'ALIGN'
                 if self.phase == 'DONE':
-                    self.emit('[DONE] stacked in first-round placement color order')
+                    self.emit('[DONE] stacked in second-round task color order')
                 return  # 下一帧再检测，禁止复用完成反馈所在帧的旧坐标。
             if self.args.timeout and self.clock() - self.sent_at >= self.args.timeout:
                 self.fail('0x43 timeout; do not retry automatically')
@@ -482,9 +488,9 @@ def run(args):
                 # 首次连接和后续重连均由状态机处理，失败时继续相机循环。
             flow = StackPlaceFlow(args, protocol,
                                   serial_log=ros_pub.publish if ros_pub is not None else None)
-            print('Second round targets follow first-round placement colors: ' +
-                  ' -> '.join(COLORS[c] for c in args.first_round_colors))
-            slot_order = [args.slot_colors.index(c) + 1 for c in args.first_round_colors]
+            print('Second round targets follow task color order: ' +
+                  ' -> '.join(COLORS[c] for c in args.order_colors))
+            slot_order = [args.slot_colors.index(c) + 1 for c in args.order_colors]
             print('RAWDATA(0x33) only; turntable rotation/place handled by STM32')
             print('0x33: XY int16 + target_index uint16 + filtered yaw float32, 14 bytes')
             print('Target index order: ' + ' -> '.join(map(str, slot_order)))

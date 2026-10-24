@@ -21,7 +21,32 @@ class StackPlaceLogicTest(unittest.TestCase):
     def args(self, slots=(4, 1, 3), extra=()):
         return parse_args([
             '--dry-run', '--first-round-colors', '1', '3', '4',
+            '--order-colors', '1', '3', '4',
             '--slot-colors', *map(str, slots), *extra])
+
+    def test_default_order_follows_current_batch_slots_instead_of_first_batch(self):
+        args = parse_args(['--dry-run', '--first-round-colors', '1', '3', '4',
+                           '--slot-colors', '4', '1', '3'])
+        self.assertEqual(args.order_colors, [4, 1, 3])
+
+    def test_second_batch_order_overrides_first_batch_order_for_every_slot_layout(self):
+        for slots in permutations((1, 3, 4)):
+            with self.subTest(slots=slots):
+                flow, protocol = self.flow(slots, extra=('--order-colors', '4', '3', '1'))
+                for color in (4, 3, 1):
+                    self.assertEqual(flow.color, color)
+                    flow.step(self.candidate(color))
+                    self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2])[2],
+                                     slots.index(color) + 1)
+                    protocol.is_crane_done = True
+                    flow.step([])
+                self.assertEqual(flow.phase, 'DONE')
+
+    def test_second_batch_order_rejects_repeated_or_unknown_task_color(self):
+        for order in (('1', '1', '4'), ('1', '3', '6')):
+            with self.subTest(order=order), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    self.args(extra=('--order-colors', *order))
 
     def flow(self, slots=(4, 1, 3), extra=()):
         protocol = StackSTM32Protocol()

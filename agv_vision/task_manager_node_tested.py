@@ -2,7 +2,7 @@
 """完整任务状态机；可从当前目录直接 python3 task_manager_node_tested.py 运行。
 
 原料区: merge_turntable_loop_seq.MergeTurntableLoop
-粗加工: test_ring_place_grab.RingPlaceGrabTest (二维码环位、逆序抓回)
+粗加工: test_ring_place_grab.RingPlaceGrabTest (按二维码顺序放置、同序抓回)
 暂存区第一轮: test_ring_place.RingPlaceTest (二维码颜色/环位映射)
 暂存区第二轮: test_stack_place.StackPlaceTask
 
@@ -224,7 +224,10 @@ class TaskManagerNode(Node):
         colors, positions = self._get_batch_data()
         if stage == 'turntable':
             args = tt.parse_args([])
-            args.order, args.task_map = list(colors), dict(zip(colors, positions))
+            args.order = list(colors)
+            # 车上槽号是装盘序号，不是二维码指定的场地目标环号。
+            # 把第1/2/3个任务色装入车上槽1/2/3，供下位机同序放置。
+            args.task_map = {color: slot for slot, color in enumerate(colors, 1)}
             args.model = model
             self.flow = tt.MergeTurntableLoop(args, self.flow_log, protocol=self.protocol)
         elif stage == 'process':
@@ -241,6 +244,7 @@ class TaskManagerNode(Node):
         elif stage == 'stack':
             args = stack.parse_args([
                 '--first-round-colors', *map(str, self._first_round_colors),
+                '--order-colors', *map(str, self.batch2_colors),
                 '--slot-colors', *map(str, self._slot_colors)], integrated=True)
             args.model, args.timeout = model, timeout
             args.roi = list(self.get_parameter('tested_stack_roi').value)
@@ -254,7 +258,9 @@ class TaskManagerNode(Node):
 
     def _finish_stage(self):
         stage = self.stage
-        if stage == 'process':
+        if stage == 'turntable':
+            self._slot_colors = list(self.flow.order)
+        elif stage == 'process':
             self._slot_colors = list(self.flow.grab_colors)
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)

@@ -173,7 +173,7 @@ class RingYawProtocolTest(unittest.TestCase):
         self.assertEqual([frame[1] for frame in self.frames(flow.stm32)],
                          [0x33, 0x33, 0x33])
 
-    def test_place_grab_keeps_original_order_without_deadzone(self):
+    def test_place_grab_uses_same_task_order_without_deadzone(self):
         flow = self.flow(RingPlaceGrabTest)
         flow.phase = 'place'
         flow.target_ring = 1
@@ -198,7 +198,7 @@ class RingYawProtocolTest(unittest.TestCase):
                 flow.stm32.is_crane_done = True
                 flow.step_place({}, {})
                 self.assertEqual(len(self.frames(flow.stm32)), start + 2)
-            for ring in (3, 2, 1):
+            for ring in (1, 2, 3):
                 self.assertEqual((flow.phase, flow.target_ring), ('grab', ring))
                 flow.material_detector.detect_all.return_value = [
                     {'color_id': ring, 'area': 100., 'box': (0., 0., 20., 20.)}]
