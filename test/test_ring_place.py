@@ -366,7 +366,7 @@ class RingPlaceTest:
                                           yaw_angle=yaw_angle)
             self.cc_count += 1
             self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
-                          f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
+                          f'({ox_i},{oy_i})px yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
 
@@ -400,11 +400,24 @@ class RingPlaceTest:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
         return slot_mm
 
-    def _target_xy(self, slot_mm):
+    def _target(self, slot_mm):
         for rid in (self.target_ring, 2):
             if rid in slot_mm:
-                return slot_mm[rid]
+                return rid, slot_mm[rid]
         return None, None
+
+    def _target_xy(self, slot_mm):
+        return self._target(slot_mm)[1]
+
+    def _place_offset_px(self, rid, result):
+        """目标环心相对死区中心的像素偏移；无像素数据时返回 None。"""
+        p = getattr(self, '_slot_px', {}).get(rid)
+        if p is None or getattr(self, 'detector', None) is None:
+            return None
+        d = self._dz_center_px(result)
+        if d is None:
+            d = (self.detector.center_x, self.detector.center_y)
+        return p[0] - d[0], p[1] - d[1]
 
     def _in_deadzone_px(self, result):
         """目标环心像素是否落在死区矩形内 (DZ_SIZE_PX / --dz-size)"""
@@ -430,14 +443,15 @@ class RingPlaceTest:
             yaw_angle = 0.0
         valid = [r for r in (1, 2, 3) if r in slot_mm]
 
-        tx, ty = self._target_xy(slot_mm)
-        if tx is not None:
+        rid, target = self._target(slot_mm)
+        if target is not None:
+            tx, ty = target
             self.last_mm = (tx, ty)
-            # 发 (环心 - 死区中心): 下位机把 CIRCLE_CENTRE 坐标趋零,
-            # 环心才会停在死区中心; 发原始准心偏移则永远停在准心,
-            # --dz-center 只会改变画面框而不影响停车点
-            sx = tx - self.dz_center[0]
-            sy = ty - self.dz_center[1]
+            # 直接发像素偏移: (环心 - 死区中心), 下位机把坐标趋零。
+            offset = self._place_offset_px(rid, result)
+            if offset is None:
+                offset = (tx - self.dz_center[0], ty - self.dz_center[1])
+            sx, sy = offset
             self._send_circle_centre(
                 sx, sy, self.target_ring, yaw_angle,
                 detail=f'visible={valid} dz={self._dz_count}'
@@ -445,11 +459,11 @@ class RingPlaceTest:
                        f'raw=({tx:.0f},{ty:.0f})')
             if self.target_ring in valid:
                 self._reason = (f'ring{self.target_ring} send '
-                                f'({sx:.1f},{sy:.1f})mm '
+                                f'({sx:.1f},{sy:.1f})px '
                                 f'raw({tx:.0f},{ty:.0f})')
             else:
                 self._reason = (f'ring{self.target_ring} 缺失, 退回2号环 '
-                                f'({sx:.1f},{sy:.1f})mm')
+                                f'({sx:.1f},{sy:.1f})px')
         else:
             self._reason = f'waiting ring{self.target_ring} visible...'
 

@@ -91,12 +91,14 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertEqual(flow.order, colors)
         self.assertEqual(flow.color_to_ring, {c: i for i, c in enumerate(colors, 1)})
         flow.tt = Mock(update=Mock(return_value=True))
-        flow.detector.find_target.return_value = {'color_id': colors[0], 'box': (1, 1, 30, 30)}
+        flow.detector.detect_all.return_value = [
+            {'color_id': colors[0], 'cx': 80, 'cy': 100, 'box': (1, 1, 30, 30)}]
         flow.detector.box_width_to_mm.return_value = (12., -50., 200.)
         flow.dz_frames_required = 1
         self.frame()  # WAIT -> TUNE
         for slot, color in enumerate(colors, 1):
-            flow.detector.find_target.return_value = {'color_id': color, 'box': (1, 1, 30, 30)}
+            flow.detector.detect_all.return_value = [
+                {'color_id': color, 'cx': 80, 'cy': 100, 'box': (1, 1, 30, 30)}]
             self.frame()  # TUNE -> SETTLE
             self.frame()  # SELECT_RING -> CRANE
             self.assertIn(f'SELECT_RING {slot}', self.commands())
@@ -277,6 +279,44 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertTrue(flow._send_rawdata_grab(2, 12, -50, 200))
         self.assertEqual(self.commands(),
                          ['RAWDATA 12 -50 1 0.0', 'RAWDATA 12 -50 3 0.0'])
+
+    def test_turntable_always_sends_bottom_most_detection_regardless_of_target(self):
+        n = self.node
+        flow = self.start('turntable')
+        flow.tt = Mock(update=Mock(return_value=True))
+        flow.detector.center_x, flow.detector.center_y = 160, 120
+        flow.detector.box_width_to_mm.return_value = (0., 0., 200.)
+        flow.dz_frames_required = 10
+        upper = {'color_id': n.batch1_colors[0], 'cx': 80, 'cy': 40,
+                 'box': (1, 1, 30, 30)}
+        lower = {'color_id': n.batch1_colors[2], 'cx': 90, 'cy': 190,
+                 'box': (1, 1, 30, 30)}
+        flow.detector.detect_all.return_value = [upper, lower]
+        self.frame()  # WAIT -> TUNE
+        self.frame()  # TUNE 发送 RAWDATA
+        raw = [c for c in self.commands() if c.startswith('RAWDATA ')][-1]
+        self.assertEqual(raw, 'RAWDATA -70 70 3 0.0')
+
+    def test_turntable_searches_forward_5cm_when_no_block_visible(self):
+        n = self.node
+        flow = self.start('turntable')
+        flow.tt = Mock(update=Mock(return_value=True))
+        flow.detector.detect_all.return_value = []
+        flow.args.search_lost_frames = 1
+        flow.args.search_max = 2
+        flow.args.search_timeout_sec = 0
+        self.frame()
+        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 1)
+        self.frame()
+        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 1)
+        n._car_reached = True
+        self.frame()
+        self.frame()
+        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 2)
+        n._car_reached = True
+        self.frame()
+        self.frame()
+        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 2)
 
     def test_direct_execution_from_package_directory_loads_outer_package(self):
         package = Path(manager.__file__).resolve().parent

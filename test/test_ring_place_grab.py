@@ -360,7 +360,7 @@ class RingPlaceGrabTest:
                                                  yaw_angle=yaw_angle)):
             self.cc_count += 1
             self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
-                          f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
+                          f'({ox_i},{oy_i})px yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
 
@@ -383,7 +383,7 @@ class RingPlaceGrabTest:
         if (self.stm32.is_connected
                 and self.stm32.rawdata_send(x_i, y_i, target_index)):
             self._ros_log(f'TX RAWDATA(0x33) material={material_id} '
-                          f'({x_i},{y_i})mm target_index={target_index}')
+                          f'({x_i},{y_i})px target_index={target_index}')
             return True
         return False
 
@@ -431,11 +431,32 @@ class RingPlaceGrabTest:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
         return slot_mm
 
-    def _target_xy(self, slot_mm):
+    def _target(self, slot_mm):
         for rid in (self.target_ring, 2):
             if rid in slot_mm:
-                return slot_mm[rid]
+                return rid, slot_mm[rid]
         return None, None
+
+    def _target_xy(self, slot_mm):
+        return self._target(slot_mm)[1]
+
+    def _place_offset_px(self, rid, result):
+        """目标环心相对死区中心的像素偏移；无像素数据时返回 None。"""
+        p = getattr(self, '_slot_px', {}).get(rid)
+        if p is None or getattr(self, 'detector', None) is None:
+            return None
+        d = self._dz_center_px(result)
+        if d is None:
+            d = (self.detector.center_x, self.detector.center_y)
+        return p[0] - d[0], p[1] - d[1]
+
+    def _object_offset_px(self, rid):
+        """目标环心相对图像中心的像素偏移；无像素数据时返回 None。"""
+        p = getattr(self, '_slot_px', {}).get(rid)
+        if p is None or getattr(self, 'detector', None) is None:
+            return None
+        return (p[0] - self.detector.center_x,
+                p[1] - self.detector.center_y)
 
     def _dz_center_px(self, result):
         """死区中心像素位置 (当前帧内圈半径估深度, 把 mm 反投影回像素)"""
@@ -475,14 +496,16 @@ class RingPlaceGrabTest:
             yaw_angle = 0.0
         valid = [r for r in (1, 2, 3) if r in slot_mm]
 
-        tx, ty = self._target_xy(slot_mm)
+        rid, target = self._target(slot_mm)
         sent = False
-        if tx is not None:
+        if target is not None:
+            tx, ty = target
             self.last_mm = (tx, ty)
-            # 发 (环心 - 死区中心): 下位机把 CIRCLE_CENTRE 坐标趋零,
-            # 环心才会停在死区中心。
-            sx = tx - self.dz_center[0]
-            sy = ty - self.dz_center[1]
+            # 直接发像素偏移: (环心 - 死区中心), 下位机把坐标趋零。
+            offset = self._place_offset_px(rid, result)
+            if offset is None:
+                offset = (tx - self.dz_center[0], ty - self.dz_center[1])
+            sx, sy = offset
             sent = self._send_circle_centre(
                 sx, sy, self.target_ring, yaw_angle,
                 detail=f'visible={valid} dz={self._dz_count}'
@@ -490,12 +513,12 @@ class RingPlaceGrabTest:
                        f'raw=({tx:.0f},{ty:.0f})')
             if self.target_ring in valid:
                 self._reason = (f'ring{self.target_ring} send '
-                                f'({sx:.1f},{sy:.1f})mm '
+                                f'({sx:.1f},{sy:.1f})px '
                                 f'dz={self._dz_count}/{self.dz_frames_required} '
                                 f'raw({tx:.0f},{ty:.0f})')
             else:
                 self._reason = (f'ring{self.target_ring} 缺失, 退回2号环 '
-                                f'({sx:.1f},{sy:.1f})mm')
+                                f'({sx:.1f},{sy:.1f})px')
         else:
             self._reason = f'waiting ring{self.target_ring} visible...'
 
@@ -548,15 +571,19 @@ class RingPlaceGrabTest:
             tx, ty = target
             # 检测物理环心坐标，不检测颜色；转盘索引仍由二维码映射确定。
             self.last_mm = (tx, ty)
+            offset = self._object_offset_px(self.target_ring)
+            if offset is None:
+                offset = (tx, ty)
+            sx, sy = offset
             target_color = getattr(self, 'ring_colors', {}).get(
                 self.target_ring, self.target_ring)
             target_index = (self.place_colors.index(target_color) + 1
                             if target_color in self.place_colors
                             else self.target_ring)
             self._reason = (f'ring{self.target_ring} grab '
-                            f'({tx:.1f},{ty:.1f})mm')
+                            f'({sx:.1f},{sy:.1f})px')
             target_sent = self._send_rawdata_grab(
-                self.target_ring, tx, ty, target_index=target_index)
+                self.target_ring, sx, sy, target_index=target_index)
 
         if not self._waiting_done and target_sent:
             # self._send_select_ring(self.target_ring)  # 0x42停用

@@ -72,11 +72,23 @@ class BridgeProtocol:
     def is_connected(self):
         return self.node._bridge_connected
 
+    @property
+    def is_car_reached(self):
+        return bool(getattr(self.node, '_car_reached', False))
+
+    @is_car_reached.setter
+    def is_car_reached(self, value):
+        self.node._car_reached = bool(value)
+
     def _send(self, command):
         if not self.is_connected:
             return False
         self.node.pub_serial_cmd.publish(String(data=command))
         return True
+
+    def car_move_rel(self, x_mm, y_mm, time_ds=30):
+        self.node._car_reached = False
+        return self._send(f'MOVE_REL {int(x_mm)} {int(y_mm)} {int(time_ds)}')
 
     def rawdata_send(self, x, y, target_index=0, yaw_angle=0.0):
         return self._send(f'RAWDATA {x} {y} {target_index} {yaw_angle}')

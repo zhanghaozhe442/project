@@ -332,23 +332,24 @@ class StackPlaceFlow:
             return
         self.point = point
         self.xyz = tuple(raw)
-        # Z只用于本地估深/有效性检查，线上第三字段是当前目标槽号。
-        payload = (int(round(self.xyz[0])), int(round(self.xyz[1])), self.slot)
+        # Z只用于本地估深/有效性检查，线上直接发送像素偏移；第三字段是槽号。
+        offset = material.get('px') or (self.xyz[0], self.xyz[1])
+        payload = (int(round(offset[0])), int(round(offset[1])), self.slot)
         try:
             sent = self.protocol.rawdata_send(*payload, yaw_angle=self.yaw_angle)
         except OSError:
             sent = False
         if not sent:
-            self._log_serial('TX_FAILED RAWDATA(0x33) x=%d y=%d mm target_index=%d yaw_angle=%sdeg' %
+            self._log_serial('TX_FAILED RAWDATA(0x33) x=%d y=%d px target_index=%d yaw_angle=%sdeg' %
                              (*payload, self.yaw_angle))
             self._wait_for_serial('RAWDATA write failed')
             return
         self.raw_count += 1
-        self._log_serial('TX RAWDATA(0x33) x=%d y=%d mm target_index=%d '
+        self._log_serial('TX RAWDATA(0x33) x=%d y=%d px target_index=%d '
                          'yaw_angle=%sdeg placement=%d color=%s(%d) slot=%d' %
                          (*payload, self.yaw_angle, self.placement, COLORS[self.color], self.color,
                           self.slot))
-        self.reason = 'RAWDATA XY=%s mm target_index=%d yaw=%.2fdeg; waiting 0x43' % (
+        self.reason = 'RAWDATA XY=%s px target_index=%d yaw=%.2fdeg; waiting 0x43' % (
             payload[:2], payload[2], self.yaw_angle)
         if waiting:
             return
@@ -378,7 +379,9 @@ def detect_candidates(detector, converter, frame, roi):
         # 原始检测框保持全图坐标；截断框仍作为同色候选，阻止错误消歧。
         valid = (rx < x1 < x2 < rx + rw - 1 and ry < y1 < y2 < ry + rh - 1)
         raw = detector.box_width_to_mm(box, converter) if valid else None
-        material = dict(item, cx=(x1 + x2) / 2, cy=(y1 + y2) / 2)
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        material = dict(item, cx=cx, cy=cy,
+                        px=(cx - detector.center_x, cy - detector.center_y))
         candidates.append((material, raw))
     return materials, candidates
 
