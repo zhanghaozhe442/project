@@ -72,6 +72,7 @@ from agv_vision.material_detector import COLOR_NAMES
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.task_code import parse_task_code, turntable_task_slots
 
 from material_serial import (
     open_camera,
@@ -160,8 +161,9 @@ def parse_args(argv):
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
     p.add_argument('--task', default=None,
-                   help='任务码, 决定 颜色->环位 映射, 如 "123+321" 或 '
-                        '"452+321+254+312" (前一组颜色, 后一组环位)')
+                   help='四组比赛任务码；两组只用于独立调试的颜色+车槽映射')
+    p.add_argument('--batch', type=int, choices=(1, 2), default=1,
+                   help='四组任务码选择批次；车槽按该批颜色顺序编号1/2/3')
     p.add_argument('--target-xy', type=float, nargs=2, default=[-2.0, -50.0],
                    metavar=('X', 'Y'),
                    help='预设抓取点 mm (默认 -2 -50, 相机主点为原点)')
@@ -189,7 +191,13 @@ def parse_args(argv):
     if args.min_area is None:
         args.min_area = 200 if args.res == 320 else 800
     args.order = parse_order(args.order)
-    args.task_map = parse_task(args.task)
+    args.task_map = parse_task(args.task, batch=args.batch)
+    if args.task is not None:
+        if args.task_map is None:
+            p.error('--task 必须是有效四组比赛码或两组独立调试槽位表')
+        parsed_task = parse_task_code(args.task)
+        if parsed_task is not None and args.order is None:
+            args.order = list(parsed_task[f'batch{args.batch}_colors'])
     args.smooth_alpha = check_smooth_alpha(args.smooth_alpha)
     return args
 
@@ -228,39 +236,15 @@ def check_smooth_alpha(alpha):
     return alpha
 
 
-def parse_task(task_str):
-    """解析 --task 任务码为 {颜色编号: 环位} 映射
-
-    支持 "123+321" (2组) 或 "452+321+254+312" (4组, 同二维码格式):
-    每组三位数字, 颜色组在前、环位组在后。颜色 1-6, 环位 1-3。
-    非法输入返回 None。
-    """
-    if not task_str:
+def parse_task(task_str, batch=1):
+    """比赛四组码：车槽按所选批次颜色顺序；两组码：独立调试的显式车槽。"""
+    if task_str is None:
         return None
-    cleaned = ''.join(c for c in str(task_str) if c.isdigit() or c == '+')
-    parts = [p for p in cleaned.split('+') if p]
-    if len(parts) == 2:
-        pairs = [(parts[0], parts[1])]
-    elif len(parts) == 4:
-        pairs = [(parts[0], parts[1]), (parts[2], parts[3])]
+    mapping = turntable_task_slots(task_str, batch)
+    if mapping is None:
+        print(f'⚠️  --task 格式或规则错误: "{task_str}"')
     else:
-        print(f'⚠️  --task 格式错误: "{task_str}" (需2组或4组数字)')
-        return None
-
-    mapping = {}
-    for colors, rings in pairs:
-        for c, r in zip(colors[:3], rings[:3]):
-            ci, ri = int(c), int(r)
-            if ci in COLOR_NAMES and 1 <= ri <= 3:
-                mapping.setdefault(ci, ri)
-            else:
-                print(f'⚠️  --task 忽略无效项: 颜色{ci} 环位{ri}')
-    if not mapping:
-        print(f'⚠️  --task 未解析出有效映射: "{task_str}"')
-        return None
-    print('✅ 任务映射 (颜色->环位): '
-          + ', '.join(f'{COLOR_NAMES[c]}({c})->{r}'
-                      for c, r in mapping.items()))
+        print('✅ 任务映射 (颜色->车上槽位): ' + str(mapping))
     return mapping
 
 

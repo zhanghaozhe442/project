@@ -219,7 +219,8 @@ class RingYawProtocolTest(unittest.TestCase):
         flow.target_ring = 1
         flow.step_place({}, {})
         flow.step_place({}, {2: (80., 90.)})
-        self.assertEqual([f[1] for f in self.frames(flow.stm32)], [0x31])
+        # 1号环缺失时不能用2号坐标并携带1号环标签发送。
+        self.assertEqual(self.frames(flow.stm32), [])
         self.assertFalse(flow._waiting_done)
         self.assertIsNone(flow._send_t0)
 

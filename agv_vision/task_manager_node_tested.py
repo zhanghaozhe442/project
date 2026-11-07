@@ -2,7 +2,7 @@
 """完整任务状态机；可从当前目录直接 python3 task_manager_node_tested.py 运行。
 
 原料区: merge_turntable_loop_seq.MergeTurntableLoop
-粗加工: test_ring_place_grab.RingPlaceGrabTest (按二维码顺序放置、同序抓回)
+粗加工: test_ring_place_grab.RingPlaceGrabTest (物理环1→2→3放置对应物料，按任务颜色顺序抓回)
 暂存区第一轮: test_ring_place.RingPlaceTest (二维码颜色/环位映射)
 暂存区第二轮: test_stack_place.StackPlaceTask
 
@@ -26,7 +26,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 from cv_bridge import CvBridge
-from agv_interfaces.msg import QRResult
+# from agv_interfaces.msg import QRResult  # 二维码识别暂时停用
 from agv_vision.qr_detector import QRDetector
 
 STATE_IDLE = 'idle'
@@ -99,8 +99,9 @@ class BridgeProtocol:
     def select_ring(self, ring_pos):
         return self._send(f'SELECT_RING {ring_pos}')
 
-    def crane_execute(self, action):
-        return self._send(f'CRANE_EXECUTE {action}')
+    def crane_execute(self, action, slot=0):
+        suffix = f' {slot}' if slot else ''
+        return self._send(f'CRANE_EXECUTE {action}{suffix}')
 
     def connect(self):
         self.node.pub_serial_cmd.publish(String(data='CONNECT'))
@@ -128,6 +129,8 @@ class TaskManagerNode(Node):
             'tested_scripts_dir': '', 'tested_action_timeout_sec': 0.0,
             'tested_stack_roi': [0, 0, 640, 480], 'nav_timeout_sec': 30.0,
             'qr_search_step_mm': 50, 'qr_search_max': 10,
+            # 二维码识别暂时停用；无二维码时直接使用该固定任务码。
+            'task_code': '452+321+254+312',
         }
         for name, default in defaults.items():
             self.declare_parameter(name, default)
@@ -136,6 +139,7 @@ class TaskManagerNode(Node):
         self.nav_timeout = self.get_parameter('nav_timeout_sec').value
         self.qr_search_step = self.get_parameter('qr_search_step_mm').value
         self.qr_search_max = self.get_parameter('qr_search_max').value
+        self.task_code = self.get_parameter('task_code').value
         self.nav_targets = {}
         for zone, name in enumerate(('start_point', 'qr_board', 'material_area', 'process_area', 'repository')):
             self.declare_parameter('nav_' + name, [0, 0, 50])
@@ -158,16 +162,17 @@ class TaskManagerNode(Node):
         self.pub_status = self.create_publisher(String, '/task/status', 10)
         self.pub_serial_cmd = self.create_publisher(String, '/serial_bridge/cmd', 10)
         self.pub_processed = self.create_publisher(Image, '/material_detect/processed_image', 10)
-        self.pub_qr_trigger = self.create_publisher(Bool, '/qr_scan/trigger', 10)
+        # 二维码识别暂时停用；恢复时取消注释。
+        # self.pub_qr_trigger = self.create_publisher(Bool, '/qr_scan/trigger', 10)
         self.flow_log = FlowLog(self.create_publisher(String, '/task/serial_log', 10))
         self.protocol = BridgeProtocol(self)
         self.sub_image = self.create_subscription(Image, '/camera/image_raw', self.image_callback, 10)
-        self.sub_qr = self.create_subscription(QRResult, '/qr_scan/result', self.qr_result_callback, 10)
+        # self.sub_qr = self.create_subscription(QRResult, '/qr_scan/result', self.qr_result_callback, 10)
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
         self.timer = self.create_timer(1.0 / 30.0, self.state_machine_tick)
-        self.get_logger().info('完整任务状态机启动；等待串口桥、相机和二维码节点，按二维码执行两轮任务')
+        self.get_logger().info('完整任务状态机启动；二维码识别已停用，使用固定任务码执行两轮任务')
 
     def _bridge_status_callback(self, msg):
         connected = msg.data.strip() == 'connected'
@@ -197,30 +202,37 @@ class TaskManagerNode(Node):
         if self.protocol.on_rx_data is not None:
             self.protocol.on_rx_data('crane_done', bytes.fromhex('43 ff ff 43'))
 
-    def qr_result_callback(self, msg):
-        if self.state != STATE_GOTO_QR or not msg.detected:
-            return
-        parsed = QRDetector.parse_qr_data(msg.data)
-        if not parsed or not parsed.get('parse_ok'):
-            self._publish_status('qr_parse_failed:' + msg.data)
-            return
-        if (any(sorted(parsed[key]) != [1, 2, 3]
-                for key in ('batch1_positions', 'batch2_positions'))
-                or len(set(parsed['batch1_colors'])) != 3
-                or sorted(parsed['batch1_colors']) != sorted(parsed['batch2_colors'])):
-            self._publish_status('qr_rejected: need 3 unique colors, matching batches, ring positions 1/2/3')
-            return
-        for name in ('batch1_colors', 'batch1_positions', 'batch2_colors', 'batch2_positions'):
+    def _apply_task_code(self, data):
+        """解析并应用任务码（当前无二维码，使用 task_code 参数作为固定任务码）。"""
+        parsed = QRDetector.parse_qr_data(data)
+        if parsed is None:
+            self._publish_status('task_parse_failed: need exactly 4 groups of 3 ASCII digits: ' + str(data))
+            return False
+        if not parsed['parse_ok']:
+            self._publish_status('task_rejected: ' + parsed['error'])
+            return False
+        for name in ('batch1_colors', 'batch1_positions',
+                     'batch2_colors', 'batch2_positions'):
             setattr(self, name, list(parsed[name]))
         self.current_batch = 1
-        self._qr_search_moving, self._qr_search_count = False, 0
-        self.color_to_ring = dict(zip(self.batch1_colors, self.batch1_positions))
+        self.color_to_ring = dict(zip(self.batch1_colors,
+                                      self.batch1_positions))
         self._first_round_colors, self._slot_colors = [], []
-        for _ in range(10):
-            self.pub_serial_cmd.publish(String(data='QRCODE ' + msg.data))
-        self.get_logger().info(f'任务码: {msg.data}; 开始第一批')
-        self._send_navigate(2)
-        self.state = STATE_GOTO_MATERIAL
+        return True
+
+    # 二维码识别暂时停用（目前没有二维码）；恢复时取消下面整个方法、
+    # __init__ 中的 sub_qr/pub_qr_trigger，以及 _handle_goto_qr 中的扫码逻辑。
+    # def qr_result_callback(self, msg):
+    #     if self.state != STATE_GOTO_QR or not msg.detected:
+    #         return
+    #     if not self._apply_task_code(msg.data):
+    #         return
+    #     self._qr_search_moving, self._qr_search_count = False, 0
+    #     for _ in range(10):
+    #         self.pub_serial_cmd.publish(String(data='QRCODE ' + msg.data))
+    #     self.get_logger().info(f'任务码: {msg.data}; 开始第一批')
+    #     self._send_navigate(2)
+    #     self.state = STATE_GOTO_MATERIAL
 
     def _request_connection(self):
         now = time.monotonic()
@@ -237,14 +249,16 @@ class TaskManagerNode(Node):
         if stage == 'turntable':
             args = tt.parse_args([])
             args.order = list(colors)
-            # 车上槽号是装盘序号，不是二维码指定的场地目标环号。
-            # 把第1/2/3个任务色装入车上槽1/2/3，供下位机同序放置。
-            args.task_map = {color: slot for slot, color in enumerate(colors, 1)}
+            # 按任务颜色顺序抓取，预装到对应物理环号的车槽，供1→2→3放置。
+            args.task_map = dict(zip(colors, positions))
             args.model = model
             self.flow = tt.MergeTurntableLoop(args, self.flow_log, protocol=self.protocol)
         elif stage == 'process':
-            args = proc.parse_args(['--colors', *map(str, colors),
-                                    '--positions', *map(str, positions)])
+            # 调试：物理环1→2→3放置，保留任务码指定的物料对应关系。
+            ring_colors = dict(zip(positions, colors))
+            args = proc.parse_args(['--colors', *map(str, (ring_colors[r] for r in (1, 2, 3))),
+                                    '--positions', '1', '2', '3',
+                                    '--grab-colors', *map(str, colors)])
             args.model, args.timeout = model, timeout
             self.flow = proc.RingPlaceGrabTest(args, self.flow_log, protocol=self.protocol)
         elif stage == 'repository':
@@ -271,9 +285,9 @@ class TaskManagerNode(Node):
     def _finish_stage(self):
         stage = self.stage
         if stage == 'turntable':
-            self._slot_colors = list(self.flow.order)
+            self._slot_colors = sorted(self.flow.order, key=self.flow.color_to_ring.__getitem__)
         elif stage == 'process':
-            self._slot_colors = list(self.flow.place_colors)
+            self._slot_colors = list(self.flow.grab_colors)
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)
             self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
@@ -398,73 +412,97 @@ class TaskManagerNode(Node):
         self._qr_search_moving = False
         self.state = STATE_GOTO_QR
 
-    def _trigger_qr_scan(self):
-        """触发一次扫码并记录时间"""
-        msg = Bool()
-        msg.data = True
-        self.pub_qr_trigger.publish(msg)
-        self._qr_scan_trigger_time = time.time()
+    # 二维码识别暂时停用（目前没有二维码）；恢复时取消注释。
+    # def _trigger_qr_scan(self):
+    #     """触发一次扫码并记录时间"""
+    #     msg = Bool()
+    #     msg.data = True
+    #     self.pub_qr_trigger.publish(msg)
+    #     self._qr_scan_trigger_time = time.time()
 
     def _handle_goto_qr(self):
-        """导航到二维码板, 到达后触发扫码; 扫不到则向前爬步搜索"""
+        """导航到二维码板, 到达后直接前往下一位置（二维码识别暂时停用）"""
         if not self._goto_qr_nav_sent:
             self._send_navigate(1)
             self._goto_qr_nav_sent = True
 
-        arrived = self._check_nav_arrived()
-
-        if not arrived:
+        if not self._check_nav_arrived():
             self._publish_status('goto_qr: navigating to QR board...')
             return
 
-        # 首次到达 → 触发扫码
-        if not self._qr_trigger_sent:
-            self._qr_trigger_sent = True
-            self._trigger_qr_scan()
-            self.get_logger().info('到达二维码板位置, 已触发扫码, 等待结果...')
-            self._publish_status('goto_qr: arrived, scanning QR code...')
-            return
-
-        # 搜索前进中 → 等车停稳后重新触发扫码
-        if self._qr_search_moving:
-            if self._car_reached:
-                self._qr_search_moving = False
-                self._car_reached = False
-                self._trigger_qr_scan()
-                self.get_logger().info(
-                    f'搜索前进到位, 重新扫码 '
-                    f'({self._qr_search_count}/{self.qr_search_max})'
-                )
+        # 二维码识别暂时停用：到达二维码区后不再扫码，直接使用固定任务码。
+        # 恢复时取消下面注释，并注释掉 _apply_task_code 的固定任务码分支。
+        # if not self._qr_trigger_sent:
+        #     self._qr_trigger_sent = True
+        #     self._trigger_qr_scan()
+        #     self.get_logger().info('到达二维码板位置, 已触发扫码, 等待结果...')
+        #     self._publish_status('goto_qr: arrived, scanning QR code...')
+        #     return
+        if not self.batch1_colors:
+            if not self._apply_task_code(self.task_code):
                 self._publish_status(
-                    f'goto_qr: re-scan after search '
-                    f'{self._qr_search_count}/{self.qr_search_max}'
-                )
-            return
-
-        # 等待扫码结果, 超时则向前爬一步
-        elapsed = time.time() - self._qr_scan_trigger_time
-        if elapsed > 6.0:
-            if self._qr_search_count >= self.qr_search_max:
-                self.get_logger().error(
-                    f'二维码搜索{self.qr_search_max}次仍未扫到, 放弃'
-                )
-                self._publish_status('goto_qr: QR search exhausted!')
+                    'goto_qr: no QR, invalid fixed task_code: ' + str(self.task_code))
                 return
-
-            self._qr_search_count += 1
-            cmd = String()
-            cmd.data = f'MOVE_REL {self.qr_search_step} 0 30'
-            self.pub_serial_cmd.publish(cmd)
-            self._car_reached = False
-            self._qr_search_moving = True
             self.get_logger().info(
-                f'扫码超时, 向前搜索 {self.qr_search_step}mm '
-                f'({self._qr_search_count}/{self.qr_search_max})'
-            )
-            self._publish_status(
-                f'goto_qr: searching forward '
-                f'{self._qr_search_count}/{self.qr_search_max}'
-            )
+                f'二维码识别已停用, 使用固定任务码: {self.task_code}')
+        self._publish_status('goto_qr: arrived, skip QR, navigating to next position')
+        self._send_navigate(2)
+        self.state = STATE_GOTO_MATERIAL
+
+    # 二维码识别旧逻辑（暂时停用，恢复时取消注释，并恢复
+    # __init__ 中的 sub_qr/pub_qr_trigger 与 qr_result_callback）：
+    #     if not arrived:
+    #         self._publish_status('goto_qr: navigating to QR board...')
+    #         return
+    #
+    #     # 首次到达 → 触发扫码
+    #     if not self._qr_trigger_sent:
+    #         self._qr_trigger_sent = True
+    #         self._trigger_qr_scan()
+    #         self.get_logger().info('到达二维码板位置, 已触发扫码, 等待结果...')
+    #         self._publish_status('goto_qr: arrived, scanning QR code...')
+    #         return
+    #
+    #     # 搜索前进中 → 等车停稳后重新触发扫码
+    #     if self._qr_search_moving:
+    #         if self._car_reached:
+    #             self._qr_search_moving = False
+    #             self._car_reached = False
+    #             self._trigger_qr_scan()
+    #             self.get_logger().info(
+    #                 f'搜索前进到位, 重新扫码 '
+    #                 f'({self._qr_search_count}/{self.qr_search_max})'
+    #             )
+    #             self._publish_status(
+    #                 f'goto_qr: re-scan after search '
+    #                 f'{self._qr_search_count}/{self.qr_search_max}'
+    #             )
+    #         return
+    #
+    #     # 等待扫码结果, 超时则向前爬一步
+    #     elapsed = time.time() - self._qr_scan_trigger_time
+    #     if elapsed > 6.0:
+    #         if self._qr_search_count >= self.qr_search_max:
+    #             self.get_logger().error(
+    #                 f'二维码搜索{self.qr_search_max}次仍未扫到, 放弃'
+    #             )
+    #             self._publish_status('goto_qr: QR search exhausted!')
+    #             return
+    #
+    #         self._qr_search_count += 1
+    #         cmd = String()
+    #         cmd.data = f'MOVE_REL {self.qr_search_step} 0 30'
+    #         self.pub_serial_cmd.publish(cmd)
+    #         self._car_reached = False
+    #         self._qr_search_moving = True
+    #         self.get_logger().info(
+    #             f'扫码超时, 向前搜索 {self.qr_search_step}mm '
+    #             f'({self._qr_search_count}/{self.qr_search_max})'
+    #         )
+    #         self._publish_status(
+    #             f'goto_qr: searching forward '
+    #             f'{self._qr_search_count}/{self.qr_search_max}'
+    #         )
 
     def _state_all_done(self):
         """全部完成"""

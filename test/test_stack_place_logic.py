@@ -178,7 +178,7 @@ class StackPlaceLogicTest(unittest.TestCase):
         for log, frame in zip(logs, frames):
             self.assertEqual(len(frame), 14)
             x, y, target, yaw = struct.unpack('<hhHf', frame[2:-2])
-            self.assertIn('TX RAWDATA(0x33) x=%d y=%d px target_index=%d' %
+            self.assertIn('TX RAWDATA(0x33) x=%d y=%d mm target_index=%d' %
                           (x, y, target), log)
             self.assertIn('yaw_angle=%sdeg' % yaw, log)
             self.assertIn('placement=1 color=red(1) slot=2', log)

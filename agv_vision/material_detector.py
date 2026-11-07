@@ -41,8 +41,7 @@ class MaterialSlotTracker:
     - 1号消失 → 剩余物块仍为 2,3; 3号消失 → 剩余为 1,2
     - 消失后重现 → 恢复原编号
     - 同时检测到 max_id 个物块时, 强制从左到右分配为 1,2,3
-    - 可见槽位ID必须从左到右递增: 如从左到右为 2,1 时强制输出为 1,2
-    - 可见为两环且ID为 1,3 时, 强制改为 1,2
+    - 遮挡后保留物理ID，不按当前可见数量压缩或重排编号
     """
 
     def __init__(self, max_id=3, match_dist=90.0,
@@ -73,7 +72,7 @@ class MaterialSlotTracker:
         n_det = len(dets)
         n_act = len(self.active)
 
-        # ---- 1) 最近邻匹配 (全局最优) ----
+        # ---- 1) 按距离排序的最近邻匹配 ----
         matched_det = [-1] * n_det
         matched_act = [False] * n_act
 
@@ -124,6 +123,8 @@ class MaterialSlotTracker:
                 best_ghost = None
                 best_dist = None
                 for g in self.ghosts:
+                    if g['id'] in used:
+                        continue
                     gd = math.hypot(g['x'] - d[0], g['y'] - d[1])
                     if gd < self.match_dist and (best_dist is None or gd < best_dist):
                         best_dist = gd
@@ -136,7 +137,9 @@ class MaterialSlotTracker:
                     continue
 
                 # 3b) 全新物块 -> 分配最小的空闲ID
-                free_ids = [i for i in range(1, self.max_id + 1) if i not in used]
+                reserved = {g['id'] for g in self.ghosts}
+                free_ids = [i for i in range(1, self.max_id + 1)
+                            if i not in used and i not in reserved]
                 if free_ids:
                     new_id = min(free_ids)
                     new_active.append({'id': new_id, 'x': d[0],
@@ -153,21 +156,6 @@ class MaterialSlotTracker:
             # 三个物块都出现, 不再需要幽灵记忆
             self.ghosts = []
 
-        # ---- 3.7) 顺序修正: 可见轨迹ID从左到右必须递增 ----
-        # 匹配错位导致从左到右为 2,1 (或 3,1 / 3,2 等) 时,
-        # 按x排序强制把升序ID重新分配给可见轨迹, 输出恢复 1,2
-        new_active.sort(key=lambda t: t['x'])
-        visible_ids = sorted(t['id'] for t in new_active)
-        if visible_ids != [t['id'] for t in new_active]:
-            for t, new_id in zip(new_active, visible_ids):
-                t['id'] = new_id
-
-        # ---- 3.8) 两环可见且为 1,3 时, 强制改为 1,2 ----
-        # (3.7 已保证 new_active 按x从左到右排序, 直接左1右2)
-        if len(new_active) == 2 and visible_ids == [1, 3]:
-            for t, new_id in zip(new_active, (1, 2)):
-                t['id'] = new_id
-
         # ---- 4) 幽灵老化, 超时释放 ----
         kept_ghosts = []
         for g in self.ghosts:
@@ -179,7 +167,7 @@ class MaterialSlotTracker:
         self.active = new_active
 
         # ---- 把 slot_id 写回物块 dict (每个轨迹只匹配一次) ----
-        remaining = list(self.active)
+        remaining = [t for t in self.active if t['missed'] == 0]
         result = []
         for m in materials:
             best_i = None
@@ -189,7 +177,7 @@ class MaterialSlotTracker:
                 if d < best_d:
                     best_d = d
                     best_i = i
-            if best_i is None:
+            if best_i is None or best_d >= self.match_dist:
                 continue
             t = remaining.pop(best_i)
             m2 = dict(m)
@@ -199,11 +187,11 @@ class MaterialSlotTracker:
 
     def get_visible_slots(self):
         """返回当前可见的槽位列表 (升序)"""
-        return sorted({t['id'] for t in self.active})
+        return sorted({t['id'] for t in self.active if t['missed'] == 0})
 
     def get_missing_slots(self):
         """返回当前缺失的槽位列表 (如 1号消失返回 [1])"""
-        visible = {t['id'] for t in self.active}
+        visible = set(self.get_visible_slots())
         return [i for i in range(1, self.max_id + 1) if i not in visible]
 
 

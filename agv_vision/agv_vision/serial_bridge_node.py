@@ -10,6 +10,12 @@
 CIRCLE_CENTRE由task_manager在微调阶段显式发送，本节点不自动发送。
 """
 
+import sys
+from pathlib import Path
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String, Bool
@@ -75,22 +81,34 @@ class SerialBridgeNode(Node):
         通用指令接口 - 通过字符串发送各种指令
 
         格式:
-          "MOVE_ABS x y time" - 绝对移动
+          "MOVE_ABS zone_id" - 导航到区域0..4，载荷其余五字节补0
           "MOVE_REL x y time" - 相对移动
           "ROTATE angle speed" - 旋转
-          "SERVO id angle" - 舵机
           "LED on/off" - LED
           "CLEAR_GYRO" - 清除陀螺仪
           "POS_CALI enable direction" - 位置校准
           "RAWDATA x y [target_index [yaw]]" - 平面坐标/转盘索引，未配置填0
+          "CRANE_EXECUTE action [slot]" - 抓取/放置及可选车上槽号
           "CONNECT" / "DISCONNECT" - 串口连接
-          "CIRCLE_CENTRE ox oy" - 圆心偏移(mm), 微调时由task_manager显式发送
+          "CIRCLE_CENTRE ox oy [ring_id [yaw]]" - 偏移mm、物理环号、偏航角度
         """
         parts = msg.data.strip().split()
         if not parts:
             return
 
         cmd = parts[0].upper()
+        expected = {
+            'MOVE_ABS': (2,), 'MOVE_REL': (4,), 'ROTATE': (3,),
+            'SELECT_RING': (2,), 'LED': (1, 2), 'CLEAR_GYRO': (1,),
+            'POS_CALI': (3,), 'CIRCLE_CENTRE': (3, 4, 5), 'RAWDATA': (3, 4, 5),
+            'CRANE_EXECUTE': (2, 3), 'QRCODE': (2,), 'CONNECT': (1,), 'DISCONNECT': (1,),
+        }
+        if cmd not in expected:
+            self.get_logger().warn(f'未知指令: {msg.data}')
+            return
+        if len(parts) not in expected[cmd]:
+            self.get_logger().error(f'指令参数数量错误: {msg.data}')
+            return
 
         try:
             if cmd == 'MOVE_ABS' and len(parts) >= 2:
@@ -119,6 +137,8 @@ class SerialBridgeNode(Node):
                 self.get_logger().info(f'选择环位: {ring_pos}')
 
             elif cmd == 'LED':
+                if len(parts) > 1 and parts[1].lower() not in ('on', 'off'):
+                    raise ValueError('LED expects on/off')
                 state = parts[1].lower() == 'on' if len(parts) > 1 else True
                 self.stm32.led_control(state)
 
@@ -127,6 +147,8 @@ class SerialBridgeNode(Node):
                 self.get_logger().info('清除陀螺仪误差')
 
             elif cmd == 'POS_CALI' and len(parts) >= 3:
+                if parts[1].lower() not in ('true', 'false'):
+                    raise ValueError('POS_CALI expects true/false')
                 enable = parts[1].lower() == 'true'
                 direction = int(parts[2])
                 self.stm32.start_pos_cali(enable, direction)
@@ -150,12 +172,12 @@ class SerialBridgeNode(Node):
 
             elif cmd == 'CRANE_EXECUTE' and len(parts) >= 2:
                 action = int(parts[1])
-                self.stm32.crane_execute(action)
+                slot = int(parts[2]) if len(parts) == 3 else 0
+                self.stm32.crane_execute(action, slot=slot)
                 self.get_logger().info(f'触发塔吊动作: {"放置" if action == 0 else "抓取"}')
 
             elif cmd == 'QRCODE' and len(parts) >= 2:
-                # 提取 "QRCODE " 后面的全部内容
-                qr_text = msg.data[7:].strip()
+                qr_text = parts[1]
                 self.stm32.send_qrcode(qr_text)
                 self.get_logger().info(f'发送二维码任务码: {qr_text}')
 
@@ -169,7 +191,7 @@ class SerialBridgeNode(Node):
             else:
                 self.get_logger().warn(f'未知指令: {msg.data}')
 
-        except (ValueError, IndexError) as e:
+        except (ValueError, IndexError, OverflowError) as e:
             self.get_logger().error(f'指令解析错误: {e}, 原始: {msg.data}')
 
     def status_timer_callback(self):
@@ -214,7 +236,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

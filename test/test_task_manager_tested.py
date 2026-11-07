@@ -89,7 +89,7 @@ class TestedTaskManagerTest(unittest.TestCase):
         flow = n.flow
         colors, positions = n._get_batch_data()
         self.assertEqual(flow.order, colors)
-        self.assertEqual(flow.color_to_ring, {c: i for i, c in enumerate(colors, 1)})
+        self.assertEqual(flow.color_to_ring, dict(zip(colors, positions)))
         flow.tt = Mock(update=Mock(return_value=True))
         flow.detector.detect_all.return_value = [
             {'color_id': colors[0], 'cx': 80, 'cy': 100, 'box': (1, 1, 30, 30)}]
@@ -99,14 +99,20 @@ class TestedTaskManagerTest(unittest.TestCase):
         for slot, color in enumerate(colors, 1):
             flow.detector.detect_all.return_value = [
                 {'color_id': color, 'cx': 80, 'cy': 100, 'box': (1, 1, 30, 30)}]
+            if flow.phase == self.modules[0].PHASE_WAIT:
+                self.frame()  # WAIT -> TUNE
             self.frame()  # TUNE -> SETTLE
-            self.frame()  # SELECT_RING -> CRANE
-            self.assertIn(f'SELECT_RING {slot}', self.commands())
+            self.frame()  # SETTLE -> CRANE (0x42停用)
+            self.assertFalse(any(
+                c.startswith('SELECT_RING') for c in self.commands()))
             raw = next(c for c in reversed(self.commands()) if c.startswith('RAWDATA '))
-            self.assertEqual(int(raw.split()[3]), slot)
+            self.assertEqual(int(raw.split()[3]), positions[slot - 1])
+            self.frame()  # CRANE_WAIT 继续发 RAWDATA
+            self.assertTrue(self.commands()[-1].startswith('RAWDATA '))
             self.feedback()
         self.frame()
         self.assertIsNone(n.flow)
+        self.assertEqual(n._slot_colors, [colors[positions.index(r)] for r in (1, 2, 3)])
         self.assertEqual(n._send_navigate.call_args.args, (3,))
 
     def run_process(self):
@@ -114,20 +120,22 @@ class TestedTaskManagerTest(unittest.TestCase):
         n.state_machine_tick()
         flow = n.flow
         colors, positions = n._get_batch_data()
-        self.assertEqual(flow.place_order, tuple(positions))
-        self.assertEqual(flow.grab_order, (1, 2, 3))
+        self.assertEqual(flow.place_order, (1, 2, 3))
+        self.assertEqual(flow.grab_order, tuple(positions))
         ring_colors = dict(zip(positions, colors))
-        expected_grab_colors = [ring_colors[r] for r in (1, 2, 3)]
+        expected_grab_colors = list(colors)
         self.assertEqual(flow.grab_colors, expected_grab_colors)
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (12., -50.) for r in positions})
-        for ring in positions:
+        for ring in (1, 2, 3):
             self.assertEqual(flow.target_ring, ring)
             self.frame()
-            self.assertTrue(self.commands()[-1].startswith('CIRCLE_CENTRE '))
+            command = self.commands()[-1].split()
+            self.assertEqual(command[0], 'CIRCLE_CENTRE')
+            self.assertEqual(int(command[3]), ring)
             self.feedback()
             self.frame()
-        for ring in (1, 2, 3):
+        for ring in positions:
             color = ring_colors[ring]
             target_index = colors.index(color) + 1
             self.assertEqual(flow.target_ring, ring)
@@ -142,8 +150,8 @@ class TestedTaskManagerTest(unittest.TestCase):
 
     def test_full_two_batch_route_and_color_mapping(self):
         self.node.state = manager.STATE_GOTO_QR
-        self.node.qr_result_callback(SimpleNamespace(detected=True, data='452+321+254+312'))
-        self.node._send_navigate.assert_called_once_with(2)
+        self.assertTrue(self.node._apply_task_code('452+321+254+312'))
+        self.node.state = manager.STATE_GOTO_MATERIAL
         self.node._send_navigate.reset_mock()
         self.run_turntable()
         self.run_process()
@@ -269,9 +277,23 @@ class TestedTaskManagerTest(unittest.TestCase):
 
     def test_invalid_task_does_not_start_navigation(self):
         self.node.state = manager.STATE_GOTO_QR
-        self.node.qr_result_callback(SimpleNamespace(detected=True, data='452+331+254+312'))
+        self.assertFalse(self.node._apply_task_code('452+331+254+312'))
         self.node._send_navigate.assert_not_called()
-        self.assertTrue(self.node._publish_status.call_args.args[0].startswith('qr_rejected'))
+        self.assertTrue(self.node._publish_status.call_args.args[0].startswith('task_rejected'))
+
+    def test_goto_qr_navigates_to_next_position_without_scan(self):
+        n = self.node
+        n.state = manager.STATE_GOTO_QR
+        n._goto_qr_nav_sent = False
+        n._send_navigate.reset_mock()
+        n._check_nav_arrived = Mock(return_value=False)
+        self.frame()
+        n._send_navigate.assert_called_once_with(1)
+        n._check_nav_arrived.return_value = True
+        self.frame()
+        n._send_navigate.assert_called_with(2)
+        self.assertEqual(n.state, manager.STATE_GOTO_MATERIAL)
+        self.assertEqual(n.batch1_colors, [4, 5, 2])
 
     def test_grab_sender_uses_color_turntable_index_and_ignores_optional_local_depth(self):
         flow = self.start('process')
@@ -280,43 +302,38 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertEqual(self.commands(),
                          ['RAWDATA 12 -50 1 0.0', 'RAWDATA 12 -50 3 0.0'])
 
-    def test_turntable_always_sends_bottom_most_detection_regardless_of_target(self):
+    def test_turntable_uses_fixed_yolo_roi(self):
+        flow = self.start('turntable')
+        self.assertEqual(flow.detect_roi, [0, 48, 320, 192])
+        self.assertEqual(flow.tt.roi, [0, 48, 320, 192])
+
+    def test_turntable_sends_task_target_color_not_other_blocks(self):
         n = self.node
         flow = self.start('turntable')
         flow.tt = Mock(update=Mock(return_value=True))
-        flow.detector.center_x, flow.detector.center_y = 160, 120
         flow.detector.box_width_to_mm.return_value = (0., 0., 200.)
         flow.dz_frames_required = 10
-        upper = {'color_id': n.batch1_colors[0], 'cx': 80, 'cy': 40,
+        target = {'color_id': n.batch1_colors[0], 'cx': 80, 'cy': 40,
+                  'box': (1, 1, 30, 30)}
+        other = {'color_id': n.batch1_colors[2], 'cx': 90, 'cy': 190,
                  'box': (1, 1, 30, 30)}
-        lower = {'color_id': n.batch1_colors[2], 'cx': 90, 'cy': 190,
-                 'box': (1, 1, 30, 30)}
-        flow.detector.detect_all.return_value = [upper, lower]
+        flow.detector.detect_all.return_value = [target, other]
         self.frame()  # WAIT -> TUNE
         self.frame()  # TUNE 发送 RAWDATA
         raw = [c for c in self.commands() if c.startswith('RAWDATA ')][-1]
-        self.assertEqual(raw, 'RAWDATA -70 70 3 0.0')
+        self.assertEqual(raw, 'RAWDATA 0 0 3 0.0')
 
-    def test_turntable_searches_forward_5cm_when_no_block_visible(self):
-        n = self.node
+    def test_turntable_waits_without_moving_when_no_block_visible(self):
         flow = self.start('turntable')
+        self.assertEqual(flow.tt.stable_frames_required, 3)
+        self.assertEqual(flow.tt.settle_delay, 0.0)
         flow.tt = Mock(update=Mock(return_value=True))
         flow.detector.detect_all.return_value = []
-        flow.args.search_lost_frames = 1
-        flow.args.search_max = 2
-        flow.args.search_timeout_sec = 0
-        self.frame()
-        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 1)
-        self.frame()
-        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 1)
-        n._car_reached = True
-        self.frame()
-        self.frame()
-        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 2)
-        n._car_reached = True
-        self.frame()
-        self.frame()
-        self.assertEqual(self.commands().count('MOVE_REL 50 0 30'), 2)
+        for _ in range(10):
+            self.frame()
+        self.assertFalse(any(
+            c.startswith('MOVE_REL') for c in self.commands()))
+        self.assertEqual(flow.phase, self.modules[0].PHASE_WAIT)
 
     def test_direct_execution_from_package_directory_loads_outer_package(self):
         package = Path(manager.__file__).resolve().parent

@@ -1,0 +1,165 @@
+# 手动按键推进版任务状态机 (task_manager_node_manual)
+
+## 1. 背景与用途
+单片机当前暂不接收和发送导航信息（无自主寻路、无法发送 `car_reached` 到位信号）。
+本版本基于 `task_manager_node_tested.py`，将**地点与地点之间的推进改为手动确认（按键/话题）**：
+- 车辆由人工推到位或手动遥控到位后，在运行终端按一下按键，即可推进状态机开始该区域的视觉识别和机械臂作业。
+- 机械臂抓取、放置、取回、码垛及串口反馈保持不变。
+
+---
+
+## 2. 交互方式
+
+### 方式一：终端直接按键（最便捷，无须切换窗口）
+在运行节点的终端中，当小车到达对应区域就位后，直接按下以下任意按键：
+- **`回车键 (Enter)`**
+- **`空格键 (Space)`**
+- **`c`** (continue)
+- **`n`** (next)
+
+> **安全保护**：在视觉识别和机械臂作业期间按键会被安全忽略，仅在地点切换的等待导航阶段（`goto_*` 状态）才会响应，防止误触。
+
+### 方式二：ROS 2 话题触发（备用，适合脚本或远程）
+在另一个终端执行：
+```bash
+ros2 topic pub --once /task/manual_arrive std_msgs/msg/Bool "{data: true}"
+```
+或发送指令字符串：
+```bash
+ros2 topic pub --once /task/cmd std_msgs/msg/String "{data: 'next'}"
+```
+
+### 方式三：下位机信号（兼容）
+若单片机恢复了 `/serial_bridge/car_reached` 话题的发送，本节点亦会自动响应。
+
+---
+
+## 3. 运行方式
+
+### 方式 1：源码直接运行（推荐调试）
+```bash
+cd ~/agv_vision/agv_vision
+python3 task_manager_node_manual.py
+```
+或从项目根目录运行：
+```bash
+cd ~/agv_vision
+python3 agv_vision/task_manager_node_manual.py
+```
+
+### 方式 2：使用 ros2 run 运行
+（在项目根目录 `colcon build --packages-select agv_vision && source install/setup.bash` 后）
+```bash
+ros2 run agv_vision task_manager_node_manual
+```
+
+### 方式 3：一键 Launch 启动系统
+同时拉起相机节点、串口桥和手动任务状态机：
+```bash
+ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
+```
+
+---
+
+## 4. 完整比赛任务推进流程
+
+| 序号 | 当前状态 | 目标区域 | 操作指引 |
+| :--- | :--- | :--- | :--- |
+| 1 | `goto_qr` | 二维码区 / 起始准备 | 确认就绪，按 `[Enter]` 加载任务码并前往原料区 |
+| 2 | `goto_material` | 原料区 (第 1 轮) | 将小车移动至原料区转盘，按 `[Enter]` 启动转盘抓取 |
+| 3 | `b1_turntable` | 原料区作业中 | 按任务颜色顺序抓取，预装到对应粗加工环号的车槽 |
+| 4 | `goto_process_1` | 粗加工区 (第 1 轮) | 将小车移动至粗加工区，按 `[Enter]` 启动放置与抓回 |
+| 5 | `b1_process` | 粗加工区作业中 | 依次向物理环1→2→3放置对应物料，随后按任务颜色顺序抓回车上 |
+| 6 | `goto_repository_1` | 暂存区 (第 1 轮) | 将小车移动至暂存区，按 `[Enter]` 启动暂存放置 |
+| 7 | `b1_repository` | 暂存区作业中 | 自动将 3 个物料放置到底层指定环位 |
+| 8 | `goto_material` | 原料区 (第 2 轮) | 将小车移动至原料区转盘，按 `[Enter]` 启动第 2 批抓取 |
+| 9 | `b2_turntable` | 原料区作业中 | 自动识别并抓取第 2 批 3 个物料 |
+| 10 | `goto_process_2` | 粗加工区 (第 2 轮) | 将小车移动至粗加工区，按 `[Enter]` 启动第 2 轮放置与抓回 |
+| 11 | `b2_process` | 粗加工区作业中 | 依次向物理环1→2→3放置对应物料，随后按任务颜色顺序抓回车上 |
+| 12 | `goto_repository_2` | 暂存区 (第 2 轮码垛) | 将小车移动至暂存区，按 `[Enter]` 启动第 2 轮码垛 |
+| 13 | `b2_stack` | 暂存区作业中 | 自动识别第 1 批底块位置并在同色上方进行码垛叠放 |
+| 14 | `goto_start` | 起点 | 将小车推回起点，按 `[Enter]` 结束全部比赛任务 |
+| 15 | `all_done` | 全部完成 | 输出 ALL_DONE 完成提示 |
+
+桌面规则文件 `1781664443580.pdf` 第 15、20、22 页要求颜色与环位逐项对应，并按任务码物料顺序放置和抓回。当前按用户要求调试：粗加工固定按物理环1→2→3放置，保留颜色与环位对应关系；这会改变规则要求的放置先后顺序。
+
+手动模式默认任务码 `412+321+214+312` 的粗加工映射如下（红1、黄2、绿4）：
+
+| 批次 | 1号环上的物料 | 2号环上的物料 | 3号环上的物料 | 放置顺序 | 抓回环位顺序 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 第一批 | 黄2 | 红1 | 绿4 | 黄2→1号环，红1→2号环，绿4→3号环 | 3→2→1 |
+| 第二批 | 红1 | 绿4 | 黄2 | 红1→1号环，绿4→2号环，黄2→3号环 | 3→1→2 |
+
+原料区仍按任务颜色顺序抓取，但按目标物理环号指定车槽，供下位机取车槽1→2→3完成粗加工放置。抓回时物料按任务码顺序回到车上槽位1/2/3（由 `--grab-colors` 指定），暂存区继续根据各槽实际颜色选择对应位置。
+
+---
+
+## 5. 主要 ROS 参数
+
+| 参数名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `nav_timeout_sec` | `0.0` | 导航等待到位超时时间（秒）。**默认 0.0 表示不限时**，无限等待手动推车到位并按键，避免中途意外自动跳转 |
+| `send_nav_cmd` | `false` | 单片机不收发导航信息时默认不发送 `MOVE_ABS`，避免无效串口通信；设为 `true` 可开启发送 |
+| `require_serial_bridge` | `true` | 是否必须等待串口桥连接。离线纯测视觉时可设为 `false` |
+| `skip_qr_wait` | `false` | 若设为 `true`，启动时跳过二维码就绪确认，直接从原料区开始 |
+| `task_code` | `'452+321+254+312'` | 固定任务码 |
+
+---
+
+## 6. 手动预设指令码发送脚本
+
+`test/manual_preset_cmds.py` 用于在 `task_manager_node_manual` 运行期间手动发送预设指令码。
+脚本只发布 ROS 话题，不占用串口，也不会改变状态机；串口桥负责把指令编码成 0x21/0x22/0x31/0x33/0x42/0x44 等帧。
+
+```bash
+# 交互菜单：输入键或序号发送，可追加次数，如 "material 10"
+python3 test/manual_preset_cmds.py
+
+# 查看全部预设及对应十六进制帧
+python3 test/manual_preset_cmds.py --list
+
+# 发送预设后退出（导航类默认连发 10 次）
+python3 test/manual_preset_cmds.py --send material
+python3 test/manual_preset_cmds.py --send ring2
+python3 test/manual_preset_cmds.py --send arrive
+
+# 发送任意 /serial_bridge/cmd 指令
+python3 test/manual_preset_cmds.py --cmd "MOVE_REL 100 0 30"
+
+# 启动 Qt 图形化发送面板
+python3 test/manual_preset_cmds.py --qt
+```
+
+### Qt 图形面板
+
+`test/manual_preset_cmds_qt.py` 提供按钮式发送界面，同样只发布 ROS 话题：
+
+```bash
+python3 test/manual_preset_cmds_qt.py
+python3 test/manual_preset_cmds.py --qt
+```
+
+- 顶部显示串口桥状态、`/task/status`、订阅者数量和最近到位信号
+- 按类别排列全部预设按钮，悬停可查看 ROS 指令和十六进制帧
+- 支持覆盖重复次数（0 表示使用预设默认值）、发送间隔、等待订阅者时间
+- 支持输入任意 `/serial_bridge/cmd` 原始指令
+- 下方日志显示每条指令的实际发送内容与编码帧
+
+Qt 面板依赖 PyQt5；若提示找不到模块，可安装：
+
+```bash
+sudo apt install python3-pyqt5
+```
+
+如果使用 conda `project` 环境，脚本会自动尝试加载系统目录
+`/usr/lib/python3/dist-packages` 中的 PyQt5。
+
+交互模式下还支持：
+
+- `a`：向 `/task/manual_arrive` 发布 `Bool(true)`，等价于按键确认到位
+- `!指令`：发送任意 `/serial_bridge/cmd` 字符串
+- `l`：重新打印预设列表；`q`：退出
+
+预设包含：导航 `MOVE_ABS 0~4`、`MOVE_REL`、`ROTATE`、`SELECT_RING 1~3`、
+`CRANE_EXECUTE 0/1`、`RAWDATA`、`CIRCLE_CENTRE`、`POS_CALI`、`CLEAR_GYRO`、
+`LED`、`QRCODE`、`CONNECT/DISCONNECT`，以及手动到位和推进下一步。

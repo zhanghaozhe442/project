@@ -12,9 +12,15 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 import cv2
-from cv_bridge import CvBridge
 import threading
 import time
+import sys
+from pathlib import Path
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from agv_vision.image_bridge import ImageBridge
 
 
 class CameraNode(Node):
@@ -45,11 +51,12 @@ class CameraNode(Node):
         self.pub_status = self.create_publisher(Bool, '/camera/status', 10)
 
         # CV Bridge
-        self.bridge = CvBridge()
+        self.bridge = ImageBridge()
 
         # 摄像头对象
         self.cap_main = None
         self.cap_qr = None
+        self._main_frames = 0
 
         # 定时器
         period = 1.0 / self.fps
@@ -66,25 +73,31 @@ class CameraNode(Node):
             f'分辨率={self.width}x{self.height}, FPS={self.fps}'
         )
 
+    def _open_camera(self, index):
+        """与已测脚本一致：Linux 使用 V4L2，先设 MJPEG 再设分辨率。"""
+        backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_ANY
+        cap = cv2.VideoCapture(index, backend)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            cap.set(cv2.CAP_PROP_FPS, self.fps)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return cap
+
     def _init_cameras(self):
         """初始化摄像头"""
         # 主摄像头
-        self.cap_main = cv2.VideoCapture(self.main_idx)
+        self.cap_main = self._open_camera(self.main_idx)
         if self.cap_main.isOpened():
-            self.cap_main.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            self.cap_main.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            self.cap_main.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            self.get_logger().info(f'主摄像头已打开 (index={self.main_idx})')
+            self.get_logger().info(f'主摄像头已打开 (index={self.main_idx})，等待实际图像帧')
         else:
             self.get_logger().error(f'无法打开主摄像头 (index={self.main_idx})')
 
         # 扫码摄像头
         if self.use_qr_cam:
-            self.cap_qr = cv2.VideoCapture(self.qr_idx)
+            self.cap_qr = self._open_camera(self.qr_idx)
             if self.cap_qr.isOpened():
-                self.cap_qr.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                self.cap_qr.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                self.cap_qr.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 self.get_logger().info(f'扫码摄像头已打开 (index={self.qr_idx})')
             else:
                 self.get_logger().warn(f'无法打开扫码摄像头 (index={self.qr_idx})')
@@ -99,12 +112,21 @@ class CameraNode(Node):
             # 主摄像头
             if self.cap_main and self.cap_main.isOpened():
                 ret, frame = self.cap_main.read()
-                if ret:
+                if ret and frame is not None and frame.size > 0:
                     msg = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
                     msg.header.stamp = self.get_clock().now().to_msg()
                     msg.header.frame_id = 'camera_main'
                     self.pub_main.publish(msg)
                     status_msg.data = True
+                    self._main_frames += 1
+                    if self._main_frames == 1:
+                        h, w = frame.shape[:2]
+                        self.get_logger().info(f'主摄像头首帧已发布: {w}x{h}, /camera/image_raw')
+                        if (w, h) != (self.width, self.height):
+                            self.get_logger().warn(
+                                f'实际图像 {w}x{h} 与请求 {self.width}x{self.height} 不同')
+                    if self._main_frames == 30 and frame.max() == 0:
+                        self.get_logger().warn('主摄像头返回全黑帧，请检查相机索引、镜头遮挡或曝光')
                 else:
                     self.get_logger().warn('主摄像头读取失败，尝试重连...')
                     self._reconnect_main()
@@ -112,7 +134,7 @@ class CameraNode(Node):
             # 扫码摄像头
             if self.cap_qr and self.cap_qr.isOpened():
                 ret_qr, frame_qr = self.cap_qr.read()
-                if ret_qr:
+                if ret_qr and frame_qr is not None and frame_qr.size > 0:
                     msg_qr = self.bridge.cv2_to_imgmsg(frame_qr, encoding='bgr8')
                     msg_qr.header.stamp = self.get_clock().now().to_msg()
                     msg_qr.header.frame_id = 'camera_qr'
@@ -127,10 +149,9 @@ class CameraNode(Node):
         if self.cap_main:
             self.cap_main.release()
         time.sleep(0.5)
-        self.cap_main = cv2.VideoCapture(self.main_idx)
+        self.cap_main = self._open_camera(self.main_idx)
+        self._main_frames = 0
         if self.cap_main.isOpened():
-            self.cap_main.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            self.cap_main.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
             self.get_logger().info('主摄像头重连成功')
         else:
             self.get_logger().error('主摄像头重连失败')
@@ -155,7 +176,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

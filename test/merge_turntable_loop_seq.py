@@ -4,20 +4,20 @@
 
 物块识别: YOLO (best.onnx, agv_vision/yolo_detector.py)
 
+YOLO 只处理固定 ROI 区域，不做圆检测。
+
 闭环流程 (--seq "1 2 3+321"):
-  始终选择YOLO检测结果中最靠下的物块, 不限制颜色/是否为目标:
-  1) WAIT    : 等转盘由动到静 settle 且画面有物块 -> 进 TUNE
-               车到位后连续看不到物块 -> 自动 MOVE_REL 向前5cm 搜索
-  2) TUNE    : 持续发最下方物块 RAWDATA(0x33) 微调; 目标 (x,y) 连续
+  按任务顺序逐个抓取, 只发送当前目标物(同色中取最下方), 不发送其它物块:
+  1) WAIT    : 等转盘由动到静连续稳定3帧且当前目标色可见 -> 进 TUNE
+  2) TUNE    : 持续发当前目标物 RAWDATA(0x33) 微调; 目标 (x,y) 连续
                dz_frames 帧落在死区 (--target-xy ± --deadzone) 内 -> 进 SETTLE
-  3) SETTLE  : 车已停, 按该物块颜色->车上槽位映射连发
-               SELECT_RING(0x42) xN -> CRANE_WAIT
-  4) CRANE_WAIT : 等 crane_done(0x43) 抓取完成
+  3) SETTLE  : 车已停, 继续发坐标; 0x42已停用 -> 进入 CRANE_WAIT
+  4) CRANE_WAIT : 继续每帧发 RAWDATA, 等 crane_done(0x43) 抓取完成
        收到 0x43 时不论处于 TUNE/SETTLE/CRANE_WAIT 都立即推进下一个
        (下位机可能在微调期间自行完成抓取); 一次抓取连发的多帧
        0x43 在 3s 内只推进一次
   5) 第 i 个抓完后:
-       - 未抓完: 直接回 TUNE 抓下一个最下方物块 (不重新 WAIT)
+       - 未抓完: 按任务顺序回 WAIT, 等转盘停稳后再进 TUNE 抓下一个目标色
        - 已抓完: 进 DONE 结束
 
   --seq 格式: "颜色序列+车上槽位序列", 例:
@@ -77,6 +77,7 @@ from agv_vision.material_detector import COLOR_NAMES
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.task_code import parse_task_code, turntable_task_slots
 
 from material_serial import (
     open_camera,
@@ -105,7 +106,7 @@ COLOR_BGR = {
 # 颜色编号 -> 目标车上槽位 (123 对应 321): 1红->3, 2黄->2, 3蓝->1
 COLOR_TO_RING = {1: 3, 2: 2, 3: 1}
 
-# 停稳/继续抓取时 SELECT_RING 连发帧数 (防丢包)
+# 0x42 SELECT_RING 已停用；保留常量仅为方便恢复。
 SELECT_RING_REPEAT = 10
 
 # 一次抓取下位机会连发多帧 0x43, 该时间窗内的重复帧只推进一次 (秒)
@@ -119,15 +120,15 @@ RX_LABELS = {
     'unknown': '未知数据',
 }
 
-ROI_RATIO = 3 / 5          # 保留画面上方 3/5
+ROI_TOP_RATIO = 1 / 5      # YOLO/停稳检测ROI：切掉画面上方1/5
 
 SERIAL_RESCAN_INTERVAL = 2.0  # 串口未连接时自动重连的扫描间隔 (秒)
 
 # 阶段名
 PHASE_WAIT = 'wait_turntable'   # 等转盘停稳 (及目标色可见)
 PHASE_TUNE = 'tune'             # 微调: 持续发 RAWDATA, 动也一直发
-PHASE_SETTLE = 'settle'         # 到位后直接发 SELECT_RING
-PHASE_CRANE = 'crane_wait'      # 已发 SELECT_RING, 等 crane_done
+PHASE_SETTLE = 'settle'         # 到位后等下车/进入抓取等待
+PHASE_CRANE = 'crane_wait'      # 0x42已停用, 等 crane_done
 PHASE_GRAB = 'grab'             # (手动模式) 等 crane_done 确认抓取完成
 PHASE_DONE = 'round_done'       # 一轮完成, 等 n 开始下一轮
 
@@ -164,7 +165,7 @@ def parse_args(argv):
     p.add_argument('--only-target', action='store_true',
                    help='只发送目标颜色物料坐标 (手动模式)')
     p.add_argument('--roi', type=int, nargs=4, default=None,
-                   help='转盘停稳检测ROI "x y w h" (默认画面上方3/5)')
+                   help='YOLO和转盘停稳检测ROI "x y w h" (默认: 切掉上方1/5)')
     p.add_argument('--order', default=None,
                    help='自动抓取顺序 "3 1 2" (颜色编号 1-6, 空格分隔)')
     p.add_argument('--seq', default=None,
@@ -173,12 +174,13 @@ def parse_args(argv):
     p.add_argument('--count', type=int, default=3,
                    help='闭环抓取物块个数 (默认3)')
     p.add_argument('--task', default=None,
-                   help='任务码, 决定 颜色->车上槽位 映射, 如 "123+321" 或 '
-                        '"452+321+254+312" (前一组颜色, 后一组车上槽位)')
+                   help='四组比赛任务码；两组只用于独立调试的颜色+车槽映射')
+    p.add_argument('--batch', type=int, choices=(1, 2), default=1,
+                   help='四组任务码选择批次；车槽按该批颜色顺序编号1/2/3')
     p.add_argument('--target-xy', type=float, nargs=2, default=[12, -50.0],
                    metavar=('X', 'Y'),
                    help='预设抓取点 mm (默认 -2 -50, 相机主点为原点)')
-    p.add_argument('--deadzone', type=float, default=8.0,
+    p.add_argument('--deadzone', type=float, default=3,
                    help='死区容差 mm (默认10)')
     p.add_argument('--dz-frames', type=int, default=5,
                    help='目标连续停留在死区内多少帧才触发抓取 (默认5)')
@@ -187,14 +189,6 @@ def parse_args(argv):
                         '1.0=关闭滤波, 默认0.4)')
     p.add_argument('--force-settle', type=float, default=20.0,
                    help='从未观察到转盘运动时的兜底settle秒数 (默认2.0)')
-    p.add_argument('--search-step-mm', type=float, default=50.0,
-                   help='WAIT阶段看不到物块时向前搜索的步长mm (默认50)')
-    p.add_argument('--search-max', type=int, default=10,
-                   help='WAIT阶段最多向前搜索次数 (默认10)')
-    p.add_argument('--search-lost-frames', type=int, default=5,
-                   help='连续多少帧看不到物块才触发搜索 (默认5)')
-    p.add_argument('--search-timeout-sec', type=float, default=5.0,
-                   help='单次搜索等待car_reached的超时秒数 (默认5)')
     p.add_argument('--ros', action='store_true',
                    help='发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)')
     p.add_argument('--no-ros', action='store_true',
@@ -213,7 +207,13 @@ def parse_args(argv):
         print(f'⚠️  无效 --count {args.count} (需>=1), 使用 3')
         args.count = 3
     args.order = parse_order(args.order)
-    args.task_map = parse_task(args.task)
+    args.task_map = parse_task(args.task, batch=args.batch)
+    if args.task is not None:
+        if args.task_map is None:
+            p.error('--task 必须是有效四组比赛码或两组独立调试槽位表')
+        parsed_task = parse_task_code(args.task)
+        if parsed_task is not None and args.order is None:
+            args.order = list(parsed_task[f'batch{args.batch}_colors'])
     if args.seq:
         seq_order, seq_map = parse_seq(args.seq)
         if seq_order:
@@ -300,39 +300,15 @@ def check_smooth_alpha(alpha):
     return alpha
 
 
-def parse_task(task_str):
-    """解析 --task 任务码为 {颜色编号: 车上槽位} 映射
-
-    支持 "123+321" (2组) 或 "452+321+254+312" (4组, 同二维码格式):
-    每组三位数字, 颜色组在前、车上槽位组在后。颜色 1-6, 车上槽位 1-3。
-    非法输入返回 None。
-    """
-    if not task_str:
+def parse_task(task_str, batch=1):
+    """比赛四组码：车槽按所选批次颜色顺序；两组码：独立调试的显式车槽。"""
+    if task_str is None:
         return None
-    cleaned = ''.join(c for c in str(task_str) if c.isdigit() or c == '+')
-    parts = [p for p in cleaned.split('+') if p]
-    if len(parts) == 2:
-        pairs = [(parts[0], parts[1])]
-    elif len(parts) == 4:
-        pairs = [(parts[0], parts[1]), (parts[2], parts[3])]
+    mapping = turntable_task_slots(task_str, batch)
+    if mapping is None:
+        print(f'⚠️  --task 格式或规则错误: "{task_str}"')
     else:
-        print(f'⚠️  --task 格式错误: "{task_str}" (需2组或4组数字)')
-        return None
-
-    mapping = {}
-    for colors, rings in pairs:
-        for c, r in zip(colors[:3], rings[:3]):
-            ci, ri = int(c), int(r)
-            if ci in COLOR_NAMES and 1 <= ri <= 3:
-                mapping.setdefault(ci, ri)
-            else:
-                print(f'⚠️  --task 忽略无效项: 颜色{ci} 车上槽位{ri}')
-    if not mapping:
-        print(f'⚠️  --task 未解析出有效映射: "{task_str}"')
-        return None
-    print('✅ 任务映射 (颜色->车上槽位): '
-          + ', '.join(f'{COLOR_NAMES[c]}({c})->{r}'
-                      for c, r in mapping.items()))
+        print('✅ 任务映射 (颜色->车上槽位): ' + str(mapping))
     return mapping
 
 
@@ -412,9 +388,9 @@ class RosSerialTxPublisher:
 
 
 class MergeTurntableLoop:
-    """微调(RAWDATA流) + 抓取(停稳SELECT_RING) 闭环循环状态机
+    """微调(RAWDATA流) + 抓取(0x42停用, 等下位机抓取) 闭环循环状态机
 
-    第 1 个物块: WAIT -> TUNE -> 死区 -> SETTLE -> SELECT_RING -> CRANE
+    第 1 个物块: WAIT -> TUNE -> 死区 -> SETTLE -> CRANE
     其后每个:    (抓完) -> TUNE -> 死区 -> SETTLE -> ... -> CRANE
     抓满 --count 个后进 DONE 结束。
     """
@@ -455,9 +431,20 @@ class MergeTurntableLoop:
                 self.cap, args.res, int(args.res * 0.75)
             )
 
-        # 上 3/5 ROI (检测 + 转盘停稳统计都用同一区域)
-        self.roi_h = int(self.height * ROI_RATIO)
-        self.detect_roi = [0, 0, self.width, self.roi_h]
+        # 固定 ROI：YOLO 和转盘停稳检测只处理该区域
+        self.roi_y = int(self.height * ROI_TOP_RATIO)
+        self.roi_h = self.height - self.roi_y
+        self.detect_roi = [0, self.roi_y, self.width, self.roi_h]
+        if args.roi:
+            x, y, w, h = args.roi
+            if (x >= 0 and y >= 0 and w > 0 and h > 0
+                    and x + w <= self.width and y + h <= self.height):
+                self.roi_y, self.roi_h = y, h
+                self.detect_roi = [x, y, w, h]
+            else:
+                print(f'⚠️  --roi {args.roi} 超出画面 '
+                      f'{self.width}x{self.height}, 使用默认ROI '
+                      f'{self.detect_roi}')
 
         # 像素->mm (按分辨率选内参)
         k = INTRINSICS.get(self.width) or INTRINSICS[640]
@@ -478,12 +465,12 @@ class MergeTurntableLoop:
         print(f'✅ YOLO 模型已加载: {args.model} '
               f'(conf={args.conf}, iou={args.iou})')
 
-        # 转盘停稳检测器 (默认统计上3/5区域)
+        # 转盘停稳检测器: 由动到静后连续3帧静止即判定, 不再额外等 settle_delay
         self.tt = TurntableMonitor(config={
             'stable_frames_required': 3,
-            'settle_delay': 0.3,
+            'settle_delay': 0.0,
             'force_settle_timeout': args.force_settle,
-            'roi': list(args.roi) if args.roi else self.detect_roi,
+            'roi': list(self.detect_roi),
         })
 
         # ---- 串口: 手动指定优先; 未指定 / 打开失败时自动搜索 ----
@@ -549,12 +536,6 @@ class MergeTurntableLoop:
         self._xyz_smooth = None         # EMA 平滑后的 (x,y,z)mm
         self._smooth_color = None       # _xyz_smooth 对应的颜色 (换目标需清零)
         self._last_crane_rx_t = 0.0     # 上次收到 0x43 的时刻 (重复帧抑制)
-        # WAIT 阶段看不到物块时自动向前搜索
-        self._no_target_frames = 0
-        self._search_count = 0
-        self._searching = False
-        self._search_wait_t0 = 0.0
-        self._search_max_logged = False
 
         # ---- 原按顺序逻辑 (已停用) ----
         # if self.order is not None:
@@ -645,7 +626,7 @@ class MergeTurntableLoop:
     # ---------------- 发送 ----------------
 
     def _send_rawdata(self, x, y, z, target_index=0):
-        """发送RAWDATA(0x33)像素偏移与转盘索引，Z仅在上位机使用"""
+        """发送RAWDATA(0x33)平面坐标与转盘索引，Z仅在上位机使用"""
         x_i, y_i = clamp_int16(x), clamp_int16(y)
         ok = False
         if self.stm32.is_connected:
@@ -692,29 +673,24 @@ class MergeTurntableLoop:
                                   self.converter.K, self.converter.dist_coeffs)
         return int(round(pt[0, 0, 0])), int(round(pt[0, 0, 1]))
 
-    def _send_select_ring(self, ring_pos):
-        """发送 SELECT_RING(0x42) 选环指令"""
-        ok = False
-        if self.stm32.is_connected:
-            self.stm32.select_ring(ring_pos)
-            self.select_count += 1
-            ok = True
-        print(f'📤 SELECT_RING (0x42) ring={ring_pos} '
-              f'{"SENT" if ok else "SKIP(serial off)"}')
-        self._pub_tx('SELECT_RING', f'ring={ring_pos} (0x42)', ok)
-
-    def _send_select_ring_repeat(self, ring_pos):
-        """连发 SELECT_RING_REPEAT 次 (防丢包)"""
-        for _ in range(SELECT_RING_REPEAT):
-            self._send_select_ring(ring_pos)
-        self._last_select_ring = ring_pos
-
-    def _ring_for_color(self, color_id):
-        ring = self.color_to_ring.get(color_id)
-        if ring is None:
-            print(f'⚠️  颜色 {color_id} 无车上槽位映射 '
-                  f'(color_to_ring={self.color_to_ring}), 不发 SELECT_RING')
-        return ring
+    # 0x42 SELECT_RING 已停用；抓取由下位机根据 RAWDATA 坐标流自行处理。
+    # 恢复时取消下面两个方法的注释，并恢复 step_settle / _force_advance 中的发送调用。
+    # def _send_select_ring(self, ring_pos):
+    #     """发送 SELECT_RING(0x42) 选环指令"""
+    #     ok = False
+    #     if self.stm32.is_connected:
+    #         self.stm32.select_ring(ring_pos)
+    #         self.select_count += 1
+    #         ok = True
+    #     print(f'📤 SELECT_RING (0x42) ring={ring_pos} '
+    #           f'{"SENT" if ok else "SKIP(serial off)"}')
+    #     self._pub_tx('SELECT_RING', f'ring={ring_pos} (0x42)', ok)
+    #
+    # def _send_select_ring_repeat(self, ring_pos):
+    #     """连发 SELECT_RING_REPEAT 次 (防丢包)"""
+    #     for _ in range(SELECT_RING_REPEAT):
+    #         self._send_select_ring(ring_pos)
+    #     self._last_select_ring = ring_pos
 
     # ---------------- 视觉 ----------------
 
@@ -761,17 +737,19 @@ class MergeTurntableLoop:
                 best_v = v
         return best, best_xyz
 
-    def _pick_bottom_mat(self, frame, any_color=False):
+    def _pick_bottom_mat(self, frame, any_color=False, color=None):
         """取画面中位置最靠下(v 最大)的物料
 
         "最靠下" 用检测框中心的像素 v 坐标 (mat['cy']) 度量: v 越大越靠近
         画面下方, 即取 v 最大者。
-        颜色判定以当帧实拍为准, 不依赖 TUNE 缓存的目标色。
         :param any_color: True=不区分颜色, 始终选画面最下面的物块
+        :param color: 指定颜色时只在该颜色内选最下面
         :return: (mat, xyz) 或 (None, None)
         """
         mats = self.detector.detect_all(frame)
-        if not any_color and self.args.only_target:
+        if color is not None:
+            mats = [m for m in mats if m['color_id'] == color]
+        elif not any_color and self.args.only_target:
             mats = [m for m in mats
                     if m['color_id'] == self.target_color]
         return self._pick_bottom_from(mats)
@@ -782,96 +760,50 @@ class MergeTurntableLoop:
                 if self.color_to_ring.get(m['color_id']) is not None]
         return self._pick_bottom_from(mats)
 
-    # ---------------- WAIT 搜索 ----------------
+    def _stream_target(self, frame):
+        """持续发送当前目标物坐标；目标不可见时返回 None。"""
+        if self.seq_mode:
+            best, best_xyz = self._pick_bottom_mat(
+                frame, color=self._cur_target_color)
+        else:
+            best, best_xyz = self._pick_bottom_mat(frame, any_color=True)
+        if best is None or best_xyz is None:
+            return None
 
-    def _consume_car_reached(self):
-        """读取并清除车体到位标志 (兼容集成BridgeProtocol/独立STM32Protocol)"""
-        if getattr(self.stm32, 'is_car_reached', False):
-            self.stm32.is_car_reached = False
-            return True
-        return False
-
-    def _search_wait_tick(self):
-        """搜索移动中: 等 car_reached 或超时"""
-        if self._consume_car_reached():
-            self._searching = False
-            self._search_wait_t0 = 0.0
-            self._no_target_frames = 0
-            print(f'🔎 搜索前进到位 ({self._search_count}/{self.args.search_max}), '
-                  f'重新检测物块')
-            return
-        timeout = getattr(self.args, 'search_timeout_sec', 5.0)
-        if timeout > 0 and time.time() - self._search_wait_t0 > timeout:
-            self._searching = False
-            self._search_wait_t0 = 0.0
-            self._no_target_frames = 0
-            print(f'⚠️  搜索前进等待car_reached超时 ({timeout:.1f}s), 重新检测')
-
-    def _try_start_search(self):
-        """连续看不到物块时, 自动向前搜索一步 (5cm)"""
-        if self._searching:
-            return
-        max_count = getattr(self.args, 'search_max', 10)
-        if self._search_count >= max_count:
-            if not self._search_max_logged:
-                self._search_max_logged = True
-                print(f'⚠️  搜索次数已达上限 {max_count}, 停在当前位置等待物块')
-            return
-        lost_frames = getattr(self.args, 'search_lost_frames', 5)
-        if self._no_target_frames < lost_frames:
-            return
-        if not self.stm32.is_connected:
-            return
-
-        step = getattr(self.args, 'search_step_mm', 50.0)
-        self._search_count += 1
-        self._searching = True
-        self._search_wait_t0 = time.time()
-        self.stm32.is_car_reached = False
-        sent = self.stm32.car_move_rel(step, 0, 30)
-        if not sent:
-            self._searching = False
-            self._search_wait_t0 = 0.0
-            print('⚠️  搜索前进指令发送失败')
-            return
-        print(f'🔎 看不到物块, 向前搜索 {step:.0f}mm '
-              f'({self._search_count}/{max_count})')
+        raw_x, raw_y, raw_z = best_xyz
+        x, y, z = self._smooth_xyz(best['color_id'], raw_x, raw_y, raw_z)
+        self._send_rawdata(
+            x, y, z, target_index=self.color_to_ring.get(best['color_id'], 0))
+        self.last_mm = (x, y, z)
+        self.last_dist = (x ** 2 + y ** 2) ** 0.5
+        self._cur_target_color = best['color_id']
+        return x, y, z
 
     # ---------------- 各阶段 ----------------
 
     def step_wait(self, frame):
-        """WAIT: 等转盘由动到静 settle -> 进 TUNE
+        """WAIT: 等转盘由动到静连续静止3帧 -> 进 TUNE
 
-        始终选画面最下面的物块; 车到位后连续看不到物块时自动向前搜索5cm。
+        顺序模式只等当前任务目标色; 非顺序模式选画面最下方物块。
+        不再自动前进/后退搜索, 看不到目标时原地等待。
         """
         stopped = self.tt.update(frame)
 
-        if getattr(self, '_searching', False):
-            self._search_wait_tick()
-            self._stream_reason = (
-                f'search forward {getattr(self.args, "search_step_mm", 50):.0f}mm '
-                f'({self._search_count}/{self.args.search_max})')
-            return
-
-        best, _ = self._pick_bottom_mat(frame, any_color=True)
+        if self.seq_mode:
+            best, _ = self._pick_bottom_mat(frame,
+                                            color=self._cur_target_color)
+        else:
+            best, _ = self._pick_bottom_mat(frame, any_color=True)
         if best is None:
-            self._no_target_frames += 1
-            self._stream_reason = (
-                f'no target visible ({self._no_target_frames} frames), '
-                f'search={self._search_count}/{getattr(self.args, "search_max", 10)}')
-            self._try_start_search()
+            self._stream_reason = 'waiting target visible...'
             return
-
-        self._no_target_frames = 0
-        self._search_count = 0
-        self._search_max_logged = False
 
         if not stopped:
             self._stream_reason = 'turntable still moving...'
             return
 
         self.settled = True
-        print(f'✅ 转盘停稳且最下方物块可见 '
+        print(f'✅ 转盘静止连续3帧且当前目标可见 '
               f'({COLOR_NAMES.get(best["color_id"], "?")}'
               f'({best["color_id"]})), 进入微调 (持续 RAWDATA)')
 
@@ -880,18 +812,16 @@ class MergeTurntableLoop:
         self.phase = PHASE_TUNE
 
     def step_tune(self, frame):
-        """TUNE: 微调阶段, 持续发画面最下方物块的 RAWDATA
+        """TUNE: 微调阶段, 按任务顺序持续发当前目标物的 RAWDATA
 
-        始终选择 YOLO 检测结果中最靠下的物块 (不限颜色/是否为目标);
-        其 (x,y) 连续 dz_frames 帧处于预设死区 -> 进 SETTLE 抓取。
+        顺序模式只检测当前任务目标色; 非顺序模式选画面最下方物块。
+        目标 (x,y) 连续 dz_frames 帧处于预设死区 -> 进 SETTLE 抓取。
         """
         # 微调期间车在动, 转盘检测结果不可信, 只更新显示不参与判断
         self.tt.update(frame)
 
-        # 始终选画面中最靠下(v 最大)的物料作为当前目标, 不区分颜色
-        best, best_xyz = self._pick_bottom_mat(frame, any_color=True)
-
-        if best is None:
+        streamed = self._stream_target(frame)
+        if streamed is None:
             if self._dz_count:
                 print(f'↺ 目标丢失/离开死区, 重新计数 '
                       f'(last={self.last_mm})')
@@ -910,19 +840,7 @@ class MergeTurntableLoop:
             )
             return
 
-        raw_x, raw_y, raw_z = best_xyz
-        # 发送前做 EMA 平滑 (坐标抖动直接反映到串口, 故只对发送值滤波)
-        x, y, z = self._smooth_xyz(best['color_id'], raw_x, raw_y, raw_z)
-        if 'cx' in best and 'cy' in best:
-            send_x = best['cx'] - self.detector.center_x
-            send_y = best['cy'] - self.detector.center_y
-        else:
-            send_x, send_y = x, y
-        self._send_rawdata(send_x, send_y, z,
-                           target_index=self.color_to_ring.get(best['color_id'], 0))
-        self.last_mm = (x, y, z)
-        self.last_dist = (x ** 2 + y ** 2) ** 0.5
-        self._cur_target_color = best['color_id']
+        x, y, z = streamed
 
         # 闭环: 目标连续停在死区内 -> 认为微调到位, 进 SETTLE
         if self._in_deadzone(x, y):
@@ -949,60 +867,47 @@ class MergeTurntableLoop:
             )
 
     def _enter_settle(self):
-        """微调到位 -> 抓取阶段: 直接发 SELECT_RING (不等转盘停稳)"""
-        print('🎯 微调到位, 直接发 SELECT_RING')
+        """微调到位 -> 抓取阶段: 0x42停用, 直接等 crane_done"""
+        print('🎯 微调到位, 0x42停用, 等待下位机抓取')
         self._dz_count = 0
-        self._reset_smooth()
         self.phase = PHASE_SETTLE
-        self._stream_reason = 'at target, sending SELECT_RING...'
+        self._stream_reason = 'at target, waiting crane_done (0x42 disabled)'
 
     def step_settle(self, frame):
-        """SETTLE: 微调完成车已停, 直接按 颜色->车上槽位 映射连发 SELECT_RING"""
+        """SETTLE: 微调完成车已停; 继续发坐标, 0x42已停用"""
         self.settled = True
-
-        # 优先用 TUNE 阶段已对准的最下方物块颜色; 无映射时再找下一个
+        self._stream_target(frame)
         color = self._cur_target_color
-        ring = self.color_to_ring.get(color)
-        if ring is None:
-            best, _ = self._pick_bottom_mapped(frame)
-            if best is None:
-                self._stream_reason = 'settled, no material with ring mapping...'
-                return
-            color = best['color_id']
-            ring = self.color_to_ring.get(color)
-        if ring is None:
-            self._stream_reason = (
-                f'settled, {COLOR_NAMES.get(color, "?")}({color}) '
-                'no ring mapping...'
-            )
-            return
-
-        self._cur_target_color = color
-        self._send_select_ring_repeat(ring)
-        print(f'✅ 转盘停稳 -> SELECT_RING ring={ring} '
-              f'x{SELECT_RING_REPEAT} ({COLOR_NAMES[color]}({color}))')
+        # 0x42 SELECT_RING 已停用，不再发送选环指令。
+        # self._send_select_ring_repeat(ring)
+        print(f'✅ 转盘停稳 -> 0x42已停用, 继续发坐标等待下位机抓取 '
+              f'({COLOR_NAMES.get(color, "?")}({color}))')
 
         self.stm32.is_crane_done = False
         self.phase = PHASE_CRANE
-        self._stream_reason = 'select_ring sent, waiting crane_done...'
+        self._stream_reason = '0x42 disabled, streaming RAWDATA, waiting crane_done...'
 
     def step_crane(self, frame):
-        """CRANE_WAIT: 等 crane_done -> 未抓满回 TUNE, 抓满结束"""
+        """CRANE_WAIT: 继续发坐标, 等 crane_done -> 未抓满回 WAIT, 抓满结束"""
+        self._stream_target(frame)
+        self._stream_reason = (
+            'crane_wait: streaming RAWDATA, waiting crane_done...')
         if not self.stm32.is_crane_done:
             return
         self._on_crane_done(frame)
 
     def step_grab(self, frame):
-        """GRAB(手动模式): 等 crane_done -> 复位回 WAIT"""
+        """GRAB(手动模式): 继续发坐标, 等 crane_done -> 复位回 WAIT"""
+        self._stream_target(frame)
         if not self.stm32.is_crane_done:
-            self._stream_reason = 'waiting crane_done...'
+            self._stream_reason = 'grab: streaming RAWDATA, waiting crane_done...'
             return
         self._on_crane_done(frame)
 
     def _on_crane_done(self, frame):
         """收到 crane_done: 抓取完成
 
-        CRANE_WAIT(闭环): 未抓满 self.total_count -> 直接回 TUNE 抓下一个;
+        CRANE_WAIT(闭环): 未抓满 self.total_count -> 回 WAIT 等转盘停稳后再抓下一个;
                           抓满 -> 进 DONE 结束
         GRAB(手动模式):   复位回 WAIT 等下一轮停稳
         """
@@ -1024,7 +929,7 @@ class MergeTurntableLoop:
             print('复位等待转盘下一轮停稳')
             return
 
-        # 闭环: 计数并向 TUNE 前进 (第 1 个抓完也直接回 TUNE, 不再 WAIT)
+        # 闭环: 计数并回 WAIT, 等转盘停稳/目标可见后再进 TUNE
         self.done_count += 1
         if self.done_count >= self.total_count:
             self.phase = PHASE_DONE
@@ -1041,13 +946,13 @@ class MergeTurntableLoop:
         else:
             self._cur_target_color = self.target_color
             nxt = '画面最靠下物块'
-        self.phase = PHASE_TUNE
+        self.phase = PHASE_WAIT
         self._reset_smooth()
         self._stream_reason = (
-            f'crane_done -> tune next ({nxt}) '
+            f'crane_done -> wait next ({nxt}) '
             f'[{self.done_count + 1}/{self.total_count}]')
         print(f'➡️  第 {self.done_count + 1}/{self.total_count} 个: '
-              f'直接回 TUNE 微调 (不重新 WAIT), 目标 {nxt}')
+              f'回 WAIT 等转盘停稳, 目标 {nxt}')
 
     def _do_grab(self, connected):
         """手动模式: 发 crane_execute(1) 抓取指令并进入 GRAB 状态"""
@@ -1157,6 +1062,11 @@ class MergeTurntableLoop:
         display = frame.copy()
 
         mats = self.detector.detect_all(frame)
+
+        rx, ry, rw, rh = self.detect_roi
+        cv2.rectangle(display, (rx, ry), (rx + rw - 1, ry + rh - 1),
+                      (0, 180, 0), 1)
+
         if mats:
             # ---- 原按顺序逻辑 (已停用) ----
             # highlight = None
@@ -1206,7 +1116,7 @@ class MergeTurntableLoop:
 
         WAIT  -> TUNE   (不等转盘停稳)
         TUNE  -> SETTLE (不等进死区)
-        SETTLE-> CRANE  (不等停稳, 按画面可见颜色发对应车上槽位 SELECT_RING)
+        SETTLE-> CRANE  (0x42停用, 直接等 crane_done)
         CRANE -> TUNE/DONE (不等 crane_done, 视为抓取完成并计数)
         GRAB  -> WAIT   (不等 crane_done, 视为抓取完成)
         """
@@ -1223,26 +1133,10 @@ class MergeTurntableLoop:
             print('→ [强制] TUNE -> SETTLE (不等 crane_done)')
             self._enter_settle()
         elif ph == PHASE_SETTLE:
-            # 优先用画面中实际可见的颜色 (与自动路径一致);
-            # 画面无物料时退回 TUNE 缓存色, 保证 f 键仍能推进状态
-            color = self._cur_target_color
-            if not self.seq_mode and frame is not None:
-                best, _ = self._pick_bottom_mat(frame)
-                if best is not None:
-                    color = best['color_id']
-                    self._cur_target_color = color
-            ring = self._ring_for_color(color)
-            if ring is not None:
-                print(f'→ [强制] SETTLE -> CRANE (不等停稳, '
-                      f'直接发 SELECT_RING ring={ring} '
-                      f'[{COLOR_NAMES.get(color, "?")}({color})])')
-                self._send_select_ring_repeat(ring)
-            else:
-                print('→ [强制] SETTLE -> CRANE (无车上槽位映射, '
-                      '跳过 SELECT_RING)')
+            print('→ [强制] SETTLE -> CRANE (0x42停用, 直接等 crane_done)')
             self.stm32.is_crane_done = False
             self.phase = PHASE_CRANE
-            self._stream_reason = '[forced] select_ring sent, waiting crane_done...'
+            self._stream_reason = '[forced] 0x42 disabled, waiting crane_done...'
         elif ph in (PHASE_CRANE, PHASE_GRAB):
             print(f'→ [强制] {ph} (不等 crane_done, 视为抓取完成)')
             self._pub_rx('crane_done (0x43) [f键强制推进]')
@@ -1285,14 +1179,14 @@ class MergeTurntableLoop:
                          f'({self.target_color})')
         tx, ty = self.target_xy
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
-        print(f'✅ ROI: 上方 {self.roi_h}px (3/5), {mode_desc}')
+        print(f'✅ YOLO ROI: y={self.roi_y}..{self.height}px, {mode_desc}')
         print(f'✅ 坐标原点: 相机主点 '
               f'({self.converter.cx:.1f},{self.converter.cy:.1f})px')
         print(f'✅ 预设抓取点: ({tx:.0f},{ty:.0f})mm '
               f'死区±{self.deadzone:.0f}mm '
               f'连续{self.dz_frames_required}帧进死区触发 SETTLE')
-        print('流程: WAIT -> TUNE -> (死区) SETTLE -> SELECT_RING -> '
-              'crane_done -> 回 TUNE 抓下一个 ... 抓满 '
+        print('流程: WAIT -> TUNE -> (死区) SETTLE -> crane_done -> '
+              '回 WAIT 等下一轮停稳 ... 抓满 '
               f'{self.total_count} 个后 DONE, 按 q 退出')
         print('-' * 60)
 

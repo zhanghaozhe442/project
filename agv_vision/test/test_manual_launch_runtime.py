@@ -1,0 +1,95 @@
+"""检查系统 ros2 启动时仍使用 project Python，不启动 ROS 节点或设备。"""
+
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from launch import LaunchContext
+from launch.actions import ExecuteProcess
+from launch.utilities import perform_substitutions
+from launch_ros.actions import Node
+
+
+SOURCE_DIR = Path(__file__).resolve().parents[2]
+LAUNCH_PATH = Path(os.environ.get('AGV_MANUAL_LAUNCH_PATH',
+                                 str(SOURCE_DIR / 'launch/vision_manual.launch.py')))
+spec = importlib.util.spec_from_file_location('manual_launch_runtime', LAUNCH_PATH)
+manual = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(manual)
+
+
+class ManualLaunchRuntimeTests(unittest.TestCase):
+    def context(self, source=SOURCE_DIR, executable='', task_code='452+321+254+312'):
+        context = LaunchContext()
+        context.launch_configurations.update({
+            'source_dir': str(source), 'serial_port': '/dev/ttyACM0',
+            'baud_rate': '115200', 'main_camera_index': '2', 'use_qr_camera': 'false',
+            'task_code': task_code, 'nav_timeout_sec': '0.0',
+            'skip_qr_wait': 'false', 'python_executable': executable,
+        })
+        return context
+
+    def test_default_project_python_imports_ros_and_opencv5(self):
+        executable = manual._resolve_python()
+        self.assertIn('/envs/project/bin/python', executable)
+        runtime = manual._check_python_runtime(executable)
+        self.assertGreaterEqual(int(runtime['opencv'].split('.')[0]), 5)
+
+    def test_system_opencv_is_rejected_before_nodes_start(self):
+        with self.assertRaisesRegex(RuntimeError, 'OpenCV >= 5.0'):
+            manual._launch_setup(self.context(executable='/usr/bin/python3'))
+
+    def test_every_source_node_uses_project_interpreter_and_environment(self):
+        context = self.context()
+        processes = [action for action in manual._launch_setup(context)
+                     if isinstance(action, ExecuteProcess)]
+        self.assertEqual(len(processes), 3)
+        for action in processes:
+            args = [perform_substitutions(context, word) for word in action.cmd]
+            self.assertEqual(args[0], manual._resolve_python())
+            settings = {perform_substitutions(context, key): perform_substitutions(context, value)
+                        for key, value in action.process_description.additional_env}
+            self.assertEqual(settings['CONDA_DEFAULT_ENV'], 'project')
+            self.assertTrue(settings['PATH'].startswith(str(Path(args[0]).parent)))
+        self.assertIn('main_camera_index:=2', processes[1].cmd[-3][0].text)
+
+    def test_installed_nodes_get_explicit_python_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context = self.context(source=directory)
+            nodes = [action for action in manual._launch_setup(context) if isinstance(action, Node)]
+        self.assertEqual(len(nodes), 3)
+        for node in nodes:
+            self.assertEqual(perform_substitutions(context, node.process_description.prefix),
+                             manual._resolve_python())
+
+    def test_empty_launch_task_code_preserves_node_default(self):
+        context = self.context(task_code='')
+        processes = [action for action in manual._launch_setup(context)
+                     if isinstance(action, ExecuteProcess)]
+        args = [perform_substitutions(context, word) for word in processes[-1].cmd]
+        self.assertFalse(any(arg.startswith('task_code:=') for arg in args))
+
+    def test_explicit_launch_task_code_overrides_node_default(self):
+        context = self.context(task_code='412+321+214+312')
+        processes = [action for action in manual._launch_setup(context)
+                     if isinstance(action, ExecuteProcess)]
+        args = [perform_substitutions(context, word) for word in processes[-1].cmd]
+        self.assertIn('task_code:=412+321+214+312', args)
+
+    def test_missing_explicit_python_reports_configuration_error(self):
+        with self.assertRaisesRegex(RuntimeError, '找不到指定的 Python'):
+            manual._resolve_python('/tmp/agv-no-such-python')
+
+    def test_dependency_failure_reports_environment_details(self):
+        failure = subprocess.CalledProcessError(1, ['python'], stderr='No module named cv_bridge')
+        with patch.object(manual.subprocess, 'run', side_effect=failure):
+            with self.assertRaisesRegex(RuntimeError, 'No module named cv_bridge'):
+                manual._check_python_runtime('/tmp/project/bin/python3')
+
+
+if __name__ == '__main__':
+    unittest.main()

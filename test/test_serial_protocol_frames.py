@@ -49,9 +49,9 @@ class SerialProtocolFrameTest(unittest.TestCase):
 
     def test_ring_identifier_is_two_bytes_and_yaw_starts_at_byte_eight(self):
         protocol = self.protocol()
-        protocol.circle_centre_send(15, -9, 300, -3.625)
+        protocol.circle_centre_send(15, -9, 3, -3.625)
         frame = self.frame(protocol, 14, 0x31)
-        self.assertEqual(frame[6:8], bytes([0x2c, 0x01]))
+        self.assertEqual(frame[6:8], bytes([0x03, 0x00]))
         self.assertEqual(struct.unpack('<f', frame[8:12])[0], -3.625)
 
     def test_existing_calls_default_yaw_to_zero_in_fourteen_byte_frames(self):

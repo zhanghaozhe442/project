@@ -16,7 +16,7 @@ STM32 串口通信协议 - AGV底盘控制
   0x33: x(int16) + y(int16) + target_index(uint16, 0=未配置) + yaw(float32)
   全部小端序；XOR覆盖功能码和全部10字节载荷。
 
-二维码帧 (变长, 最大64字节):
+二维码任务码帧 (数据15字节，总长20字节):
   [0x3A] [0x81] [数据长度] [数据区] [XOR校验] [0xFF]
    帧头    固定    N字节     1B       1B      帧尾
 
@@ -34,6 +34,7 @@ import struct
 import threading
 import time
 import serial
+from agv_vision.task_code import parse_task_code
 
 
 class STM32Protocol:
@@ -96,6 +97,9 @@ class STM32Protocol:
 
     def connect(self):
         """连接串口"""
+        if self.is_connected:
+            return True
+        self.disconnect()
         try:
             self._serial = serial.Serial(
                 port=self.port,
@@ -241,96 +245,81 @@ class STM32Protocol:
 
     # ========== 高层指令接口 ==========
 
-    def car_move_abs(self, x_mm, y_mm, time_ds=50):
-        """
-        绝对坐标移动
+    @staticmethod
+    def _int_field(value, minimum, maximum, name):
+        try:
+            result = int(value)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f'{name} must be an integer in {minimum}..{maximum}') from error
+        if isinstance(value, bool) or value != result or not minimum <= result <= maximum:
+            raise ValueError(f'{name} must be an integer in {minimum}..{maximum}')
+        return result
 
-        :param x_mm: X方向目标(mm), int16
-        :param y_mm: Y方向目标(mm), int16
-        :param time_ds: 运动时间(分秒, 0-255)
-        """
-        self.is_car_reached = False
-        payload = struct.pack('<hh', int(x_mm), int(y_mm))
-        payload += bytes([time_ds & 0xFF, 0x00])
-        return self._send_frame(self.CMD_MOVE_ABS, payload)
+    @staticmethod
+    def _mm_field(value, name):
+        try:
+            if not math.isfinite(value):
+                raise ValueError('nonfinite coordinate')
+            result = int(value)
+        except (TypeError, ValueError, OverflowError) as error:
+            raise ValueError(f'{name} must be a finite int16 coordinate') from error
+        if not -32768 <= result <= 32767:
+            raise ValueError(f'{name} must fit int16')
+        return result
+
+    def car_move_abs(self, x_mm, y_mm, time_ds=50):
+        """旧坐标版0x21已停用；当前STM32将0x21载荷首字节解释为区域编号。"""
+        raise ValueError('0x21 accepts a zone ID only; use car_move_to_zone(0..4)')
 
     def car_move_rel(self, x_mm, y_mm, time_ds=50):
-        """
-        相对坐标移动
-
-        :param x_mm: X方向位移(mm), int16
-        :param y_mm: Y方向位移(mm), int16
-        :param time_ds: 运动时间(分秒)
-        """
+        """0x22：相对XY(int16 mm) + 时间(uint8，0.1秒)。"""
+        x = self._mm_field(x_mm, 'x_mm')
+        y = self._mm_field(y_mm, 'y_mm')
+        duration = self._int_field(time_ds, 0, 255, 'time_ds')
         self.is_car_reached = False
-        payload = struct.pack('<hh', int(x_mm), int(y_mm))
-        payload += bytes([time_ds & 0xFF, 0x00])
-        return self._send_frame(self.CMD_MOVE_REL, payload)
+        return self._send_frame(self.CMD_MOVE_REL, struct.pack('<hhBB', x, y, duration, 0))
 
     def circle_centre_send(self, offset_x, offset_y, ring_id=0, yaw_angle=0.0):
-        """发送14字节0x31: XY(int16 LE) + 环号(uint16 LE) + yaw(float32 LE)。
-
-        yaw单位为度，保留小数；原stable字段已移除。
-        ring_id=0表示未指定，1/2/3为目标环号。
-        """
-        if not math.isfinite(yaw_angle):
-            raise ValueError('yaw_angle must be finite')
-        payload = struct.pack('<hhHf', int(offset_x), int(offset_y), int(ring_id), yaw_angle)
-        return self._send_frame(self.CMD_CIRCLE_CENTRE, payload)
+        """0x31，14字节：XY int16 + 物理环号 uint16 + yaw float32（度）。"""
+        x = self._mm_field(offset_x, 'offset_x')
+        y = self._mm_field(offset_y, 'offset_y')
+        ring = self._int_field(ring_id, 0, 3, 'ring_id')
+        if not math.isfinite(yaw_angle) or abs(yaw_angle) > 3.4028234663852886e38:
+            raise ValueError('yaw_angle must be finite and fit float32')
+        return self._send_frame(self.CMD_CIRCLE_CENTRE, struct.pack('<hhHf', x, y, ring, yaw_angle))
 
     def rawdata_send(self, x_mm, y_mm, target_index=0, yaw_angle=0.0):
-        """发送14字节0x33: XY(int16 LE) + 转盘索引(uint16 LE) + yaw(float32 LE)。
-
-        target_index为0/1/2/3，0表示未配置；不接受Z深度。
-        yaw单位为度，保留小数；XOR覆盖功能码与全部10字节载荷。
-        """
-        if target_index not in (0, 1, 2, 3):
-            raise ValueError('target_index must be 0, 1, 2 or 3; Z depth is not sent')
-        if not math.isfinite(yaw_angle):
-            raise ValueError('yaw_angle must be finite')
-        payload = struct.pack('<hhHf', int(x_mm), int(y_mm), int(target_index), yaw_angle)
-        return self._send_frame(self.CMD_RAWDATA, payload)
+        """0x33，14字节：XY int16 + 车上槽号 uint16 + yaw float32；不发送Z。"""
+        x = self._mm_field(x_mm, 'x_mm')
+        y = self._mm_field(y_mm, 'y_mm')
+        slot = self._int_field(target_index, 0, 3, 'target_index')
+        if not math.isfinite(yaw_angle) or abs(yaw_angle) > 3.4028234663852886e38:
+            raise ValueError('yaw_angle must be finite and fit float32')
+        return self._send_frame(self.CMD_RAWDATA, struct.pack('<hhHf', x, y, slot, yaw_angle))
 
     def select_ring(self, ring_pos):
-        """
-        选择目标环位 (告知STM32放置/抓取哪个环)
-
-        :param ring_pos: 环位编号 1/2/3
-        """
-        payload = bytes([ring_pos & 0xFF])
-        payload += bytes(5)
-        return self._send_frame(self.CMD_SELECT_RING, payload)
+        """0x42：选择物理环号1/2/3。"""
+        ring = self._int_field(ring_pos, 1, 3, 'ring_pos')
+        return self._send_frame(self.CMD_SELECT_RING, bytes([ring]) + bytes(5))
 
     def start_pos_cali(self, enable=True, direction=0):
-        """
-        启动/停止位置校准
-
-        :param enable: True启动, False停止
-        :param direction: 校准方向 (0-3)
-        """
-        payload = bytes([
-            0x01 if enable else 0x00,
-            direction & 0xFF,
-            0x00, 0x00, 0x00, 0x00
-        ])
-        return self._send_frame(self.CMD_POS_CALI, payload)
+        """0x32：bool启动标志与0..3校准方向。"""
+        if not isinstance(enable, bool):
+            raise ValueError('enable must be a bool')
+        direction = self._int_field(direction, 0, 3, 'direction')
+        return self._send_frame(self.CMD_POS_CALI, bytes([int(enable), direction]) + bytes(4))
 
     def clear_gyro_error(self, state=1):
-        """清除陀螺仪误差"""
-        payload = bytes([state & 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00])
-        return self._send_frame(self.CMD_CLEAR_GYRO, payload)
+        """0x51：校准状态字节。"""
+        state = self._int_field(state, 0, 255, 'state')
+        return self._send_frame(self.CMD_CLEAR_GYRO, bytes([state]) + bytes(5))
 
     def car_rotate(self, angle_deg, speed=50):
-        """
-        车体旋转
-
-        :param angle_deg: 旋转角度(度), int16
-        :param speed: 旋转速度 (0-255)
-        """
+        """0x61：角度int16（度）、速度uint8。"""
+        angle = self._mm_field(angle_deg, 'angle_deg')
+        speed = self._int_field(speed, 0, 255, 'speed')
         self.is_rotate_reached = False
-        payload = struct.pack('<h', int(angle_deg))
-        payload += bytes([speed & 0xFF, 0x00, 0x00, 0x00])
-        return self._send_frame(self.CMD_ROTATE, payload)
+        return self._send_frame(self.CMD_ROTATE, struct.pack('<hBBBB', angle, speed, 0, 0, 0))
 
     def led_control(self, on=True):
         """LED开关"""
@@ -338,55 +327,21 @@ class STM32Protocol:
         return self._send_frame(self.CMD_LED, payload)
 
     def crane_execute(self, action, slot=0):
-        """
-        发送指令触发STM32执行塔吊抓取/放置动作
-
-        微调完成后调用, STM32收到后执行夹爪+升降动作。
-        动作完成后回传 0x43 响应。
-
-        :param action: 0=放置(张开夹爪放下), 1=抓取(闭合夹爪提起)
-        :param slot: 车上物料盘槽号1/2/3; 默认0保留原有不指定槽位的调用
-        载荷: [action, slot, 0, 0, 0, 0]。
-        """
-        if slot not in (0, 1, 2, 3):
-            raise ValueError('slot must be 0, 1, 2 or 3')
+        """0x44：action=0放置/1抓取，slot=0保留旧行为或1/2/3车上槽号。"""
+        action = self._int_field(action, 0, 1, 'action')
+        slot = self._int_field(slot, 0, 3, 'slot')
         self.is_crane_done = False
-        payload = bytes([action & 0xFF, slot])
-        payload += bytes(4)
-        return self._send_frame(self.CMD_CRANE_EXECUTE, payload)
+        return self._send_frame(self.CMD_CRANE_EXECUTE, bytes([action, slot]) + bytes(4))
 
     def car_move_to_zone(self, zone_id):
-        """
-        根据区域索引导航到地图指定位置
-
-        区域编号:
-          0 = 起点
-          1 = 二维码区
-          2 = 原料区(转盘)
-          3 = 粗加工区
-          4 = 暂存区
-
-        STM32 根据区域编号查表, 自行映射实际地图坐标。
-        :param zone_id: 区域编号 0-4
-        """
+        """0x21：[区域编号0..4][五字节0]，由STM32查表导航。"""
+        zone = self._int_field(zone_id, 0, 4, 'zone_id')
         self.is_car_reached = False
-        # 区域编号直接作为载荷发送, STM32 查表映射坐标
-        payload = bytes([zone_id & 0xFF])
-        payload += bytes(5)
-        return self._send_frame(self.CMD_MOVE_ABS, payload)
+        return self._send_frame(self.CMD_MOVE_ABS, bytes([zone]) + bytes(5))
 
     def servo_move(self, servo_id, angle):
-        """
-        舵机控制
-
-        :param servo_id: 舵机编号 (1-4)
-        :param angle: 角度 (float, 精度0.1度)
-        """
-        angle_int = int(angle * 10)
-        payload = bytes([servo_id & 0xFF])
-        payload += struct.pack('<H', angle_int)
-        payload += bytes([0x00, 0x00, 0x00])
-        return self._send_frame(self.CMD_SERVO, payload)
+        """当前协议未启用独立SERVO指令。"""
+        raise NotImplementedError('SERVO opcode is not enabled in the current protocol')
 
     def send_qrcode(self, text):
         """
@@ -397,16 +352,13 @@ class STM32Protocol:
 
         :param text: 二维码原始字符串, 例如 "452+321+254+312"
         """
+        parsed = parse_task_code(text)
+        if parsed is None or not parsed['parse_ok']:
+            raise ValueError('invalid task code: expected 4 valid three-digit groups')
         if not self.is_connected:
             return False
-
-        data_bytes = text.encode('ascii', errors='ignore')
+        data_bytes = parsed['code'].encode('ascii')
         data_len = len(data_bytes)
-
-        if data_len > 60:
-            print(f"[串口] 二维码数据过长 ({data_len}), 截断到60字节")
-            data_bytes = data_bytes[:60]
-            data_len = 60
 
         # 构造二维码帧
         frame = bytearray(5 + data_len)  # 头 + 功能码 + 长度 + 数据 + XOR + 尾

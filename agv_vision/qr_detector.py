@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import time
 from pyzbar import pyzbar
+from agv_vision.task_code import parse_task_code
 
 
 class QRDetector:
@@ -228,55 +229,8 @@ class QRDetector:
 
     @staticmethod
     def parse_qr_data(raw_data):
-        """
-        解析二维码内容为任务码
-
-        格式: "452+321+254+312" (4组三位数，用+连接)
-        - 第1组: 第一批物料搬运颜色和顺序
-        - 第2组: 第一批物料在粗加工区和暂存区的放置位置
-        - 第3组: 第二批物料搬运颜色和顺序
-        - 第4组: 第二批物料在粗加工区的放置位置
-
-        颜色编号: 1=红, 2=黄, 3=蓝, 4=绿, 5=黑, 6=浅蓝
-
-        :return: dict with parsed data, or None if parse fails
-        """
-        if not raw_data:
-            return None
-
-        # 清洗数据 - 去除空格和非数字/加号字符
-        cleaned = ''.join(c for c in raw_data if c.isdigit() or c == '+')
-
-        parts = cleaned.split('+')
-        if len(parts) != 4:
-            # 兼容旧格式 "123+456" (2组)
-            if len(parts) == 2:
-                parts = parts + ['000', '000']
-            else:
-                return None
-
-        try:
-            result = {
-                'raw': raw_data,
-                'batch1_colors': [int(c) for c in parts[0][:3]],
-                'batch1_positions': [int(c) for c in parts[1][:3]],
-                'batch2_colors': [int(c) for c in parts[2][:3]],
-                'batch2_positions': [int(c) for c in parts[3][:3]],
-                'parse_ok': True
-            }
-            # 验证: 每个数字应在1-6范围内(颜色编号)
-            for c in result['batch1_colors'] + result['batch2_colors']:
-                if c < 1 or c > 6:
-                    result['parse_ok'] = False
-                    break
-            # 位置编号应在1-3范围内
-            for p in result['batch1_positions'] + result['batch2_positions']:
-                if p < 1 or p > 3:
-                    result['parse_ok'] = False
-                    break
-            return result
-        except (ValueError, IndexError):
-            return None
+        """解析四组任务码；位置组逐项对应颜色，第二批暂存沿用第一批位置。"""
+        return parse_task_code(raw_data)
 
 
 # === 颜色编号映射 ===

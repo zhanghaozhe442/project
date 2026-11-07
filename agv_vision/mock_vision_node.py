@@ -32,6 +32,7 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String, Float64MultiArray
 
 from agv_interfaces.msg import QRResult
+from agv_vision.task_code import parse_task_code
 from agv_vision.sim_world import (
     IMG_W, IMG_H, CX, CY, SX, SY, NOMINAL_STANDOFF_MM,
     ZONE_POSES, ZONE_NAMES,
@@ -312,17 +313,11 @@ class MockVisionNode(Node):
         self.pub_qr.publish(result)
 
     def _fill_qr_fields(self, result):
-        """解析任务码填充消息字段 (与QRDetector.parse_qr_data一致)"""
-        parts = self.task_code.split('+')
-        if len(parts) != 4:
-            return
-        try:
-            result.batch1_colors = [int(c) for c in parts[0][:3]]
-            result.batch1_positions = [int(c) for c in parts[1][:3]]
-            result.batch2_colors = [int(c) for c in parts[2][:3]]
-            result.batch2_positions = [int(c) for c in parts[3][:3]]
-        except ValueError:
-            result.parse_ok = False
+        """仿真与真实扫码共用四组任务码规则，不截断或忽略非法字符。"""
+        parsed = parse_task_code(self.task_code)
+        result.parse_ok = bool(parsed and parsed['parse_ok'])
+        for name in ('batch1_colors', 'batch1_positions', 'batch2_colors', 'batch2_positions'):
+            setattr(result, name, list(parsed[name]) if result.parse_ok else [])
 
     # ================================================================
     #                        圆环偏移模拟

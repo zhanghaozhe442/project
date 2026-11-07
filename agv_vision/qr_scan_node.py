@@ -7,12 +7,18 @@
   /qr_scan/result (agv_interfaces/QRResult) → 发布识别结果
 """
 
+import sys
+from pathlib import Path
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
 import cv2
-from cv_bridge import CvBridge
+from agv_vision.image_bridge import ImageBridge
 
 from agv_interfaces.msg import QRResult
 from agv_vision.qr_detector import QRDetector
@@ -40,7 +46,7 @@ class QRScanNode(Node):
         )
 
         # CV Bridge
-        self.bridge = CvBridge()
+        self.bridge = ImageBridge()
 
         # 订阅
         self.sub_image = self.create_subscription(
@@ -144,7 +150,7 @@ class QRScanNode(Node):
             self.pub_result.publish(result)
 
             status = String()
-            status.data = f'success:{data}'
+            status.data = f'success:{data}' if result.parse_ok else f'invalid_task:{data}'
             self.pub_status.publish(status)
 
 
