@@ -61,13 +61,16 @@ class RingProcessTrackingTests(unittest.TestCase):
             slots = self.detect([(100, 150), (240, 150), (380, 150)])
         self.assertEqual(set(slots), {1, 2, 3})
 
-    def test_integrated_constructor_selects_ring_tracker_without_opening_camera(self):
+    def test_integrated_constructor_selects_numbered_tracker_without_opening_camera(self):
         args = process.parse_args([])
         with (patch.object(process, 'YoloDetector'),
               patch.object(process, 'open_camera', side_effect=AssertionError('不能打开独立相机')),
               contextlib.redirect_stdout(io.StringIO())):
             flow = process.RingPlaceGrabTest(args, protocol=self.flow.stm32)
-        self.assertIsInstance(flow.slot_tracker, RingSlotTracker)
+        self.assertIsInstance(flow.slot_tracker, process.NumberedRingTracker)
+        self.assertIsInstance(flow.digit_reader, process.RingDigitReader)
+        self.assertIsInstance(flow.identity_worker, process.AsyncRingIdentifier)
+        self.assertIsNone(flow.identity_worker._thread)
 
     def test_partial_visible_2_3_stays_2_3_in_mm_coordinates_and_labels(self):
         self.initialize()

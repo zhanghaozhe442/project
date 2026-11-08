@@ -9,6 +9,7 @@
 本节点复用 /camera/image_raw，需另外启动 camera_node 和 serial_bridge_node。
 画面随当前作业脚本切换，等待时显示串口/相机/到位状态；窗口也支持回车确认。
 无桌面环境时仍发布 /material_detect/processed_image。
+粗加工使用ring_process_task模块：环内ROI数字识别与缓存放置，YOLO物料框定位抓回。
 关闭窗口显示: --ros-args -p show_debug:=false
 
 交互方式：
@@ -370,6 +371,12 @@ class TaskManagerNodeManual(Node):
             'skip_qr_wait': False,
             # 当前作业脚本的检测画面；无桌面环境时仍发布 ROS 图像。
             'show_debug': True,
+            'ring_digit_backend': 'cnn',
+            'ring_digit_model_dir': '',
+            'ring_confirm_readings': 3,
+            'ring_change_readings': 5,
+            'ring_cache_sec': 3.0,
+            'ring_digit_interval_sec': 0.1,
         }
         for name, default in defaults.items():
             self.declare_parameter(name, default)
@@ -384,6 +391,9 @@ class TaskManagerNodeManual(Node):
         self.require_serial_bridge = bool(self.get_parameter('require_serial_bridge').value)
         self.skip_qr_wait = bool(self.get_parameter('skip_qr_wait').value)
         self.show_debug = bool(self.get_parameter('show_debug').value)
+        self.ring_vision_config = {name: self.get_parameter(name).value for name in (
+            'ring_digit_backend', 'ring_digit_model_dir', 'ring_confirm_readings',
+            'ring_change_readings', 'ring_cache_sec', 'ring_digit_interval_sec')}
         if self.show_debug and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             self.show_debug = False
             self.get_logger().info('无桌面显示环境，仅发布 /material_detect/processed_image')
@@ -466,6 +476,8 @@ class TaskManagerNodeManual(Node):
         self.get_logger().info('=' * 65)
 
     def destroy_node(self):
+        if self.stage == 'process' and self.flow is not None:
+            self.flow.close()
         if hasattr(self, 'keyboard_listener') and self.keyboard_listener:
             self.keyboard_listener.stop()
         if self._window_open:
@@ -743,7 +755,11 @@ class TaskManagerNodeManual(Node):
                                     '--positions', '1', '2', '3',
                                     '--grab-colors', *map(str, colors)])
             args.model, args.timeout = model, timeout
-            self.flow = proc.RingPlaceGrabTest(args, self.flow_log, protocol=self.protocol)
+            from agv_vision.ring_process_task import RingProcessTask
+            for name, value in getattr(self, 'ring_vision_config', {}).items():
+                setattr(args, name, value)
+            self.flow = RingProcessTask(args, self.flow_log, protocol=self.protocol)
+            self.get_logger().info('粗加工模块: 环内ROI数字识别与缓存放置；YOLO目标物料框定位抓回')
         elif stage == 'repository':
             args = repo.parse_args(['--colors', *map(str, self.batch1_colors),
                                     '--positions', *map(str, self.batch1_positions),
@@ -774,6 +790,7 @@ class TaskManagerNodeManual(Node):
             self._slot_colors = sorted(self.flow.order, key=self.flow.color_to_ring.__getitem__)
         elif stage == 'process':
             self._slot_colors = list(self.flow.grab_colors)
+            self.flow.close()
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)
             self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
@@ -838,6 +855,8 @@ class TaskManagerNodeManual(Node):
             self._advance_state_machine()
         except Exception as error:
             self.state = 'tested_error'
+            if self.stage == 'process' and self.flow is not None:
+                self.flow.close()
             self.get_logger().error(f'流程执行异常停止: {error}')
             self._publish_status(f'tested_error: {error}')
         finally:

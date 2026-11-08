@@ -18,9 +18,15 @@ setup(
                 'merge_turntable_loop_seq', 'test_ring_place_grab',
                 'test_ring_place', 'test_stack_place', 'material_serial',
                 'ring_serial_protocol', 'stack_serial_protocol',
+                'ring_digit_check',
+                'benchmark_ring_identity',
             )
         ]),
         (os.path.join('share', package_name), glob('best.onnx')),
+        (os.path.join('share', package_name, 'ring_ocr'), glob('models/ring_ocr/*')),
+        (os.path.join('share', package_name, 'ring_digit_cnn_v4'),
+         glob('agv_vision/models/ring_digit_cnn_v4/*.onnx') +
+         ['agv_vision/models/ring_digit_cnn_v4/manifest.json']),
     ],
     zip_safe=True,
     maintainer='dev',
@@ -37,6 +43,7 @@ setup(
             'task_manager_node = agv_vision.task_manager_node:main',
             'task_manager_node_tested = agv_vision.task_manager_node_tested:main',
             'task_manager_node_manual = agv_vision.task_manager_node_manual:main',
+            'ring_process_cached_test = agv_vision.ring_process_task:main',
             # 仿真节点 (无硬件2D仿真, ros2 launch agv_vision sim.launch.py)
             'sim_motion_controller = agv_vision.sim_motion_controller:main',
             'sim_chassis_2d = agv_vision.sim_chassis_2d:main',

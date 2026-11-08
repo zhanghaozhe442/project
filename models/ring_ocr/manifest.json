@@ -1,0 +1,6 @@
+{
+  "model": "PP-OCRv6_rec_small.onnx",
+  "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884",
+  "source": "RapidAI/RapidOCR 3.10.0 wheel",
+  "purpose": "printed ring IDs 1/2/3"
+}

@@ -1,0 +1,202 @@
+{
+  "onnx_max_errors": [
+    5.245208740234375e-06,
+    3.337860107421875e-06
+  ],
+  "load_ms": 14.01640999938536,
+  "cases": [
+    {
+      "case": "digit1_rotation0",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.9968687891960144
+    },
+    {
+      "case": "digit1_rotation90",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.9907268285751343
+    },
+    {
+      "case": "digit1_rotation180",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.9971188306808472
+    },
+    {
+      "case": "digit1_rotation270",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.9988634586334229
+    },
+    {
+      "case": "digit1_occlusion3",
+      "expected": 1,
+      "rejection_allowed": true,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit1_occlusion7",
+      "expected": 1,
+      "rejection_allowed": true,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit2_rotation0",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit2_rotation90",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit2_rotation180",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit2_rotation270",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit2_occlusion3",
+      "expected": 2,
+      "rejection_allowed": true,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit2_occlusion7",
+      "expected": 2,
+      "rejection_allowed": true,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit3_rotation0",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.9912432432174683
+    },
+    {
+      "case": "digit3_rotation90",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.9995200634002686
+    },
+    {
+      "case": "digit3_rotation180",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.9901915788650513
+    },
+    {
+      "case": "digit3_rotation270",
+      "expected": 3,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit3_occlusion3",
+      "expected": 3,
+      "rejection_allowed": true,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "digit3_occlusion7",
+      "expected": 3,
+      "rejection_allowed": true,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_None",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_0",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_4",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_5",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_6",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_7",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_8",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    },
+    {
+      "case": "negative_9",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0
+    }
+  ],
+  "clean_correct": 7,
+  "extra_ood": {
+    "count": 300,
+    "false_accept": 0,
+    "errors": []
+  },
+  "three_ring_inference": {
+    "median_ms": 1.6162430001713801,
+    "p95_ms": 1.7894449008053925,
+    "samples": 200
+  },
+  "three_ring_with_preprocessing": {
+    "median_ms": 2.371100499658496,
+    "p95_ms": 2.5105741990046226,
+    "samples": 100
+  },
+  "warning": "Synthetic evaluation only; no field accuracy claim. No thresholds changed by this evaluation.",
+  "real_hough_async_pipeline": {
+    "final_ids": [
+      "3",
+      "?",
+      "1"
+    ],
+    "first_all_ids_seconds": null,
+    "main_loop": {
+      "median_ms": 7.1232569998755935,
+      "p95_ms": 7.965648650224466,
+      "samples": 90
+    },
+    "opencv_threads": 1
+  }
+}

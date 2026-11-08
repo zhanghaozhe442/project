@@ -288,6 +288,7 @@ class TaskManagerNode(Node):
             self._slot_colors = sorted(self.flow.order, key=self.flow.color_to_ring.__getitem__)
         elif stage == 'process':
             self._slot_colors = list(self.flow.grab_colors)
+            self.flow.close()
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)
             self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
@@ -351,6 +352,8 @@ class TaskManagerNode(Node):
                     self.state = STATE_ALL_DONE
         except Exception as error:
             self.state = 'tested_error'
+            if self.stage == 'process' and self.flow is not None:
+                self.flow.close()
             self.get_logger().error(f'已测脚本流程停止: {error}')
             self._publish_status(f'tested_error: {error}')
 
@@ -533,6 +536,8 @@ def main(args=None):
         pass
     finally:
         if node is not None:
+            if node.stage == 'process' and node.flow is not None:
+                node.flow.close()
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

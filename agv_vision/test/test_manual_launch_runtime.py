@@ -12,6 +12,7 @@ from launch import LaunchContext
 from launch.actions import ExecuteProcess
 from launch.utilities import perform_substitutions
 from launch_ros.actions import Node
+from launch_ros.utilities import evaluate_parameters
 
 
 SOURCE_DIR = Path(__file__).resolve().parents[2]
@@ -72,6 +73,26 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
                      if isinstance(action, ExecuteProcess)]
         args = [perform_substitutions(context, word) for word in processes[-1].cmd]
         self.assertFalse(any(arg.startswith('task_code:=') for arg in args))
+
+    def test_ring_module_parameters_are_forwarded_to_manual_source_node(self):
+        context=self.context()
+        context.launch_configurations.update(ring_digit_backend='ocr',ring_digit_model_dir='/tmp/ring models',
+                                             ring_confirm_readings='4',ring_change_readings='6',
+                                             ring_cache_sec='4.5',ring_digit_interval_sec='0.2')
+        processes=[action for action in manual._launch_setup(context) if isinstance(action,ExecuteProcess)]
+        args=[perform_substitutions(context,word) for word in processes[-1].cmd]
+        for expected in ('ring_digit_backend:=ocr','ring_confirm_readings:=4',
+                         'ring_change_readings:=6','ring_cache_sec:=4.5','ring_digit_interval_sec:=0.2',
+                         'ring_digit_model_dir:="/tmp/ring models"'):
+            self.assertIn(expected,args)
+
+    def test_installed_manual_node_gets_ring_parameters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            context=self.context(source=directory)
+            context.launch_configurations.update(ring_cache_sec='4.5')
+            nodes=[action for action in manual._launch_setup(context) if isinstance(action,Node)]
+            parameters=evaluate_parameters(context,nodes[-1]._Node__parameters)[0]
+            self.assertEqual(parameters['ring_cache_sec'],4.5)
 
     def test_explicit_launch_task_code_overrides_node_default(self):
         context = self.context(task_code='412+321+214+312')

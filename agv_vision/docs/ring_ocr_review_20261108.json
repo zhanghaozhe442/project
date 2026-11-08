@@ -1,0 +1,818 @@
+{
+  "date": "2026-11-08",
+  "data": "synthetic only; not field accuracy",
+  "seed": 20261108,
+  "opencv": "5.0.0",
+  "opencv_threads": 1,
+  "load_ms": 232.6639900002192,
+  "groups": {
+    "blur": {
+      "total": 9,
+      "correct": 9,
+      "wrong_accept": 0,
+      "rejected": 0,
+      "timing": {
+        "samples": 9,
+        "median_ms": 45.894333999967785,
+        "p95_ms": 47.96235100038757,
+        "max_ms": 48.04923099982261
+      }
+    },
+    "cardinal_rotations": {
+      "total": 12,
+      "correct": 12,
+      "wrong_accept": 0,
+      "rejected": 0,
+      "timing": {
+        "samples": 12,
+        "median_ms": 45.69950599943695,
+        "p95_ms": 81.89520329979126,
+        "max_ms": 119.17140600053244
+      }
+    },
+    "low_contrast": {
+      "total": 6,
+      "correct": 3,
+      "wrong_accept": 0,
+      "rejected": 3,
+      "timing": {
+        "samples": 6,
+        "median_ms": 22.786698499658087,
+        "p95_ms": 47.62960375046532,
+        "max_ms": 47.87793200011947
+      }
+    },
+    "negative": {
+      "total": 8,
+      "correct": 8,
+      "wrong_accept": 0,
+      "rejected": 8,
+      "timing": {
+        "samples": 8,
+        "median_ms": 47.35018500014121,
+        "p95_ms": 48.22446094949555,
+        "max_ms": 48.23587899954873
+      }
+    },
+    "noise": {
+      "total": 6,
+      "correct": 6,
+      "wrong_accept": 0,
+      "rejected": 0,
+      "timing": {
+        "samples": 6,
+        "median_ms": 46.585504000177025,
+        "p95_ms": 49.32976925010735,
+        "max_ms": 49.86306200044055
+      }
+    },
+    "non_cardinal_rotations": {
+      "total": 12,
+      "correct": 8,
+      "wrong_accept": 0,
+      "rejected": 4,
+      "timing": {
+        "samples": 12,
+        "median_ms": 48.0884895005147,
+        "p95_ms": 49.53954274978969,
+        "max_ms": 49.69680700014578
+      }
+    },
+    "other_fonts": {
+      "total": 12,
+      "correct": 12,
+      "wrong_accept": 0,
+      "rejected": 0,
+      "timing": {
+        "samples": 12,
+        "median_ms": 48.42272750011034,
+        "p95_ms": 49.155962700297096,
+        "max_ms": 49.42580699935206
+      }
+    },
+    "partial_occlusion": {
+      "total": 6,
+      "correct": 2,
+      "wrong_accept": 1,
+      "rejected": 3,
+      "timing": {
+        "samples": 6,
+        "median_ms": 45.54128350082465,
+        "p95_ms": 47.523238500161824,
+        "max_ms": 48.06224200001452
+      }
+    },
+    "small_digits": {
+      "total": 6,
+      "correct": 6,
+      "wrong_accept": 0,
+      "rejected": 0,
+      "timing": {
+        "samples": 6,
+        "median_ms": 48.32361549961206,
+        "p95_ms": 49.89671299881593,
+        "max_ms": 50.12622599861061
+      }
+    }
+  },
+  "cases": [
+    {
+      "group": "cardinal_rotations",
+      "case": "1/0",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99995,
+      "elapsed_ms": 119.17140600053244
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "1/90",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99995,
+      "elapsed_ms": 51.396491999184946
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "1/180",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99995,
+      "elapsed_ms": 50.23937899932207
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "1/270",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99995,
+      "elapsed_ms": 48.94213899933675
+    },
+    {
+      "group": "other_fonts",
+      "case": "1/font1",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99984,
+      "elapsed_ms": 49.42580699935206
+    },
+    {
+      "group": "other_fonts",
+      "case": "1/font2",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99992,
+      "elapsed_ms": 48.85569399993983
+    },
+    {
+      "group": "other_fonts",
+      "case": "1/font3",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99992,
+      "elapsed_ms": 48.935181001070305
+    },
+    {
+      "group": "other_fonts",
+      "case": "1/font4",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99992,
+      "elapsed_ms": 48.92739599927154
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "1/-60",
+      "expected": 1,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 48.85554200154729
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "1/-30",
+      "expected": 1,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 49.41087199949834
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "1/30",
+      "expected": 1,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 48.55037400011497
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "1/60",
+      "expected": 1,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 49.69680700014578
+    },
+    {
+      "group": "small_digits",
+      "case": "1/scale0.4",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.9998,
+      "elapsed_ms": 50.12622599861061
+    },
+    {
+      "group": "small_digits",
+      "case": "1/scale0.55",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99994,
+      "elapsed_ms": 49.20817399943189
+    },
+    {
+      "group": "blur",
+      "case": "1/sigma0.8",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99988,
+      "elapsed_ms": 45.468161999451695
+    },
+    {
+      "group": "blur",
+      "case": "1/sigma1.4",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99979,
+      "elapsed_ms": 45.39916499925312
+    },
+    {
+      "group": "blur",
+      "case": "1/sigma2.0",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99175,
+      "elapsed_ms": 45.49958799907472
+    },
+    {
+      "group": "low_contrast",
+      "case": "1/fg200",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99957,
+      "elapsed_ms": 46.88461900150287
+    },
+    {
+      "group": "low_contrast",
+      "case": "1/fg215",
+      "expected": 1,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 0.06489399856945965
+    },
+    {
+      "group": "partial_occlusion",
+      "case": "1/width3",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99985,
+      "elapsed_ms": 45.70764100026281
+    },
+    {
+      "group": "partial_occlusion",
+      "case": "1/width7",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99985,
+      "elapsed_ms": 45.374926001386484
+    },
+    {
+      "group": "noise",
+      "case": "1/std10",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99992,
+      "elapsed_ms": 45.32855700017535
+    },
+    {
+      "group": "noise",
+      "case": "1/std20",
+      "expected": 1,
+      "actual": 1,
+      "confidence": 0.99975,
+      "elapsed_ms": 49.86306200044055
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "2/0",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99993,
+      "elapsed_ms": 45.452173000740004
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "2/90",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99997,
+      "elapsed_ms": 45.90120799912256
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "2/180",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99993,
+      "elapsed_ms": 45.26198399980785
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "2/270",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99997,
+      "elapsed_ms": 45.23683900151809
+    },
+    {
+      "group": "other_fonts",
+      "case": "2/font1",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99989,
+      "elapsed_ms": 46.79544200007513
+    },
+    {
+      "group": "other_fonts",
+      "case": "2/font2",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99973,
+      "elapsed_ms": 45.68315600045025
+    },
+    {
+      "group": "other_fonts",
+      "case": "2/font3",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99973,
+      "elapsed_ms": 45.4795549994742
+    },
+    {
+      "group": "other_fonts",
+      "case": "2/font4",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99973,
+      "elapsed_ms": 45.59931800031336
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "2/-60",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99996,
+      "elapsed_ms": 46.98546500003431
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "2/-30",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99953,
+      "elapsed_ms": 45.68299100174045
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "2/30",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99996,
+      "elapsed_ms": 46.0819719992287
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "2/60",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99953,
+      "elapsed_ms": 45.997680001164554
+    },
+    {
+      "group": "small_digits",
+      "case": "2/scale0.4",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99996,
+      "elapsed_ms": 46.04518999985885
+    },
+    {
+      "group": "small_digits",
+      "case": "2/scale0.55",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99994,
+      "elapsed_ms": 45.13103000135743
+    },
+    {
+      "group": "blur",
+      "case": "2/sigma0.8",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99996,
+      "elapsed_ms": 45.894333999967785
+    },
+    {
+      "group": "blur",
+      "case": "2/sigma1.4",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99997,
+      "elapsed_ms": 45.58681100024842
+    },
+    {
+      "group": "blur",
+      "case": "2/sigma2.0",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99995,
+      "elapsed_ms": 46.01390099924174
+    },
+    {
+      "group": "low_contrast",
+      "case": "2/fg200",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99996,
+      "elapsed_ms": 45.507716000429355
+    },
+    {
+      "group": "low_contrast",
+      "case": "2/fg215",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 0.065680998886819
+    },
+    {
+      "group": "partial_occlusion",
+      "case": "2/width3",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 45.90622800060373
+    },
+    {
+      "group": "partial_occlusion",
+      "case": "2/width7",
+      "expected": 2,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 45.32452999956149
+    },
+    {
+      "group": "noise",
+      "case": "2/std10",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99994,
+      "elapsed_ms": 45.78137099997548
+    },
+    {
+      "group": "noise",
+      "case": "2/std20",
+      "expected": 2,
+      "actual": 2,
+      "confidence": 0.99994,
+      "elapsed_ms": 45.69680500026152
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "3/0",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99977,
+      "elapsed_ms": 46.01553599968611
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "3/90",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99977,
+      "elapsed_ms": 45.49780399975134
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "3/180",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99977,
+      "elapsed_ms": 45.21544800081756
+    },
+    {
+      "group": "cardinal_rotations",
+      "case": "3/270",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99977,
+      "elapsed_ms": 45.45030899862468
+    },
+    {
+      "group": "other_fonts",
+      "case": "3/font1",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99981,
+      "elapsed_ms": 47.7039559991681
+    },
+    {
+      "group": "other_fonts",
+      "case": "3/font2",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99987,
+      "elapsed_ms": 48.76190799950564
+    },
+    {
+      "group": "other_fonts",
+      "case": "3/font3",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99987,
+      "elapsed_ms": 48.37645000043267
+    },
+    {
+      "group": "other_fonts",
+      "case": "3/font4",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99987,
+      "elapsed_ms": 48.46900499978801
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "3/-60",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99799,
+      "elapsed_ms": 49.20040700017125
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "3/-30",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99924,
+      "elapsed_ms": 48.06916400048067
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "3/30",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99799,
+      "elapsed_ms": 48.107815000548726
+    },
+    {
+      "group": "non_cardinal_rotations",
+      "case": "3/60",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99925,
+      "elapsed_ms": 47.90169300031266
+    },
+    {
+      "group": "small_digits",
+      "case": "3/scale0.4",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99981,
+      "elapsed_ms": 48.76647399942158
+    },
+    {
+      "group": "small_digits",
+      "case": "3/scale0.55",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99975,
+      "elapsed_ms": 47.88075699980254
+    },
+    {
+      "group": "blur",
+      "case": "3/sigma0.8",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99984,
+      "elapsed_ms": 48.04923099982261
+    },
+    {
+      "group": "blur",
+      "case": "3/sigma1.4",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99994,
+      "elapsed_ms": 47.83203100123501
+    },
+    {
+      "group": "blur",
+      "case": "3/sigma2.0",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99982,
+      "elapsed_ms": 47.680391999165295
+    },
+    {
+      "group": "low_contrast",
+      "case": "3/fg200",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99885,
+      "elapsed_ms": 47.87793200011947
+    },
+    {
+      "group": "low_contrast",
+      "case": "3/fg215",
+      "expected": 3,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 0.06519700036733411
+    },
+    {
+      "group": "partial_occlusion",
+      "case": "3/width3",
+      "expected": 3,
+      "actual": 1,
+      "confidence": 0.9433,
+      "elapsed_ms": 48.06224200001452
+    },
+    {
+      "group": "partial_occlusion",
+      "case": "3/width7",
+      "expected": 3,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 0.357218001227011
+    },
+    {
+      "group": "noise",
+      "case": "3/std10",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99985,
+      "elapsed_ms": 47.72989099910774
+    },
+    {
+      "group": "noise",
+      "case": "3/std20",
+      "expected": 3,
+      "actual": 3,
+      "confidence": 0.99984,
+      "elapsed_ms": 47.38963700037857
+    },
+    {
+      "group": "negative",
+      "case": "None",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 0.3484489989205031
+    },
+    {
+      "group": "negative",
+      "case": "0",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 47.32454100121686
+    },
+    {
+      "group": "negative",
+      "case": "4",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 47.699753999040695
+    },
+    {
+      "group": "negative",
+      "case": "5",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 47.300035001171636
+    },
+    {
+      "group": "negative",
+      "case": "6",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 0.37617199996020645
+    },
+    {
+      "group": "negative",
+      "case": "7",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 47.37582899906556
+    },
+    {
+      "group": "negative",
+      "case": "8",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 48.23587899954873
+    },
+    {
+      "group": "negative",
+      "case": "9",
+      "expected": null,
+      "actual": null,
+      "confidence": 0.0,
+      "elapsed_ms": 48.20325599939679
+    }
+  ],
+  "three_ring_ocr_batch": {
+    "samples": 16,
+    "median_ms": 148.4331954989102,
+    "p95_ms": 156.40130100064198,
+    "max_ms": 157.4130810004135
+  },
+  "asynchronous_main_loop": {
+    "samples": 120,
+    "median_ms": 11.78937500117172,
+    "p95_ms": 16.842220199396248,
+    "max_ms": 23.62594300029741
+  },
+  "first_identity_seconds": 0.9174727240006177,
+  "final_ids": [
+    "3",
+    "2",
+    "1"
+  ],
+  "note": "Batch timings include crops+four orientations per ring. Main loop excludes GUI/ROS/Yolo and uses static frames, so optical flow fast path applies.",
+  "production_default_cold_static": {
+    "frame_size": [
+      640,
+      480
+    ],
+    "hough_method": "alt",
+    "first_all_ids_seconds": 0.9270817020005779,
+    "final_ids": [
+      "3",
+      "2",
+      "1"
+    ],
+    "opencv_threads_after_ocr": 1,
+    "main_loop": {
+      "median_ms": 7.997516499017365,
+      "p95_ms": 10.436305949951917,
+      "max_ms": 169.9237920001906,
+      "samples": 100
+    },
+    "submitted_samples": 10,
+    "includes": "Hough + track association/optical flow + async polling; excludes GUI/ROS/Yolo"
+  },
+  "production_default_warm_moving": {
+    "frame_size": [
+      640,
+      480
+    ],
+    "hough_method": "alt",
+    "first_all_ids_seconds": 0.8865285539995966,
+    "final_ids": [
+      "3",
+      "2",
+      "1"
+    ],
+    "opencv_threads_after_ocr": 1,
+    "main_loop": {
+      "median_ms": 9.797966000405722,
+      "p95_ms": 13.014115249188762,
+      "max_ms": 18.04221900056291,
+      "samples": 100
+    },
+    "submitted_samples": 10,
+    "includes": "Hough + track association/optical flow + async polling; excludes GUI/ROS/Yolo"
+  },
+  "old_positional_methods_not_called_in_digit_mode": true,
+  "repeatable_occlusion_misread": [
+    {
+      "expected": 3,
+      "actual": 1,
+      "confidence": 0.9433,
+      "confirmed_after_three": [
+        1
+      ],
+      "image": "/home/zhanghaozhe/agv_vision/agv_vision/docs/ring_ocr_occlusion_misread_20261108.png"
+    }
+  ],
+  "yolo_load_ms": 28.45403100036492,
+  "three_ring_ocr_plus_yolo_batch": {
+    "median_ms": 172.6052764997803,
+    "p95_ms": 174.56038824921052,
+    "max_ms": 174.76204899867298,
+    "samples": 10
+  }
+}

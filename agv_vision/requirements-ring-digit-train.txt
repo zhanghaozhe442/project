@@ -1,0 +1,4 @@
+# project环境已有PyTorch、NumPy、OpenCV、Pillow和onnxruntime。
+# 以下两项仅用于导出训练模型；使用 --no-deps 保留现有运行环境。
+onnx==1.19.1
+ml_dtypes==0.5.3

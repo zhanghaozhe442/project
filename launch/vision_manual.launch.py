@@ -83,6 +83,19 @@ def _launch_setup(context):
         LaunchConfiguration('use_qr_camera').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context).strip()
     task_code_args = ['-p', f'task_code:={task_code}'] if task_code else []
+    ring_defaults = {
+        'ring_digit_backend': 'cnn', 'ring_digit_model_dir': '',
+        'ring_confirm_readings': 3, 'ring_change_readings': 5,
+        'ring_cache_sec': 3.0, 'ring_digit_interval_sec': 0.1,
+    }
+    ring_params = {}
+    ring_args = []
+    for name, default in ring_defaults.items():
+        value = LaunchConfiguration(name, default=str(default)).perform(context)
+        typed = type(default)(value)
+        ring_params[name] = typed
+        if value:
+            ring_args.extend(['-p', f'{name}:={json.dumps(value) if name == "ring_digit_model_dir" else value}'])
     nav_timeout = float(LaunchConfiguration('nav_timeout_sec').perform(context))
     skip_qr_wait = _as_bool(LaunchConfiguration('skip_qr_wait').perform(context))
 
@@ -134,6 +147,7 @@ def _launch_setup(context):
                     str(manual_script),
                     '--ros-args',
                     *task_code_args,
+                    *ring_args,
                     '-p', f'nav_timeout_sec:={nav_timeout}',
                     '-p', f'skip_qr_wait:={str(skip_qr_wait).lower()}',
                     '-p', f'tested_scripts_dir:={source_dir / "test"}',
@@ -176,6 +190,7 @@ def _launch_setup(context):
                 name='task_manager_node_manual',
                 parameters=[{
                     **({'task_code': task_code} if task_code else {}),
+                    **ring_params,
                     'nav_timeout_sec': nav_timeout,
                     'skip_qr_wait': skip_qr_wait,
                 }],
@@ -225,5 +240,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'source_dir', default_value=default_source,
             description='agv_vision 源码根目录'),
+        DeclareLaunchArgument('ring_digit_backend', default_value='cnn', description='环号识别cnn或ocr'),
+        DeclareLaunchArgument('ring_digit_model_dir', default_value='', description='环号模型目录；空为所选后端默认模型'),
+        DeclareLaunchArgument('ring_confirm_readings', default_value='3', description='首次编号确认所需独立识别次数'),
+        DeclareLaunchArgument('ring_change_readings', default_value='5', description='已确认环号改号所需证据数'),
+        DeclareLaunchArgument('ring_cache_sec', default_value='3.0', description='无同号有效证据后的身份缓存秒数'),
+        DeclareLaunchArgument('ring_digit_interval_sec', default_value='0.1', description='后台环内ROI识别采样间隔秒数'),
         OpaqueFunction(function=_launch_setup),
     ])

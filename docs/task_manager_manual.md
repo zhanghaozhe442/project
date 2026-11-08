@@ -92,6 +92,8 @@ ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 
 原料区仍按任务颜色顺序抓取，但按目标物理环号指定车槽，供下位机取车槽1→2→3完成粗加工放置。抓回时物料按任务码顺序回到车上槽位1/2/3（由 `--grab-colors` 指定），暂存区继续根据各槽实际颜色选择对应位置。
 
+粗加工默认在各外圆内部ROI识别印刷数字1/2/3确认物理环号，依然用Hough圆心精定位。无需三环同框，也不默认从左到右编号。详见[数字环号识别与离线自检](../agv_vision/docs/numbered_ring_identity.md)。
+
 ---
 
 ## 5. 主要 ROS 参数

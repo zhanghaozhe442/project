@@ -53,6 +53,9 @@ class TaskRouteContractTests(fixtures.TaskManagerManualTest):
         for ring in positions:
             self.assertEqual(flow.target_ring, ring)
             color = colors[positions.index(ring)]
+            flow.material_detector.detect_all = Mock(return_value=[dict(
+                color_id=color, cx=100., cy=100., conf=.99, box=(80,80,120,120))])
+            flow.material_detector.box_width_to_mm = Mock(return_value=(12.,-50.,200.))
             self.frame()
             self.assertEqual(self.frames()[-1][1], 0x33)
             self.assertEqual(struct.unpack('<hhHf', self.frames()[-1][2:-2])[2], colors.index(color) + 1)

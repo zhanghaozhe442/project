@@ -8,8 +8,8 @@
     3) 持续发送坐标流, 未进入死区前不启动完成等待
     4) 收到 0x43 crane_done, 放置完毕 -> i++ 回到 1); i>3 进入抓取阶段
 
-  抓取阶段 (按 --grab-colors 的物料顺序抓回，默认同放置，不检测颜色):
-    1) 检测物理圆环 1/2/3 的环心坐标 (与放置共用圆环检测)
+  抓取阶段 (按 --grab-colors 的物料顺序抓回，默认同放置):
+    1) 检测实际环心；默认以印刷数字确认环号，已放物料颜色辅助验证
     2) 按任务码环位顺序选择当前目标环坐标, 1/2/3 必须是物理位置
     3) 发送该物理环XY及二维码映射的转盘槽位的14字节0x33，Z仅本地使用，不发CIRCLE_CENTRE
     4) 坐标发送成功后, 开始等待0x43完成反馈, 并继续坐标流
@@ -53,6 +53,9 @@ sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_slot_tracker import RingSlotTracker
+from agv_vision.ring_digit_reader import RingDigitReader
+from agv_vision.numbered_ring_tracker import NumberedRingTracker
+from agv_vision.async_ring_identifier import AsyncRingIdentifier, identify_placed_materials
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
@@ -108,6 +111,10 @@ def parse_args(argv):
                    help='与 --colors 逐项对应的放置环位')
     p.add_argument('--grab-colors', nargs=3, type=int, choices=range(1, 7),
                    help='抓回的物料顺序及车上槽位1/2/3颜色；默认与放置顺序相同')
+    p.add_argument('--ring-id-mode', choices=('digits', 'tracking'), default='digits',
+                   help='环号来源：默认识别环内印刷数字；tracking仅保留旧版调试')
+    p.add_argument('--ring-ocr-model-dir', default=None,
+                   help='离线环号OCR模型目录')
     p.add_argument('--dz-center', '--align-center', dest='dz_center',
                    type=float, nargs=2, default=[12.0+4, -50.0],
                    metavar=('X', 'Y'),
@@ -279,6 +286,7 @@ class RingPlaceGrabTest:
         color_to_ring = {color: ring for ring, color in self.ring_colors.items()}
         self.grab_order = tuple(color_to_ring[color] for color in self.grab_colors)
         self.target_ring = self.place_order[0]
+        self._placed_rings = set()
         self.place_count = 0
         self.grab_count = 0
         self.last_mm = None
@@ -339,10 +347,18 @@ class RingPlaceGrabTest:
             center_x=self.converter.cx, center_y=self.converter.cy,
         )
 
-        self.slot_tracker = RingSlotTracker(
-            max_id=3, match_dist=90.0 * self.width / 640.0,
-            lost_frames=8, ghost_frames=30,
-        )
+        self.digit_reader = None
+        self.identity_worker = None
+        if args.ring_id_mode == 'digits':
+            self.digit_reader = RingDigitReader(model_dir=args.ring_ocr_model_dir)
+            self.slot_tracker = NumberedRingTracker(match_dist=90.0 * self.width / 640.0,
+                                                    memory_seconds=1.5)
+            self.identity_worker = AsyncRingIdentifier(self.digit_reader, self.material_detector)
+        else:
+            self.slot_tracker = RingSlotTracker(
+                max_id=3, match_dist=90.0 * self.width / 640.0,
+                lost_frames=8, ghost_frames=30,
+            )
 
         self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
@@ -408,7 +424,7 @@ class RingPlaceGrabTest:
     #     return False
 
     # ---------------- 视觉 ----------------
-    # 进场先让三个环连续可见以建立固定环号；遮挡后不压缩编号。
+    # 默认以印刷数字确定物理环号；不要求三环同框，不按左右位置分配编号。
 
     def _detect_slots(self, result, frame=None):
         if len(result.get('centers_3', [])) == 3:
@@ -421,7 +437,22 @@ class RingPlaceGrabTest:
             centers = []
 
         dets = [{'cx': float(c[0]), 'cy': float(c[1])} for c in centers]
-        tracked = self.slot_tracker.update(dets, frame=frame)
+        reader = getattr(self, 'digit_reader', None)
+        worker = getattr(self, 'identity_worker', None)
+        if worker is not None:
+            # 实时线程只做Hough轨迹关联；OCR/Yolo在后台处理最新快照。
+            self.slot_tracker.update(dets, frame=frame)
+            placed = getattr(self, '_placed_rings', set())
+            context = tuple(sorted((color, ring) for ring, color in self.ring_colors.items() if ring in placed))
+            self.slot_tracker.apply_identifications(worker.poll(context))
+            tracked = self.slot_tracker.observed_results(dets)
+            worker.submit(frame, dets, result, context)
+        elif reader is not None:
+            reader.annotate(frame, dets, result)
+            self._identify_covered_rings(frame, dets, result)
+            tracked = self.slot_tracker.update(dets, frame=frame)
+        else:
+            tracked = self.slot_tracker.update(dets, frame=frame)
         self._slot_tracking_status = self.slot_tracker.status
         slot_mm = {}
         # 槽位像素位置 + 实际代号 (x从左到右, 与 centers_3/centers_2 同序)
@@ -439,6 +470,20 @@ class RingPlaceGrabTest:
             if mm is not None:
                 slot_mm[t['slot_id']] = (mm[0], mm[1])
         return slot_mm
+
+    def _identify_covered_rings(self, frame, detections, result):
+        """仅对已反馈放置完成的环，用任务颜色与实测环心交叉验证身份。"""
+        placed = getattr(self, '_placed_rings', set())
+        if not placed or frame is None or not detections:
+            return
+        colors_to_ring = {color: ring for ring, color in self.ring_colors.items() if ring in placed}
+        material_detections = self.material_detector.detect_all(frame)
+        identify_placed_materials(detections, material_detections, colors_to_ring, result)
+
+    def close(self):
+        worker = getattr(self, 'identity_worker', None)
+        if worker is not None:
+            worker.close()
 
     def _target(self, slot_mm):
         # 目标环不可见时停止坐标流，不能把2号环坐标标成另一个目标环。
@@ -558,7 +603,7 @@ class RingPlaceGrabTest:
                             + getattr(self, '_slot_tracking_status', ''))
         else:
             tx, ty = target
-            # 检测物理环心坐标，不检测颜色；转盘索引仍由二维码映射确定。
+            # 使用实测环心坐标；车槽索引按抓回物料顺序映射。
             self.last_mm = (tx, ty)
             target_color = getattr(self, 'ring_colors', {}).get(
                 self.target_ring, self.target_ring)
@@ -592,6 +637,9 @@ class RingPlaceGrabTest:
         place_order = getattr(self, 'place_order', PLACE_ORDER)
         grab_order = getattr(self, 'grab_order', GRAB_ORDER)
         if tag == '放置':
+            if not hasattr(self, '_placed_rings'):
+                self._placed_rings = set()
+            self._placed_rings.add(self.target_ring)
             self.place_count += 1
             self.place_idx += 1          # i++
             if self.place_idx >= len(place_order):
@@ -605,6 +653,7 @@ class RingPlaceGrabTest:
                 return
             self.target_ring = place_order[self.place_idx]
         else:
+            getattr(self, '_placed_rings', set()).discard(self.target_ring)
             self.grab_count += 1
             self.grab_idx += 1
             if self.grab_idx >= len(grab_order):
@@ -631,6 +680,7 @@ class RingPlaceGrabTest:
         self._dz_count = 0
 
     def restart(self):
+        self._placed_rings = set()
         self.phase = PHASE_PLACE
         self.place_count = self.grab_count = 0
         self.place_idx = 0
@@ -770,7 +820,7 @@ class RingPlaceGrabTest:
     def run(self):
         print(f'✅ 摄像头: {self.cam_idx} {self.width}x{self.height}')
         print(f'✅ 放置顺序: {self.place_order} (0x31) | '
-              f'抓取物理环位: {self.grab_order} (0x33)，不检测颜色 '
+              f'抓取物理环位: {self.grab_order} (0x33)，环号模式={self.args.ring_id_mode} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
         print('放置阶段每帧发 1 条 CIRCLE_CENTRE(0x31), '
               '抓取阶段发目标物理环 RAWDATA(0x33), 不发 CIRCLE_CENTRE')
@@ -849,11 +899,15 @@ def main():
             ros_pub = None
     else:
         print('ℹ️  未启用 ROS2 话题 (加 --ros 可强制启用)')
+    flow = None
     try:
-        RingPlaceGrabTest(args, ros_pub=ros_pub).run()
+        flow = RingPlaceGrabTest(args, ros_pub=ros_pub)
+        flow.run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:
+        if flow is not None:
+            flow.close()
         if ros_pub is not None:
             ros_pub.shutdown()
 
