@@ -172,24 +172,24 @@ class STM32Protocol:
                 # 检查移动到位响应
                 if len(buffer) >= 4:
                     if buffer[-4:] == bytearray(self.RESP_MOVE_DONE):
-                        self._notify_rx('car_reached', buffer[-4:])
                         self.is_car_reached = True
+                        self._notify_rx('car_reached', buffer[-4:])
                         if self.on_car_reached:
                             self.on_car_reached()
                         buffer.clear()
                         continue
 
                     if buffer[-4:] == bytearray(self.RESP_ROTATE_DONE):
-                        self._notify_rx('rotate_reached', buffer[-4:])
                         self.is_rotate_reached = True
+                        self._notify_rx('rotate_reached', buffer[-4:])
                         if self.on_rotate_reached:
                             self.on_rotate_reached()
                         buffer.clear()
                         continue
 
                     if buffer[-4:] == bytearray(self.RESP_CRANE_DONE):
-                        self._notify_rx('crane_done', buffer[-4:])
                         self.is_crane_done = True
+                        self._notify_rx('crane_done', buffer[-4:])
                         if self.on_crane_done:
                             self.on_crane_done()
                         buffer.clear()

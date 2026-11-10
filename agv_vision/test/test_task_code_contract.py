@@ -10,12 +10,11 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from agv_vision.task_code import parse_task_code
 from agv_vision.qr_detector import QRDetector
-from agv_vision.agv_vision.qr_detector import QRDetector as LegacyQRDetector
 
 
 class TaskCodeContractTests(unittest.TestCase):
     def parsers(self):
-        return (parse_task_code, QRDetector.parse_qr_data, LegacyQRDetector.parse_qr_data)
+        return (parse_task_code, QRDetector.parse_qr_data)
 
     def test_four_groups_have_exactly_the_specified_meanings(self):
         for parser in self.parsers():

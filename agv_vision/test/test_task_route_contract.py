@@ -38,13 +38,13 @@ class TaskRouteContractTests(fixtures.TaskManagerManualTest):
         n = self.node
         n._start_stage('process')
         flow = n.flow
-        self.assertEqual(flow.place_order, (1, 2, 3))
+        self.assertEqual(flow.place_order, tuple(positions))
         self.assertEqual(flow.grab_order, tuple(positions))
         self.assertEqual(flow.ring_colors, dict(zip(positions, colors)))
         self.assertEqual(n._slot_colors, flow.place_colors)
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (12., -50.) for r in positions})
-        for ring in (1, 2, 3):
+        for ring in positions:
             self.assertEqual(flow.target_ring, ring)
             self.frame()
             self.assertEqual(self.frames()[-1][1], 0x31)
@@ -63,7 +63,7 @@ class TaskRouteContractTests(fixtures.TaskManagerManualTest):
         n._finish_stage()
         self.assertEqual(n._slot_colors, colors)
 
-    def test_fixed_ring_placement_preserves_materials_and_route_for_all_position_permutations(self):
+    def test_qr_placement_order_preserves_materials_and_route_for_all_position_permutations(self):
         n = self.node
         c1, c2 = [4, 1, 2], [2, 1, 4]
         for first_positions in permutations((1, 2, 3)):
@@ -74,7 +74,7 @@ class TaskRouteContractTests(fixtures.TaskManagerManualTest):
                     self.assertTrue(n._apply_task_code(code))
                     n._start_stage('turntable')
                     self.assertEqual(n.flow.order, c1)
-                    self.assertEqual(n.flow.color_to_ring, dict(zip(c1, p1)))
+                    self.assertEqual(n.flow.color_to_ring, {color: slot for slot, color in enumerate(c1, 1)})
                     n._finish_stage()
                     self.process(c1, p1)
 
@@ -95,7 +95,7 @@ class TaskRouteContractTests(fixtures.TaskManagerManualTest):
 
                     n._start_stage('turntable')
                     self.assertEqual(n.flow.order, c2)
-                    self.assertEqual(n.flow.color_to_ring, dict(zip(c2, p2)))
+                    self.assertEqual(n.flow.color_to_ring, {color: slot for slot, color in enumerate(c2, 1)})
                     n._finish_stage()
                     self.process(c2, p2)
 

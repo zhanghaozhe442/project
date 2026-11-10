@@ -1,6 +1,6 @@
 # 轻量环号模型训练结果（候选，2026-11-08）
 
-模型已经训练、导出并完成离线复核，当前**尚未达到可直接替换现场流程的标准**。没有现场数字照片/视频，训练及测试均为合成数据。训练阶段未修改默认入口；后续按用户要求，手动任务已通过[缓存粗加工模块](ring_process_cached_module.md)接入此候选模型，仍保留以下精度与拒识限制。
+模型已经训练、导出并完成离线复核，当前**尚未达到可直接替换现场流程的标准**。训练时未使用现场数字照片/视频，训练及测试均为合成数据。训练阶段未修改默认入口；后续候选模型通过[缓存粗加工模块](ring_process_cached_module.md)接入测试，仍保留以下精度与拒识限制。现场出现大量拒识后，独立脚本的默认后端已切回通用OCR。
 
 ## 交付文件
 
@@ -97,7 +97,7 @@ CPU ONNX Runtime，两个网络共用批量三个环：
   --model-dir models/ring_digit_cnn_v4
 ```
 
-兼容入口`RingDigitReader(model_dir=...)`会根据模型清单自动加载轻量分类器。原独立粗加工脚本的`--ring-ocr-model-dir`可以显式传入候选目录；新独立脚本与手动任务默认使用v4，配置与YOLO抓回行为见[模块说明](ring_process_cached_module.md)。
+兼容入口`RingDigitReader(model_dir=...)`会根据模型清单自动加载轻量分类器。原独立粗加工脚本的`--ring-ocr-model-dir`可以显式传入候选目录；新独立脚本当前默认使用通用OCR，显式指定`--ring-digit-backend cnn`才使用CNN候选，配置与YOLO抓回行为见[模块说明](ring_process_cached_module.md)。
 
 本次最后一轮训练命令：
 

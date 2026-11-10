@@ -2,6 +2,8 @@
 
 入口：`agv_vision/test/test_ring_process_cached.py`；作业模块：`ring_process_task.py`；环内ROI识别及缓存：`ring_identity_cache.py`。`task_manager_node_manual`的粗加工阶段已调用同一个`RingProcessTask`。
 
+当前独立测试、相机节点、手动/已测状态机的原料、粗加工、暂存和码垛阶段统一默认640×480。各阶段使用已有的640宽度标定参数，码垛默认ROI为`[0, 0, 640, 480]`。手动launch的源码与安装入口默认均为OCR。
+
 ## 独立测试
 
 在源码包目录`/home/zhanghaozhe/agv_vision/agv_vision`运行：
@@ -10,7 +12,7 @@
 /home/zhanghaozhe/miniconda3/envs/project/bin/python3 test/test_ring_process_cached.py --camera 2
 ```
 
-默认显示主画面和三个环内ROI小图，使用内存串口记录封包，不连接硬件。按`c`或空格模拟完成反馈，`r`重置流程及缓存，`q`退出。显式添加`--serial-port /dev/ttyACM0`才连接串口并执行坐标流；串口模式不提供按键伪造完成反馈。
+默认显示主画面和三个环内ROI小图，并连接`/dev/ttyACM0`、115200波特率发送真实坐标帧，连接失败会直接报错。也可用`--serial-port`指定其他设备。串口模式使用真实0x43反馈推进；`r`重置流程及缓存，`q`退出。添加`--preview`才使用内存预览，不连接硬件，此时可按`c`或空格模拟完成反馈。启动时会明确打印串口模式或PREVIEW。
 
 直接检查YOLO抓回，不等待数字识别或放置完成：
 
@@ -23,7 +25,7 @@
 
 ```bash
 /home/zhanghaozhe/miniconda3/envs/project/bin/python3 test/test_ring_process_cached.py \
-  --image .training/ring_module_scene.png --headless --frames 24 \
+  --preview --image .training/ring_module_scene.png --headless --frames 24 \
   --output .training/ring_module_preview
 ```
 
@@ -33,7 +35,7 @@
 
 保持原Hough同心圆检测：每组取最大半径覆盖外圆内部ROI，圆形掩膜排除圈外背景。数字只提供身份，坐标仍取当前帧Hough实测圆心。ROI边框在主画面显示，单独窗口显示原始环内裁剪。
 
-默认使用已训练的v4轻量候选模型，后台最多每0.1秒采样一次。沿用模型的校准门槛；可选择`--ring-digit-backend ocr`作通用OCR对比，或用`--ring-digit-model-dir`指定其他兼容目录。
+默认已切回通用OCR，后台最多每0.1秒提交一次采样，实际识别完成速度取决于OCR推理耗时。CNN候选模型在现场出现三环均拒识，暂不作为默认后端；可显式选择`--ring-digit-backend cnn`继续离线对比。`--ring-digit-model-dir`留空使用所选后端默认目录，切换回OCR时不要指定CNN模型目录。
 
 - 首次建号：最近识别窗口至少3次同号有效证据，且比其他号码的证据多至少2次。
 - 改号：至少5次支持其他号码的证据，且新号码没有被其他缓存轨迹占用。
@@ -54,7 +56,7 @@
 
 同色目标有多个、框被图像边界截断、坐标非有限或越界时，跳过本帧，不发送旧物料坐标，也不借用任何缓存环心。首次成功发送才等待0x43；完成反馈切换目标后，不复用上一颜色的检测结果。尚未开始YOLO抓回时的旧0x43不会跳过目标。
 
-放置阶段沿用原0x31与死区/完成反馈处理；两批任务、车槽映射和其他区域步骤保持现有手动任务规则。
+放置阶段沿用原0x31与死区/完成反馈处理，严格按指令码的位置组依次放置：第一批使用第2组，第二批使用第4组，颜色分别与第1/3组逐项对应。原料按本批颜色顺序装入车槽1/2/3，下位机依次取槽时才能与放置顺序对应。例：`412+321+214+312`第一批绿→3、红→2、黄→1；第二批黄→3、红→1、绿→2。独立测试与状态机使用相同顺序，环号识别结果不改变任务顺序。
 
 ## 手动任务启动参数
 
@@ -62,7 +64,7 @@
 
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
-| `ring_digit_backend` | `cnn` | `cnn`轻量模型或`ocr`通用OCR |
+| `ring_digit_backend` | `ocr` | `ocr`通用OCR或`cnn`轻量候选模型 |
 | `ring_digit_model_dir` | 空 | 使用该后端默认目录 |
 | `ring_confirm_readings` | 3 | 首次建号证据数 |
 | `ring_change_readings` | 5 | 已确认身份改号证据数，必须大于首次建号数 |
@@ -74,7 +76,7 @@
 ```bash
 ros2 launch launch/vision_manual.launch.py \
   serial_port:=/dev/ttyACM0 main_camera_index:=2 \
-  ring_digit_backend:=cnn ring_cache_sec:=3.0 \
+  ring_digit_backend:=ocr ring_cache_sec:=3.0 \
   ring_confirm_readings:=3 ring_change_readings:=5
 ```
 

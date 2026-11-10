@@ -136,6 +136,7 @@ class ManualDiagnosticsTests(fixtures.TaskManagerManualTest):
         with contextlib.redirect_stdout(io.StringIO()):
             n._start_stage('turntable')
             n.flow.phase = self.modules[0].PHASE_TUNE
+            n.flow._send_rawdata(12, -50, 200, target_index=1)
             n.crane_done_callback(SimpleNamespace(data=True))
         self.assertEqual(n.flow.done_count, 1)
         self.assertEqual(n.flow._cur_target_color, 1)
@@ -154,6 +155,7 @@ class ManualDiagnosticsTests(fixtures.TaskManagerManualTest):
         with contextlib.redirect_stdout(io.StringIO()):
             n._start_stage('turntable')
             n.flow.phase = tt.PHASE_TUNE
+            n.flow._send_rawdata(12, -50, 200, target_index=1)
             n.flow._last_crane_rx_t = time.time()
             n.crane_done_callback(SimpleNamespace(data=True))
         self.assertEqual(n.flow.done_count, 0)

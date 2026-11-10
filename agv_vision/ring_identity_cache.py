@@ -72,7 +72,7 @@ class CachedRingTracker(NumberedRingTracker):
 
 
 class RingIdentityVision:
-    def __init__(self, model_dir='', backend='cnn', confirm_readings=3, change_readings=5,
+    def __init__(self, model_dir='', backend='ocr', confirm_readings=3, change_readings=5,
                  memory_seconds=3., interval=.1, count_confirm_frames=3, match_dist=90.,
                  reader=None, worker=None):
         if backend not in ('cnn','ocr') or interval<0 or count_confirm_frames<2:

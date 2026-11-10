@@ -56,7 +56,11 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
                         for key, value in action.process_description.additional_env}
             self.assertEqual(settings['CONDA_DEFAULT_ENV'], 'project')
             self.assertTrue(settings['PATH'].startswith(str(Path(args[0]).parent)))
-        self.assertIn('main_camera_index:=2', processes[1].cmd[-3][0].text)
+        camera_args = [perform_substitutions(context, word) for word in processes[1].cmd]
+        for expected in ('main_camera_index:=2', 'frame_width:=640', 'frame_height:=480'):
+            self.assertIn(expected, camera_args)
+        manual_args = [perform_substitutions(context, word) for word in processes[-1].cmd]
+        self.assertIn('ring_digit_backend:=ocr', manual_args)
 
     def test_installed_nodes_get_explicit_python_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,6 +70,10 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
         for node in nodes:
             self.assertEqual(perform_substitutions(context, node.process_description.prefix),
                              manual._resolve_python())
+        camera_params = evaluate_parameters(context, nodes[1]._Node__parameters)[0]
+        self.assertEqual((camera_params['frame_width'], camera_params['frame_height']), (640, 480))
+        task_params = evaluate_parameters(context, nodes[-1]._Node__parameters)[0]
+        self.assertEqual(task_params['ring_digit_backend'], 'ocr')
 
     def test_empty_launch_task_code_preserves_node_default(self):
         context = self.context(task_code='')

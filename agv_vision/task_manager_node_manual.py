@@ -371,7 +371,7 @@ class TaskManagerNodeManual(Node):
             'skip_qr_wait': False,
             # 当前作业脚本的检测画面；无桌面环境时仍发布 ROS 图像。
             'show_debug': True,
-            'ring_digit_backend': 'cnn',
+            'ring_digit_backend': 'ocr',
             'ring_digit_model_dir': '',
             'ring_confirm_readings': 3,
             'ring_change_readings': 5,
@@ -744,15 +744,14 @@ class TaskManagerNodeManual(Node):
         if stage == 'turntable':
             args = tt.parse_args([])
             args.order = list(colors)
-            # 按任务颜色顺序抓取，预装到对应物理环号的车槽，供1→2→3放置。
-            args.task_map = dict(zip(colors, positions))
+            # 按任务颜色顺序装入车槽1/2/3，粗加工按同一顺序逐项放置。
+            args.task_map = {color: slot for slot, color in enumerate(colors, 1)}
             args.model = model
             self.flow = tt.MergeTurntableLoop(args, self.flow_log, protocol=self.protocol)
         elif stage == 'process':
-            # 调试：物理环1→2→3放置，保留任务码指定的物料对应关系。
-            ring_colors = dict(zip(positions, colors))
-            args = proc.parse_args(['--colors', *map(str, (ring_colors[r] for r in (1, 2, 3))),
-                                    '--positions', '1', '2', '3',
+            # 颜色与位置逐项对应，按指令码第2/4组的原始顺序放置。
+            args = proc.parse_args(['--colors', *map(str, colors),
+                                    '--positions', *map(str, positions),
                                     '--grab-colors', *map(str, colors)])
             args.model, args.timeout = model, timeout
             from agv_vision.ring_process_task import RingProcessTask

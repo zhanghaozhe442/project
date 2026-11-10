@@ -1,6 +1,8 @@
 """粗加工新模块实际封包回归；没有相机、窗口或串口操作。"""
 import contextlib
 import io
+import json
+from itertools import permutations
 from pathlib import Path
 import struct
 import sys
@@ -11,6 +13,7 @@ import numpy as np
 
 sys.path[:0]=[str(Path(__file__).resolve().parents[2]),str(Path(__file__).resolve().parents[2]/'test')]
 from agv_vision.ring_process_task import RingProcessTask,legacy
+from agv_vision import ring_process_task
 from agv_vision.serial_protocol import STM32Protocol
 
 
@@ -94,6 +97,23 @@ import test_task_manager_manual as manual_fixtures
 
 
 class ManualProcessModuleTests(manual_fixtures.TaskManagerManualTest):
+    def test_stages_use_640_image_geometry_and_corresponding_calibration(self):
+        n = self.node
+        n._slot_colors = list(n.batch1_colors)
+        n._first_round_colors = list(n.batch1_colors)
+        for index, stage in enumerate(('turntable', 'process', 'repository', 'stack')):
+            with self.subTest(stage=stage):
+                n._start_stage(stage)
+                try:
+                    width = 640
+                    self.assertEqual((n.flow.width, n.flow.height), (width, width * 3 // 4))
+                    self.assertEqual(n.flow.args.res, width)
+                    self.assertEqual(n.flow.converter.fx, n.modules[index].INTRINSICS[width]['fx'])
+                    self.assertEqual(n.flow.converter.cy, n.modules[index].INTRINSICS[width]['cy'])
+                finally:
+                    if stage == 'process':
+                        n.flow.close()
+
     def test_manual_process_selects_module_and_forwards_ring_settings(self):
         n=self.node
         n.ring_vision_config=dict(ring_digit_backend='ocr',ring_digit_model_dir='',
@@ -107,6 +127,111 @@ class ManualProcessModuleTests(manual_fixtures.TaskManagerManualTest):
         self.assertEqual(n.flow.identity.worker.interval,.2)
         self.assertIsNone(n.flow.cap)
         n.flow.close()
+
+
+class ProcessCliOrderTests(unittest.TestCase):
+    def test_both_batches_preserve_qr_color_and_position_order(self):
+        class StopBeforeCamera(Exception):
+            pass
+
+        for batch in (1, 2):
+            colors = [4, 1, 2] if batch == 1 else [2, 1, 4]
+            for positions in permutations((1, 2, 3)):
+                groups = ['412', '321', '214', '312']
+                groups[2 * batch - 1] = ''.join(map(str, positions))
+                with self.subTest(batch=batch, positions=positions):
+                    with patch.object(ring_process_task, 'RingProcessTask',
+                                      side_effect=StopBeforeCamera) as create:
+                        with self.assertRaises(StopBeforeCamera):
+                            ring_process_task.main(['--preview', '--no-ros', '--task-code', '+'.join(groups),
+                                                    '--batch', str(batch), '--headless'])
+                    args = create.call_args.args[0]
+                    self.assertEqual(list(args.colors), colors)
+                    self.assertEqual(tuple(args.positions), positions)
+                    self.assertEqual(list(args.grab_colors), colors)
+
+
+class ProcessCliSerialTests(unittest.TestCase):
+    def run_cli(self, *options):
+        port = Mock(is_open=True)
+        camera = Mock()
+        camera.isOpened.return_value = True
+        camera.get.side_effect = lambda prop: 640 if prop == ring_process_task.cv2.CAP_PROP_FRAME_WIDTH else 480
+
+        def read_frame():
+            settings = [call.args for call in camera.set.call_args_list]
+            # 模拟只在先协商MJPEG后才接受640x480的USB相机。
+            expected = [(ring_process_task.cv2.CAP_PROP_FOURCC,
+                         ring_process_task.cv2.VideoWriter_fourcc(*'MJPG')),
+                        (ring_process_task.cv2.CAP_PROP_FRAME_WIDTH, 640),
+                        (ring_process_task.cv2.CAP_PROP_FRAME_HEIGHT, 480)]
+            shape = (480, 640, 3) if settings[:3] == expected else (240, 320, 3)
+            return True, np.zeros(shape, np.uint8)
+
+        camera.read.side_effect = read_frame
+
+        def create_flow(args, ros_pub=None, *, protocol):
+            flow = RingProcessTask(args, ros_pub, protocol=protocol)
+            self.assertIsNone(flow.digit_reader._light_reader)
+            flow.digit_reader.load = Mock()
+            flow.detector.process_frame = Mock(return_value={})
+            flow._detect_slots = Mock(return_value={3: (12., -50.)})
+            flow.material_detector.detect_all.return_value = [dict(
+                color_id=4, cx=80., cy=139., conf=.99, box=(70,120,90,158))]
+            flow.material_detector.box_width_to_mm.return_value = (111., -222., 333.)
+            flow.draw = Mock(side_effect=lambda frame: frame)
+            return flow
+
+        output = io.StringIO()
+        with patch('agv_vision.serial_protocol.serial.Serial', return_value=port) as open_port, \
+                patch.object(STM32Protocol, '_start_rx_thread'), \
+                patch.object(legacy, 'YoloDetector'), \
+                patch.object(ring_process_task, 'RingProcessTask', side_effect=create_flow), \
+                patch.object(ring_process_task.cv2, 'VideoCapture', return_value=camera), \
+                contextlib.redirect_stdout(output):
+            ring_process_task.main(['--no-ros', '--headless', '--frames', '1', *options])
+        packets = [bytes(call.args[0]) for call in port.write.call_args_list]
+        return open_port, port, packets, json.loads(output.getvalue().splitlines()[-1])
+
+    def check_packet(self, packet, code, payload):
+        self.assertEqual((len(packet), packet[0], packet[1], packet[-1]), (14, 0x39, code, 0xff))
+        self.assertEqual(struct.unpack('<hhHf', packet[2:-2]), payload)
+        self.assertEqual(packet[-2], STM32Protocol._calc_xor(packet[1:-2]))
+
+    def test_default_camera_connects_typec_port_and_writes_place_packet(self):
+        open_port, port, packets, report = self.run_cli()
+        self.assertEqual(open_port.call_args.kwargs['port'], '/dev/ttyACM0')
+        self.assertEqual(open_port.call_args.kwargs['baudrate'], 115200)
+        self.assertTrue(packets)
+        for packet in packets:
+            self.check_packet(packet, 0x31, (2, 0, 3, 0.))
+        self.assertFalse(report['preview'])
+        port.close.assert_called_once()
+
+    def test_explicit_port_writes_yolo_grab_packet(self):
+        open_port, _, packets, report = self.run_cli('--serial-port', '/dev/ttyUSB9', '--phase', 'grab')
+        self.assertEqual(open_port.call_args.kwargs['port'], '/dev/ttyUSB9')
+        self.assertTrue(packets)
+        for packet in packets:
+            self.check_packet(packet, 0x33, (111, -222, 1, 0.))
+        self.assertFalse(report['preview'])
+
+    def test_preview_does_not_open_or_write_serial_device(self):
+        open_port, port, packets, report = self.run_cli('--preview')
+        open_port.assert_not_called()
+        port.write.assert_not_called()
+        self.assertFalse(packets)
+        self.assertTrue(report['preview'])
+        self.assertGreater(report['tx_count'], 0)
+
+    def test_connection_failure_does_not_fall_back_to_preview(self):
+        from serial import SerialException
+        with patch('agv_vision.serial_protocol.serial.Serial', side_effect=SerialException('offline')), \
+                patch.object(ring_process_task.cv2, 'VideoCapture') as camera, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, '串口连接失败: /dev/ttyACM0'):
+                ring_process_task.main(['--no-ros', '--headless', '--frames', '1'])
+        camera.assert_not_called()
 
 
 if __name__=='__main__': unittest.main()

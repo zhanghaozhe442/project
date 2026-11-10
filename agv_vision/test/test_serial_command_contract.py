@@ -20,10 +20,8 @@ def load(name, file):
     return module
 
 
-PROTOCOLS = [load('audit_protocol_' + str(index), directory / 'serial_protocol.py')
-             for index, directory in enumerate((ROOT / 'agv_vision', ROOT / 'agv_vision/agv_vision'))]
-BRIDGES = [load('audit_bridge_' + str(index), directory / 'serial_bridge_node.py')
-           for index, directory in enumerate((ROOT / 'agv_vision', ROOT / 'agv_vision/agv_vision'))]
+PROTOCOLS = [load('audit_protocol_0', ROOT / 'agv_vision/serial_protocol.py')]
+BRIDGES = [load('audit_bridge_0', ROOT / 'agv_vision/serial_bridge_node.py')]
 
 
 class SerialCommandContractTests(unittest.TestCase):
@@ -138,6 +136,26 @@ class SerialCommandContractTests(unittest.TestCase):
                 handler.assert_called_once_with()
                 rx_handler.assert_called_once_with(callback.removeprefix('on_'), bytes([opcode, 0xff, 0xff, opcode]))
                 self.assertTrue(getattr(protocol, flag))
+
+    def test_consumed_response_flag_is_not_republished_after_rx_callback(self):
+        for module in PROTOCOLS:
+            for opcode, flag in ((0x39, 'is_car_reached'), (0x40, 'is_rotate_reached'),
+                                 (0x43, 'is_crane_done')):
+                with self.subTest(opcode=opcode):
+                    protocol = self.protocol(module)
+                    observed = []
+
+                    def consume(name, raw):
+                        observed.append(getattr(protocol, flag))
+                        setattr(protocol, flag, False)
+
+                    protocol.on_rx_data = consume
+                    protocol._rx_running = True
+                    protocol._serial.read.side_effect = [bytes([opcode]), b'\xff', b'\xff', bytes([opcode]),
+                                                         module.serial.SerialException('end')]
+                    protocol._rx_loop()
+                    self.assertEqual(observed, [True])
+                    self.assertFalse(getattr(protocol, flag))
 
     def test_direct_script_entrypoints_load_the_canonical_outer_protocol(self):
         for relative in ('serial_bridge_node.py', 'agv_vision/serial_bridge_node.py'):

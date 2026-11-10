@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""独立测试：环内ROI+数字缓存放置，YOLO抓回；默认只预览，不连接串口。"""
+"""独立测试：环内ROI+数字缓存放置，YOLO抓回；默认连接ttyACM0，--preview只预览。"""
 from pathlib import Path
 import sys
 
