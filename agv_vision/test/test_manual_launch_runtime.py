@@ -28,7 +28,8 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
         context = LaunchContext()
         context.launch_configurations.update({
             'source_dir': str(source), 'serial_port': '/dev/ttyACM0',
-            'baud_rate': '115200', 'main_camera_index': '2', 'use_qr_camera': 'false',
+            'baud_rate': '115200', 'main_camera_index': '2', 'qr_camera_index': '1',
+            'use_qr_camera': 'false', 'enable_qr_scan': 'true',
             'task_code': task_code, 'nav_timeout_sec': '0.0',
             'skip_qr_wait': 'false', 'python_executable': executable,
         })
@@ -60,7 +61,7 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
         for expected in ('main_camera_index:=2', 'frame_width:=640', 'frame_height:=480'):
             self.assertIn(expected, camera_args)
         manual_args = [perform_substitutions(context, word) for word in processes[-1].cmd]
-        self.assertIn('ring_digit_backend:=ocr', manual_args)
+        self.assertIn('ring_digit_backend:=cnn', manual_args)
 
     def test_installed_nodes_get_explicit_python_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -73,7 +74,7 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
         camera_params = evaluate_parameters(context, nodes[1]._Node__parameters)[0]
         self.assertEqual((camera_params['frame_width'], camera_params['frame_height']), (640, 480))
         task_params = evaluate_parameters(context, nodes[-1]._Node__parameters)[0]
-        self.assertEqual(task_params['ring_digit_backend'], 'ocr')
+        self.assertEqual(task_params['ring_digit_backend'], 'cnn')
 
     def test_empty_launch_task_code_preserves_node_default(self):
         context = self.context(task_code='')

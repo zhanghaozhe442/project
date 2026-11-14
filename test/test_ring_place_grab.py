@@ -24,6 +24,11 @@
     python test/test_ring_place_grab.py /dev/ttyUSB0
     python test/test_ring_place_grab.py --camera 0 --res 640 --port /dev/ttyUSB0
     python test/test_ring_place_grab.py --timeout 60
+    python test/test_ring_place_grab.py --headless  # 强制无窗口
+
+无 DISPLAY 时自动无窗口运行，按键直接在终端输入，无需回车；Ctrl+C 退出。
+浏览器预览默认开启: http://<NX_IP>:8080/ (--web-port 0 关闭)，
+SSH 登录时可直接查看检测画面与控制阶段状态。
     python test/test_ring_place_grab.py --align-center -20 -30
     python test/test_ring_place_grab.py --ros   # 串口收发记录发到ROS话题
 
@@ -40,7 +45,11 @@
 import argparse
 import math
 import os
+import select
 import sys
+import termios
+import threading
+import tty
 import time
 
 import cv2
@@ -59,6 +68,7 @@ from agv_vision.async_ring_identifier import AsyncRingIdentifier, identify_place
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
+from agv_vision.web_preview import PreviewState, create_server
 from ring_serial_protocol import RingSTM32Protocol as STM32Protocol
 
 from material_serial import (
@@ -115,8 +125,23 @@ def parse_args(argv):
                    help='环号来源：默认识别环内印刷数字；tracking仅保留旧版调试')
     p.add_argument('--ring-ocr-model-dir', default=None,
                    help='离线环号OCR模型目录')
+    # NX 上 OCR 单次约2秒，默认放宽确认条件；需要原严格模式时用 --ocr-strict。
+    p.add_argument('--ocr-min-conf', type=float, default=0.6,
+                   help='OCR数字最低置信度 (默认 %(default)s，原严格值0.92)')
+    p.add_argument('--ocr-confirm', type=int, default=1,
+                   help='连续几次OCR结果一致才确认环号 (默认 %(default)s，原严格值3)')
+    p.add_argument('--ocr-memory-sec', type=float, default=10.0,
+                   help='环号识别后保持多少秒 (默认 %(default)s，原严格值1.5)')
+    p.add_argument('--ocr-max-age', type=float, default=6.0,
+                   help='后台OCR结果最长有效期秒 (默认 %(default)s，原0.8/NX 3.5)')
+    p.add_argument('--ocr-threads', type=int, default=0,
+                   help='OCR线程数，0=按CPU核数 (默认 %(default)s，原2)')
+    p.add_argument('--ocr-all-rotations', action='store_true',
+                   help='每次都识别4个方向(慢)；默认先识别正向，读不出才补其他方向')
+    p.add_argument('--ocr-strict', action='store_true',
+                   help='恢复原严格参数(0.92/3次/1.5秒/4方向/2线程)')
     p.add_argument('--dz-center', '--align-center', dest='dz_center',
-                   type=float, nargs=2, default=[12.0+4, -50.0],
+                   type=float, nargs=2, default=[12.0-2, -50.0],
                    metavar=('X', 'Y'),
                    help='死区中心mm；0x31发送(环心-死区中心)偏移，'
                         '--align-center为兼容别名 (默认 %(default)s)')
@@ -133,6 +158,8 @@ def parse_args(argv):
                    help='圆环最大半径px (默认: 320=90, 640=180)')
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
+    p.add_argument('--hough-scale', type=float, default=0.5,
+                   help='Hough圆检测缩放比例，0.5=320x240提速约5倍 (默认 %(default)s)')
     p.add_argument('--model', default=os.path.join(PROJECT_DIR, 'best.onnx'),
                    help='抓取物体的 YOLO ONNX 模型路径')
     p.add_argument('--conf', type=float, default=0.25,
@@ -145,7 +172,18 @@ def parse_args(argv):
                    help='禁用ROS2话题发布')
     p.add_argument('--ros-topic', default='/ring_place_grab/serial_log',
                    help='ROS2话题名 (默认 %(default)s)')
+    p.add_argument('--web-host', default='0.0.0.0',
+                   help='内置浏览器预览监听地址 (默认 %(default)s)')
+    p.add_argument('--web-port', type=int, default=8080,
+                   help='内置浏览器预览端口，0=关闭 (默认 %(default)s)')
+    p.add_argument('--headless', '--no-gui', action='store_true',
+                   help='无窗口运行，按键从终端读取；未设置 DISPLAY 时自动开启')
     args = p.parse_args(argv)
+    args.headless = args.headless or not os.environ.get('DISPLAY')
+    # OpenCV 的 headless 构建即使有 DISPLAY 也不能创建窗口。
+    args.headless = args.headless or any(
+        line.strip().startswith('GUI:') and line.split(':', 1)[1].strip() == 'NONE'
+        for line in cv2.getBuildInformation().splitlines())
     if (args.colors is None) != (args.positions is None):
         p.error('--colors 与 --positions 必须同时指定')
     if args.colors is not None and (len(set(args.colors)) != 3 or sorted(args.positions) != [1, 2, 3]):
@@ -162,6 +200,48 @@ def parse_args(argv):
     if args.min_dist is None:
         args.min_dist = max(8, int(30 * scale))
     return args
+
+
+class TerminalKeyboard:
+    """无窗口模式从当前终端读取单键，离开时恢复终端设置。"""
+
+    def __init__(self, enabled):
+        self.enabled = enabled
+        self.fd = None
+        self.saved = None
+
+    def __enter__(self):
+        if not self.enabled:
+            return self
+        if not sys.stdin.isatty():
+            print('ℹ️  标准输入不是终端，按键不可用；SSH 交互请使用 ssh -t，Ctrl+C 退出')
+            return self
+        try:
+            self.fd = sys.stdin.fileno()
+            self.saved = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)  # 保留 Ctrl+C 信号，不等待回车。
+        except (OSError, ValueError, termios.error) as exc:
+            self.__exit__(None, None, None)
+            print(f'⚠️  终端按键初始化失败: {exc}；可用 Ctrl+C 退出')
+        return self
+
+    def read(self):
+        if self.fd is None:
+            return -1
+        ready, _, _ = select.select([self.fd], [], [], 0)
+        if not ready:
+            return -1
+        key = os.read(self.fd, 1)
+        return key[0] if key else -1
+
+    def __exit__(self, *_):
+        if self.saved is not None:
+            try:
+                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+            except (OSError, termios.error):
+                pass
+        self.fd = None
+        self.saved = None
 
 
 def usb_serial_devices():
@@ -256,6 +336,11 @@ class RosSerialLogPublisher:
         except Exception:
             pass
         try:
+            if self._spin_thread.is_alive():
+                self._spin_thread.join(timeout=2.0)
+        except Exception:
+            pass
+        try:
             self._node.destroy_node()
         except Exception:
             pass
@@ -317,6 +402,10 @@ class RingPlaceGrabTest:
                 raise SystemExit(
                     f'❌ 找不到能出图的摄像头, 可用: /dev/video{list_video_indices()}'
                 )
+            # 尽量开启 MJPG 与 30FPS 最小缓冲，避免 USB2.0 YUYV 限制在 ~15FPS
+            self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+            self.cap.set(cv2.CAP_PROP_FPS, 30)
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             self.width, self.height = set_camera_resolution(
                 self.cap, args.res, int(args.res * 0.75)
             )
@@ -328,14 +417,17 @@ class RingPlaceGrabTest:
             material_diameter_mm=50.0,
         )
 
+        hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
         self.detector = RingDetector({
             'center_x': self.width // 2,
             'center_y': self.height // 2,
             'min_radius': args.min_radius,
             'max_radius': args.max_radius,
             'hough_param1': 100.0,
-            'hough_param2': 0.85,
+            'hough_param2': 0.80 if hough_scale < 1.0 else 0.85,
             'min_dist': args.min_dist,
+            'hough_scale': hough_scale,
+            'min_group_circles': 2 if hough_scale < 1.0 else 3,
             'stability_frames': 8,
             'stability_threshold': 5.0,
             'color_detect': True,
@@ -350,10 +442,26 @@ class RingPlaceGrabTest:
         self.digit_reader = None
         self.identity_worker = None
         if args.ring_id_mode == 'digits':
-            self.digit_reader = RingDigitReader(model_dir=args.ring_ocr_model_dir)
-            self.slot_tracker = NumberedRingTracker(match_dist=90.0 * self.width / 640.0,
-                                                    memory_seconds=1.5)
-            self.identity_worker = AsyncRingIdentifier(self.digit_reader, self.material_detector)
+            if args.ocr_strict:
+                self.digit_reader = RingDigitReader(model_dir=args.ring_ocr_model_dir)
+                self.slot_tracker = NumberedRingTracker(match_dist=90.0 * self.width / 640.0,
+                                                        memory_seconds=1.5)
+                self.identity_worker = AsyncRingIdentifier(self.digit_reader, self.material_detector)
+            else:
+                self.digit_reader = RingDigitReader(
+                    model_dir=args.ring_ocr_model_dir, min_confidence=args.ocr_min_conf,
+                    upright_first=not args.ocr_all_rotations, rotation_margin=0.0,
+                    threads=args.ocr_threads, use_cuda='auto')
+                self.slot_tracker = NumberedRingTracker(
+                    match_dist=90.0 * self.width / 640.0, confirm_frames=max(1, args.ocr_confirm),
+                    min_confidence=args.ocr_min_conf, memory_seconds=args.ocr_memory_sec,
+                    strict_revision=False)
+                self.identity_worker = AsyncRingIdentifier(
+                    self.digit_reader, self.material_detector,
+                    interval=0.05, max_age=args.ocr_max_age)
+            print(f'✅ 环号OCR: strict={args.ocr_strict} conf>={self.slot_tracker.min_confidence} '
+                  f'confirm={self.slot_tracker.confirm_frames} memory={self.slot_tracker.memory_seconds}s '
+                  f'max_age={self.identity_worker.max_age}s upright_first={self.digit_reader.upright_first}')
         else:
             self.slot_tracker = RingSlotTracker(
                 max_id=3, match_dist=90.0 * self.width / 640.0,
@@ -828,60 +936,91 @@ class RingPlaceGrabTest:
               f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
               f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px 后才等待0x43；'
               f'0x44/0x42发送已注释')
-        print('等 crane_done 推进 i, 按 q 退出, 按 r 重新开始')
+        headless = getattr(self.args, 'headless', not os.environ.get('DISPLAY'))
+        if headless:
+            print('✅ 无窗口模式：终端直接按 c/空格 模拟完成，r 重置，s 截图，q/Ctrl+C 退出')
+        else:
+            print('等 crane_done 推进 i, 按 q 退出, 按 r 重新开始')
         print('-' * 60)
 
         self._reason = f'place ring{self.target_ring} align'
 
-        fail = 0
-        while True:
-            ret, frame = self.cap.read()
-            if not ret:
-                fail += 1
-                if fail >= 5:
-                    print('❌ 连续读取帧失败, 退出')
-                    break
-                continue
-            fail = 0
+        last_status = float('-inf')
+        fps_t0 = time.monotonic()
+        fps_frames = 0
+        fps_val = 0.0
+        try:
+            with TerminalKeyboard(headless) as keyboard:
+                fail = 0
+                while True:
+                    ret, frame = self.cap.read()
+                    if not ret:
+                        fail += 1
+                        if fail >= 5:
+                            print('❌ 连续读取帧失败, 退出')
+                            break
+                        continue
+                    fail = 0
+                    fps_frames += 1
+                    now_fps = time.monotonic()
+                    if now_fps - fps_t0 >= 1.0:
+                        fps_val = fps_frames / (now_fps - fps_t0)
+                        fps_frames = 0
+                        fps_t0 = now_fps
 
-            self._auto_reconnect_serial()
+                    self._auto_reconnect_serial()
 
-            result = {}
-            slot_mm = {}
-            if self.phase in (PHASE_PLACE, PHASE_GRAB):
-                result = self.detector.process_frame(frame)
-                slot_mm = self._detect_slots(result, frame)
-                if self.phase == PHASE_PLACE:
-                    self.step_place(result, slot_mm)
-                else:
-                    self.step_grab(result, slot_mm)
+                    result = {}
+                    slot_mm = {}
+                    if self.phase in (PHASE_PLACE, PHASE_GRAB):
+                        result = self.detector.process_frame(frame)
+                        slot_mm = self._detect_slots(result, frame)
+                        if self.phase == PHASE_PLACE:
+                            self.step_place(result, slot_mm)
+                        else:
+                            self.step_grab(result, slot_mm)
 
-            display = self.draw(frame, result, slot_mm)
-            cv2.imshow('Ring Place+Grab (0x31 place / 0x33 grab)',
-                       display)
+                    display = None
+                    if headless:
+                        key = keyboard.read()
+                        now = time.monotonic()
+                        if now - last_status >= 2.0:
+                            print(f'[状态] fps={fps_val:.1f} phase={self.phase} ring={self.target_ring} '
+                                  f'placed={self.place_count} grabbed={self.grab_count} '
+                                  f'waiting_0x43={self._waiting_done} '
+                                  f'coords={slot_mm} {self._reason}', flush=True)
+                            last_status = now
+                    else:
+                        display = self.draw(frame, result, slot_mm)
+                        cv2.imshow('Ring Place+Grab (0x31 place / 0x33 grab)', display)
+                        key = cv2.waitKey(1) & 0xFF
+                    if key == ord('q'):
+                        break
+                    elif key == ord('s'):
+                        path = os.path.join(
+                            SCRIPT_DIR,
+                            f'ring_place_grab_{time.strftime("%H%M%S")}.png')
+                        if display is None:
+                            display = self.draw(frame, result, slot_mm)
+                        if cv2.imwrite(path, display):
+                            print(f'✅ 截图已保存: {path}')
+                        else:
+                            print(f'❌ 截图保存失败: {path}')
+                    elif key == ord('r'):
+                        self.restart()
+                    elif key in (ord('c'), ord(' ')):
+                        if self.phase in (PHASE_PLACE, PHASE_GRAB):
+                            tag = '放置' if self.phase == PHASE_PLACE else '抓取'
+                            print(f'🔧 模拟收到 crane_done ({tag} 环'
+                                  f'{self.target_ring})')
+                            self.stm32.is_crane_done = True
+                            self._on_step_done(tag)
 
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
-                break
-            elif key == ord('s'):
-                path = os.path.join(
-                    SCRIPT_DIR,
-                    f'ring_place_grab_{time.strftime("%H%M%S")}.png')
-                cv2.imwrite(path, display)
-                print(f'✅ 截图已保存: {path}')
-            elif key == ord('r'):
-                self.restart()
-            elif key in (ord('c'), ord(' ')):
-                if self.phase in (PHASE_PLACE, PHASE_GRAB):
-                    tag = '放置' if self.phase == PHASE_PLACE else '抓取'
-                    print(f'🔧 模拟收到 crane_done ({tag} 环'
-                          f'{self.target_ring})')
-                    self.stm32.is_crane_done = True
-                    self._on_step_done(tag)
-
-        self.cap.release()
-        cv2.destroyAllWindows()
-        self.stm32.disconnect()
+        finally:
+            self.cap.release()
+            self.stm32.disconnect()
+            if not headless:
+                cv2.destroyAllWindows()
         print('✅ 程序退出')
 
 

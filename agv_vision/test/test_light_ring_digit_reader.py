@@ -75,6 +75,8 @@ class LightReaderContractTests(unittest.TestCase):
 
 
 MODEL_DIR=Path(__file__).resolve().parents[1]/'models/ring_digit_cnn_v4'
+FIELD_MODEL_DIR=Path(__file__).resolve().parents[1]/'models/ring_digit_cnn_v5'
+FIELD_CAPTURE=Path(__file__).resolve().parents[2]/'captures/usb_20261115_011552_791.jpg'
 
 
 @unittest.skipUnless((MODEL_DIR/'manifest.json').is_file(),'需要已训练的候选模型')
@@ -107,6 +109,35 @@ class ActualTinyModelTests(unittest.TestCase):
             (target/manifest['models'][0]['file']).write_bytes(b'tampered')
             with self.assertRaisesRegex(RuntimeError,'SHA256'):
                 LightRingDigitReader(target).load()
+
+
+@unittest.skipUnless((FIELD_MODEL_DIR/'manifest.json').is_file(),'需要现场微调模型v5')
+class FieldTinyModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.reader=LightRingDigitReader(FIELD_MODEL_DIR)
+        cls.reader.load()
+
+    def test_v5_uses_field_capture_training_and_relaxed_thresholds(self):
+        self.assertIn('field captures',self.reader.manifest['training_data'])
+        self.assertEqual(self.reader.manifest['thresholds'],{'1':.75,'2':.75,'3':.75})
+        self.assertEqual(self.reader.manifest['margin'],.35)
+
+    @unittest.skipUnless(FIELD_CAPTURE.is_file(),'需要现场采集图 captures/')
+    def test_field_capture_reads_all_three_rings(self):
+        from agv_vision.ring_detector import RingDetector
+        frame=cv2.imread(str(FIELD_CAPTURE))
+        self.assertIsNotNone(frame)
+        detector=RingDetector(dict(center_x=320,center_y=240,min_radius=20,max_radius=180,
+                                   min_dist=30,hough_param1=100.,hough_param2=.85))
+        result=detector.process_frame(frame)
+        centers=sorted(result['centers_3'],key=lambda center:center[0])
+        labels=[]
+        for cx,cy in centers:
+            radii=[float(r) for x,y,r in result['circles']
+                   if np.hypot(x-cx,y-cy)<=max(5.,.2*r)]
+            labels.append(self.reader.read(frame,cx,cy,max(radii))[0])
+        self.assertEqual(labels,[1,2,3])
 
 
 if __name__=='__main__':

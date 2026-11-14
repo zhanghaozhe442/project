@@ -172,7 +172,7 @@ class ProcessCliSerialTests(unittest.TestCase):
 
         def create_flow(args, ros_pub=None, *, protocol):
             flow = RingProcessTask(args, ros_pub, protocol=protocol)
-            self.assertIsNone(flow.digit_reader._light_reader)
+            self.assertIsNotNone(flow.digit_reader._light_reader)
             flow.digit_reader.load = Mock()
             flow.detector.process_frame = Mock(return_value={})
             flow._detect_slots = Mock(return_value={3: (12., -50.)})

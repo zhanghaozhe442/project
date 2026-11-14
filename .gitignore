@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 *.pyo
 models/ring_ocr/*.onnx
+captures/

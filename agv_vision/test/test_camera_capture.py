@@ -19,6 +19,10 @@ class CameraCaptureTests(unittest.TestCase):
         n.width, n.height, n.fps = 640, 480, 30.
         n.main_idx, n.qr_idx = 2, 3
         n.use_qr_cam = False
+        n.auto_camera_select = False
+        n._last_main_reconnect = n._last_qr_reconnect = float('-inf')
+        n._last_auto_scan = float('-inf')
+        n._camera_keys, n._auto_sources = {}, {}
         n.cap_main, n.cap_qr = None, None
         n._main_frames = 0
         n.lock = threading.Lock()
@@ -35,6 +39,7 @@ class CameraCaptureTests(unittest.TestCase):
               patch.object(camera.cv2, 'VideoCapture', side_effect=[first, reopened]) as capture,
               patch.object(camera.time, 'sleep')):
             n._init_cameras()
+            n._last_main_reconnect = float('-inf')
             n._reconnect_main()
         self.assertEqual(capture.call_args_list[0].args, (2, camera.cv2.CAP_V4L2))
         self.assertEqual(capture.call_args_list[1].args, (2, camera.cv2.CAP_V4L2))
@@ -70,6 +75,27 @@ class CameraCaptureTests(unittest.TestCase):
         n.pub_main.publish.assert_not_called()
         n._reconnect_main.assert_called_once()
         self.assertFalse(n.pub_status.publish.call_args.args[0].data)
+
+    def test_auto_selection_finds_same_devices_after_replug(self):
+        n = self.node
+        n.auto_camera_select = n.use_qr_cam = True
+        original = [dict(path='/dev/video2', key='main-usb', name='HD'),
+                    dict(path='/dev/video0', key='qr-usb', name='FHD')]
+        moved = [dict(path='/dev/video1', key='main-usb', name='HD'),
+                 dict(path='/dev/video4', key='qr-usb', name='FHD')]
+        with patch.object(camera, 'discover_cameras', side_effect=[original, moved]):
+            self.assertEqual(n._camera_source('main'), '/dev/video2')
+            self.assertEqual(n._camera_source('qr'), '/dev/video0')
+            n._last_auto_scan = float('-inf')
+            self.assertEqual(n._camera_source('main'), '/dev/video1')
+            self.assertEqual(n._camera_source('qr'), '/dev/video4')
+
+    def test_initial_open_failure_is_retried_by_timer(self):
+        n = self.node
+        n._reconnect_main = Mock()
+        n.timer_callback()
+        n._reconnect_main.assert_called_once()
+        n.pub_main.publish.assert_not_called()
 
 
 if __name__ == '__main__':

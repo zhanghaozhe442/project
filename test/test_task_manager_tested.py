@@ -89,7 +89,7 @@ class TestedTaskManagerTest(unittest.TestCase):
         flow = n.flow
         colors, positions = n._get_batch_data()
         self.assertEqual(flow.order, colors)
-        self.assertEqual(flow.color_to_ring, dict(zip(colors, positions)))
+        self.assertEqual(flow.color_to_ring, {color: slot for slot, color in enumerate(colors, 1)})
         flow.tt = Mock(update=Mock(return_value=True))
         flow.detector.detect_all.return_value = [
             {'color_id': colors[0], 'cx': 80, 'cy': 100, 'box': (1, 1, 30, 30)}]
@@ -106,13 +106,13 @@ class TestedTaskManagerTest(unittest.TestCase):
             self.assertFalse(any(
                 c.startswith('SELECT_RING') for c in self.commands()))
             raw = next(c for c in reversed(self.commands()) if c.startswith('RAWDATA '))
-            self.assertEqual(int(raw.split()[3]), positions[slot - 1])
+            self.assertEqual(int(raw.split()[3]), slot)
             self.frame()  # CRANE_WAIT 继续发 RAWDATA
             self.assertTrue(self.commands()[-1].startswith('RAWDATA '))
             self.feedback()
         self.frame()
         self.assertIsNone(n.flow)
-        self.assertEqual(n._slot_colors, [colors[positions.index(r)] for r in (1, 2, 3)])
+        self.assertEqual(n._slot_colors, list(colors))
         self.assertEqual(n._send_navigate.call_args.args, (3,))
 
     def run_process(self):
@@ -120,14 +120,14 @@ class TestedTaskManagerTest(unittest.TestCase):
         n.state_machine_tick()
         flow = n.flow
         colors, positions = n._get_batch_data()
-        self.assertEqual(flow.place_order, (1, 2, 3))
+        self.assertEqual(flow.place_order, tuple(positions))
         self.assertEqual(flow.grab_order, tuple(positions))
         ring_colors = dict(zip(positions, colors))
         expected_grab_colors = list(colors)
         self.assertEqual(flow.grab_colors, expected_grab_colors)
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (12., -50.) for r in positions})
-        for ring in (1, 2, 3):
+        for ring in positions:
             self.assertEqual(flow.target_ring, ring)
             self.frame()
             command = self.commands()[-1].split()
@@ -304,8 +304,8 @@ class TestedTaskManagerTest(unittest.TestCase):
 
     def test_turntable_uses_fixed_yolo_roi(self):
         flow = self.start('turntable')
-        self.assertEqual(flow.detect_roi, [0, 48, 320, 192])
-        self.assertEqual(flow.tt.roi, [0, 48, 320, 192])
+        self.assertEqual(flow.detect_roi, [0, 96, 640, 384])
+        self.assertEqual(flow.tt.roi, [0, 96, 640, 384])
 
     def test_turntable_sends_task_target_color_not_other_blocks(self):
         n = self.node
@@ -321,7 +321,7 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.frame()  # WAIT -> TUNE
         self.frame()  # TUNE 发送 RAWDATA
         raw = [c for c in self.commands() if c.startswith('RAWDATA ')][-1]
-        self.assertEqual(raw, 'RAWDATA 0 0 3 0.0')
+        self.assertEqual(raw, 'RAWDATA 0 0 1 0.0')
 
     def test_turntable_waits_without_moving_when_no_block_visible(self):
         flow = self.start('turntable')

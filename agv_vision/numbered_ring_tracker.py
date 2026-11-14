@@ -10,11 +10,13 @@ from agv_vision.ring_slot_tracker import RingSlotTracker
 
 class NumberedRingTracker(RingSlotTracker):
     def __init__(self, match_dist=90., confirm_frames=3, memory_frames=12,
-                 min_confidence=0.92, memory_seconds=None):
+                 min_confidence=0.92, memory_seconds=None, strict_revision=True):
+        """strict_revision=False: 后台OCR慢(如NX)时，轨迹短暂丢失/重捕后仍接受该轨迹的识别结果。"""
         self.confirm_frames = int(confirm_frames)
         self.memory_frames = int(memory_frames)
         self.min_confidence = float(min_confidence)
         self.memory_seconds = memory_seconds
+        self.strict_revision = bool(strict_revision)
         if min(self.confirm_frames, self.memory_frames) < 1:
             raise ValueError('环号确认帧数和记忆帧数必须为正数')
         super().__init__(match_dist=match_dist)
@@ -75,8 +77,9 @@ class NumberedRingTracker(RingSlotTracker):
         for record in records:
             track = tracks.get(record.get('_track_token'))
             sample = record.get('_identity_sample', -1)
-            if (track is None or track['missed'] or track['revision'] != record.get('_track_revision')
-                    or sample <= track['last_sample']):
+            if track is None or sample <= track['last_sample']:
+                continue
+            if self.strict_revision and (track['missed'] or track['revision'] != record.get('_track_revision')):
                 continue
             track['last_sample'] = sample
             self._observe_identity(track, record, now)

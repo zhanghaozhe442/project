@@ -2,6 +2,7 @@
 
 from queue import Empty, Full, Queue
 import math
+import os
 from threading import Event, Thread
 import time
 
@@ -30,8 +31,10 @@ def identify_placed_materials(detections, materials, colors_to_ring, result):
 
 
 class AsyncRingIdentifier:
-    def __init__(self, reader, material_detector=None, interval=0.35, max_age=0.8):
+    def __init__(self, reader, material_detector=None, interval=0.35, max_age=None):
         self.reader, self.material_detector = reader, material_detector
+        if max_age is None:
+            max_age = float(os.environ.get('AGV_RING_RESULT_MAX_AGE_SEC', '0.8'))
         self.interval, self.max_age = float(interval), float(max_age)
         self._jobs, self._results = Queue(maxsize=1), Queue(maxsize=1)
         self._stop = Event()

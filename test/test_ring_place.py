@@ -26,6 +26,8 @@
     python test/test_ring_place.py --dz-size 16 8 --dz-frames 10
     python test/test_ring_place.py --dz-center -20 -30 --dz-size 16 8
     python test/test_ring_place.py --ros   # 串口收发记录发到ROS话题
+    python test/test_ring_place.py --ring-digit-backend ocr   # 环号改回通用OCR
+    python test/test_ring_place.py --ring-digit-model-dir /path/to/model  # 指定CNN模型
 
 调试 (另开终端):
     ros2 topic echo /ring_place/serial_log
@@ -53,7 +55,7 @@ if PROJECT_DIR in sys.path:
 sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.ring_detector import RingDetector
-from agv_vision.material_detector import MaterialSlotTracker
+from agv_vision.ring_identity_cache import RingIdentityVision
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
 from ring_serial_protocol import RingSTM32Protocol as STM32Protocol
@@ -124,6 +126,18 @@ def parse_args(argv):
                    help='圆环最大半径px (默认: 320=90, 640=180)')
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
+    p.add_argument('--ring-digit-backend', choices=('cnn', 'ocr'), default='cnn',
+                   help='环号识别后端: cnn=轻量模型(默认v5), ocr=通用OCR')
+    p.add_argument('--ring-digit-model-dir', default='',
+                   help='环号模型目录；空为所选后端默认模型')
+    p.add_argument('--ring-confirm-readings', type=int, default=3,
+                   help='首次确认环号所需独立识别次数')
+    p.add_argument('--ring-change-readings', type=int, default=5,
+                   help='已确认环号改号所需证据数')
+    p.add_argument('--ring-cache-sec', type=float, default=3.0,
+                   help='无同号有效证据后的身份缓存秒数')
+    p.add_argument('--ring-digit-interval-sec', type=float, default=0.1,
+                   help='后台环内ROI识别采样间隔秒数')
     p.add_argument('--ros', action='store_true',
                    help='发布串口收发记录到ROS2话题 (检测到ROS环境会自动开启)')
     p.add_argument('--no-ros', action='store_true',
@@ -324,10 +338,20 @@ class RingPlaceTest:
         })
         self.detector.set_center(self.width // 2, self.height // 2)
 
-        self.slot_tracker = MaterialSlotTracker(
-            max_id=3, match_dist=90.0 * self.width / 640.0,
-            lost_frames=8, ghost_frames=30,
+        self.identity = RingIdentityVision(
+            model_dir=getattr(args, 'ring_digit_model_dir', ''),
+            backend=getattr(args, 'ring_digit_backend', 'cnn'),
+            confirm_readings=getattr(args, 'ring_confirm_readings', 3),
+            change_readings=getattr(args, 'ring_change_readings', 5),
+            memory_seconds=getattr(args, 'ring_cache_sec', 3.),
+            interval=getattr(args, 'ring_digit_interval_sec', .1),
+            match_dist=90.0 * self.width / 640.0,
         )
+        # 兼容旧属性；环号来自印刷数字，不再按左右位置推断。
+        self.slot_tracker = self.identity.tracker
+        self.digit_reader = self.identity.reader
+        print(f'✅ 环号识别: backend={args.ring_digit_backend} '
+              f'model={getattr(self.digit_reader, "model_dir", "-")}')
 
         self.stm32 = protocol if protocol is not None else connect_serial(args.port)
         self.stm32.on_rx_data = self._on_rx
@@ -372,22 +396,13 @@ class RingPlaceTest:
 
     # ---------------- 视觉 ----------------
 
-    def _detect_slots(self, result):
-        if len(result.get('centers_3', [])) == 3:
-            centers = result['centers_3']
-        elif len(result.get('centers_2', [])) == 2:
-            centers = result['centers_2']
-        elif result.get('detected'):
-            centers = [(result['center_x'], result['center_y'])]
-        else:
-            centers = []
-
-        dets = [{'cx': float(c[0]), 'cy': float(c[1])} for c in centers]
-        tracked = self.slot_tracker.update(dets)
+    def _detect_slots(self, result, frame=None):
+        tracked = self.identity.process(frame, result)
         slot_mm = {}
-        # 槽位像素位置 + 实际代号 (x从左到右, 与 centers_3/centers_2 同序)
+        # 槽位像素位置 + 印刷数字识别出的实际环号。
         self._slot_px = {}
-        self._slot_labels = [str(t['slot_id']) for t in tracked]
+        self._slot_labels = list(self.identity.labels)
+        self._slot_tracking_status = self.identity.status
         for t in tracked:
             self._slot_px[t['slot_id']] = (int(round(t['cx'])),
                                            int(round(t['cy'])))
@@ -401,9 +416,9 @@ class RingPlaceTest:
         return slot_mm
 
     def _target(self, slot_mm):
-        for rid in (self.target_ring, 2):
-            if rid in slot_mm:
-                return rid, slot_mm[rid]
+        # 目标环不可见时不借用2号环坐标，避免把别的环当成当前目标。
+        if self.target_ring in slot_mm:
+            return self.target_ring, slot_mm[self.target_ring]
         return None, None
 
     def _target_xy(self, slot_mm):
@@ -515,7 +530,7 @@ class RingPlaceTest:
         self.stm32.is_crane_done = False
         self.detector.reset_stability()
         self.yaw_filter.reset()
-        self.slot_tracker.reset()
+        self.identity.reset()
         self._dz_count = 0
         self._place_sent = False
         self._send_t0 = None
@@ -527,7 +542,7 @@ class RingPlaceTest:
         """按本文件的环位顺序完成整段暂存放置。"""
         if self.phase == PHASE_ALIGN:
             result = self.detector.process_frame(frame)
-            self.step_align(result, self._detect_slots(result))
+            self.step_align(result, self._detect_slots(result, frame))
         done = self.place_count == len(self.ring_seq)
         if self.phase == PHASE_DONE and not done:
             raise RuntimeError('暂存区动作超时，未完成全部放置')
@@ -644,6 +659,9 @@ class RingPlaceTest:
                     0.5, (200, 200, 200), 1)
         return display
 
+    def close(self):
+        self.identity.close()
+
     # ---------------- 主循环 ----------------
 
     def run(self):
@@ -677,7 +695,7 @@ class RingPlaceTest:
             result = self.detector.process_frame(frame)
             slot_mm = {}
             if self.phase == PHASE_ALIGN:
-                slot_mm = self._detect_slots(result)
+                slot_mm = self._detect_slots(result, frame)
                 self.step_align(result, slot_mm)
 
             display = self.draw(frame, result, slot_mm)
@@ -721,11 +739,15 @@ def main():
             ros_pub = None
     else:
         print('ℹ️  未启用 ROS2 话题 (加 --ros 可强制启用)')
+    flow = None
     try:
-        RingPlaceTest(args, ros_pub=ros_pub).run()
+        flow = RingPlaceTest(args, ros_pub=ros_pub)
+        flow.run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:
+        if flow is not None:
+            flow.close()
         if ros_pub is not None:
             ros_pub.shutdown()
 

@@ -20,7 +20,8 @@
 4. 预设指令码：运行 test/manual_preset_cmds.py 手动发送 MOVE_ABS/SELECT_RING/CRANE_EXECUTE 等指令
 
 任务流程：
-  起点 -> [按键] -> 二维码区(固定任务码) -> [按键] -> 原料区(第1轮转盘抓取)
+  起点 -> [按键] -> 二维码区(按键确认到达后触发扫码识别4组任务码，或 fallback 用固定码)
+  -> [按键] -> 原料区(第1轮转盘抓取)
   -> [按键] -> 粗加工区(第1轮放置与取回) -> [按键] -> 暂存区(第1轮放置)
   -> [按键] -> 原料区(第2轮转盘抓取) -> [按键] -> 粗加工区(第2轮放置与取回)
   -> [按键] -> 暂存区(第2轮码垛放置) -> [按键] -> 起点 -> [按键] -> 全部完成 (ALL_DONE)
@@ -53,6 +54,11 @@ from agv_vision.image_bridge import ImageBridge
 from agv_vision.qr_detector import QRDetector
 from agv_vision.material_detector import COLOR_NAMES
 
+try:
+    from agv_interfaces.msg import QRResult
+except ImportError:
+    QRResult = None
+
 STATE_IDLE = 'idle'
 STATE_GOTO_QR = 'goto_qr'
 STATE_GOTO_MATERIAL = 'goto_material'
@@ -76,9 +82,9 @@ ZONE_NAMES = {
 NAV_STATE_PROMPTS = {
     STATE_GOTO_QR: {
         'zone_id': 1,
-        'title': '【准备就绪 / 二维码区】',
-        'desc': '确认固定任务码并开始第一轮任务',
-        'action': '请确认小车在起始位置就绪，按 [回车 Enter] 或 [空格 Space] 推进至原料区',
+        'title': '【二维码区】任务码识别',
+        'desc': '到达二维码板后触发扫码（支持 /qr_scan/result 话题与主摄像头直扫）并下发 STM32 显示',
+        'action': '请将小车移动至 [二维码板] 前对准二维码，按 [回车 Enter] 或 [空格 Space] 开始扫码',
     },
     STATE_GOTO_MATERIAL: {
         'zone_id': 2,
@@ -361,7 +367,12 @@ class TaskManagerNodeManual(Node):
             'nav_timeout_sec': 0.0,
             'qr_search_step_mm': 50,
             'qr_search_max': 10,
-            # 二维码识别停用时使用的固定任务码
+            # 是否在二维码区启用真实扫码；false 时沿用固定 task_code
+            'enable_qr_scan': True,
+            'qr_scan_timeout_sec': 6.0,
+            'qr_min_consecutive': 2,
+            'qr_use_main_camera': True,
+            # enable_qr_scan=false 或 fallback 时使用的固定任务码
             'task_code': '412+321+214+312',
             # 调试时保留原任务的导航发送逻辑，按键只补充到位反馈。
             'send_nav_cmd': True,
@@ -371,7 +382,7 @@ class TaskManagerNodeManual(Node):
             'skip_qr_wait': False,
             # 当前作业脚本的检测画面；无桌面环境时仍发布 ROS 图像。
             'show_debug': True,
-            'ring_digit_backend': 'ocr',
+            'ring_digit_backend': 'cnn',
             'ring_digit_model_dir': '',
             'ring_confirm_readings': 3,
             'ring_change_readings': 5,
@@ -386,6 +397,10 @@ class TaskManagerNodeManual(Node):
         self.nav_timeout = float(self.get_parameter('nav_timeout_sec').value)
         self.qr_search_step = self.get_parameter('qr_search_step_mm').value
         self.qr_search_max = self.get_parameter('qr_search_max').value
+        self.enable_qr_scan = bool(self.get_parameter('enable_qr_scan').value)
+        self.qr_scan_timeout = float(self.get_parameter('qr_scan_timeout_sec').value)
+        self.qr_min_consecutive = max(1, int(self.get_parameter('qr_min_consecutive').value))
+        self.qr_use_main_camera = bool(self.get_parameter('qr_use_main_camera').value)
         self.task_code = self.get_parameter('task_code').value
         self.send_nav_cmd = bool(self.get_parameter('send_nav_cmd').value)
         self.require_serial_bridge = bool(self.get_parameter('require_serial_bridge').value)
@@ -436,18 +451,29 @@ class TaskManagerNodeManual(Node):
         self._frame_number = self._consumed_frame = 0
         self._first_round_colors, self._slot_colors = [], []
         self.flow, self.stage = None, None
-        self._goto_qr_nav_sent = self._qr_trigger_sent = False
+        self._goto_qr_nav_sent = self._qr_arrived = self._qr_trigger_sent = False
         self._qr_search_moving = False
         self._qr_scan_trigger_time, self._qr_search_count = 0.0, 0
+        self._qr_last_raw = ''
+        self.qr_detector = (
+            QRDetector(timeout_sec=self.qr_scan_timeout, min_consecutive=self.qr_min_consecutive)
+            if self.enable_qr_scan and self.qr_use_main_camera else None
+        )
 
         # ROS 通信
         self.pub_status = self.create_publisher(String, '/task/status', 10)
         self.pub_serial_cmd = self.create_publisher(String, '/serial_bridge/cmd', 10)
         self.pub_processed = self.create_publisher(Image, '/material_detect/processed_image', 10)
+        self.pub_qr_trigger = self.create_publisher(Bool, '/qr_scan/trigger', 10)
         self.flow_log = FlowLog(self.create_publisher(String, '/task/serial_log', 10))
         self.protocol = BridgeProtocol(self)
 
         self.sub_image = self.create_subscription(Image, '/camera/image_raw', self.image_callback, 10)
+        if QRResult is not None:
+            self.sub_qr = self.create_subscription(QRResult, '/qr_scan/result', self.qr_result_callback, 10)
+        else:
+            self.sub_qr = None
+            self.get_logger().warn('未找到 agv_interfaces.msg.QRResult，仅使用主摄像头本地扫码')
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
@@ -466,7 +492,14 @@ class TaskManagerNodeManual(Node):
 
         self.get_logger().info('=' * 65)
         self.get_logger().info('【手动按键导航任务状态机】已启动！')
-        self.get_logger().info(f'固定任务码: {self.task_code}')
+        if self.enable_qr_scan and not self.skip_qr_wait:
+            self.get_logger().info(
+                f'二维码识别: 已启用 (main_cam={self.qr_use_main_camera}, '
+                f'timeout={self.qr_scan_timeout}s, 确认帧数={self.qr_min_consecutive}; '
+                f'备用任务码: {self.task_code})'
+            )
+        else:
+            self.get_logger().info(f'固定任务码模式: {self.task_code}')
         self.get_logger().info('地点推进方式: ' + self._arrival_input_hint())
         self.get_logger().info(f'导航指令发送 send_nav_cmd={self.send_nav_cmd} '
                                '(false 时不发送 MOVE_ABS / 0x21)')
@@ -497,9 +530,16 @@ class TaskManagerNodeManual(Node):
 
     def _task_cmd_callback(self, msg):
         """ROS /task/cmd 话题字符串触发"""
-        cmd = msg.data.strip().lower()
+        raw = msg.data.strip()
+        cmd = raw.lower()
         if cmd in ('next', 'arrive', 'reach', 'step', 'ok', 'go', '1'):
             self.trigger_manual_arrive(source=f"ROS指令 /task/cmd '{cmd}'")
+        elif cmd in ('fallback', 'skip_qr', 'use_fixed') and self.state == STATE_GOTO_QR:
+            self._use_fallback_task_code(source=f"ROS指令 /task/cmd '{cmd}'")
+        elif self.state == STATE_GOTO_QR:
+            candidate = raw.split(None, 1)[1].strip() if cmd.startswith('qrcode ') else raw
+            if QRDetector.parse_qr_data(candidate) is not None:
+                self._on_qr_code_detected(candidate, source='ROS话题 /task/cmd')
 
     def trigger_manual_arrive(self, source="手动触发"):
         """设置到位标志，仅在导航等待阶段生效，防止作业中误触。"""
@@ -514,11 +554,17 @@ class TaskManagerNodeManual(Node):
             prompt_info = NAV_STATE_PROMPTS.get(self.state, {})
             title = prompt_info.get('title', self.state)
             print("\n" + "-" * 65)
-            print(f"\033[1;32m>>> [{source} 确认到位] {title}，已记录，等待状态机处理。\033[0m")
-            if self.require_serial_bridge and not self.protocol.is_connected:
-                print('串口桥未连接：导航确认已保留，区域作业将等待串口连接。')
+            if (self.state == STATE_GOTO_QR and getattr(self, '_qr_arrived', False)
+                    and getattr(self, 'enable_qr_scan', True)):
+                print(f"\033[1;32m>>> [{source}] 已请求重新触发二维码扫描；"
+                      "如需跳过扫码使用固定任务码，请发 /task/cmd fallback。\033[0m")
+                self._publish_status(f'{self.state}: rescan QR requested via {source}')
+            else:
+                print(f"\033[1;32m>>> [{source} 确认到位] {title}，已记录，等待状态机处理。\033[0m")
+                if self.require_serial_bridge and not self.protocol.is_connected:
+                    print('串口桥未连接：导航确认已保留，区域作业将等待串口连接。')
+                self._publish_status(f'{self.state}: manual arrive confirmed via {source}')
             print("-" * 65 + "\n")
-            self._publish_status(f'{self.state}: manual arrive confirmed via {source}')
         elif self.state == STATE_IDLE:
             print('\n[按键提醒] 尚在启动准备，请等待导航提示；若提示 waiting serial bridge，请先连接串口桥。')
         else:
@@ -654,10 +700,82 @@ class TaskManagerNodeManual(Node):
             return False
         for name in ('batch1_colors', 'batch1_positions', 'batch2_colors', 'batch2_positions'):
             setattr(self, name, list(parsed[name]))
+        self.applied_task_code = parsed['code']
         self.current_batch = 1
         self.color_to_ring = dict(zip(self.batch1_colors, self.batch1_positions))
         self._first_round_colors, self._slot_colors = [], []
         return True
+
+    def _send_qrcode_to_stm32(self, code):
+        """向串口桥连发 10 帧 QRCODE 指令，供下位机屏幕显示。"""
+        for _ in range(10):
+            cmd = String()
+            cmd.data = f'QRCODE {code}'
+            self.pub_serial_cmd.publish(cmd)
+        self.get_logger().info(f'已发送任务码到下位机: {code}')
+
+    def _trigger_qr_scan(self):
+        """同时触发独立扫码节点 (/qr_scan/trigger) 与主摄像头本地 QRDetector。"""
+        self._qr_trigger_sent = True
+        self._qr_scan_trigger_time = time.time()
+        pub_trigger = getattr(self, 'pub_qr_trigger', None)
+        if pub_trigger is not None:
+            msg = Bool()
+            msg.data = True
+            pub_trigger.publish(msg)
+        detector = getattr(self, 'qr_detector', None)
+        if detector is not None and getattr(self, 'qr_use_main_camera', True):
+            detector.start_scan()
+
+    def _on_qr_code_detected(self, data, source='扫码'):
+        """统一处理扫描到的任务码：校验、下发下位机并切换至原料区。"""
+        text = str(data).strip()
+        self._qr_last_raw = text
+        self._qr_search_moving = False
+        if not self._apply_task_code(text):
+            self.get_logger().warn(f'[{source}] 识别内容不是有效 4 组任务码: {text}，继续扫码')
+            self._trigger_qr_scan()
+            return False
+
+        detector = getattr(self, 'qr_detector', None)
+        if detector is not None:
+            detector.stop_scan()
+        code = getattr(self, 'applied_task_code', text)
+        self._send_qrcode_to_stm32(code)
+        self.get_logger().info(
+            f'[{source}] 任务码解析成功: {code} | '
+            f'第1批颜色={self.batch1_colors} 位置={self.batch1_positions}, '
+            f'第2批颜色={self.batch2_colors} 位置={self.batch2_positions}'
+        )
+        self._publish_status(f'goto_qr: scanned {code}, navigating to material area')
+        self.state = STATE_GOTO_MATERIAL
+        self._send_navigate(2)
+        return True
+
+    def _use_fallback_task_code(self, source='固定任务码'):
+        """使用预设固定任务码并切至原料区。"""
+        if not self._apply_task_code(self.task_code):
+            self._publish_status('goto_qr: no QR, invalid fixed task_code: ' + str(self.task_code))
+            return False
+        detector = getattr(self, 'qr_detector', None)
+        if detector is not None:
+            detector.stop_scan()
+        code = getattr(self, 'applied_task_code', self.task_code)
+        self._send_qrcode_to_stm32(code)
+        self.get_logger().info(f'[{source}] 已加载固定任务码: {code}')
+        self._publish_status(f'goto_qr: using fallback {code}, navigating to material area')
+        self.state = STATE_GOTO_MATERIAL
+        self._send_navigate(2)
+        return True
+
+    def qr_result_callback(self, msg):
+        """接收 /qr_scan/result 话题的二维码扫描结果。"""
+        if self.state != STATE_GOTO_QR or not getattr(msg, 'detected', False):
+            return
+        if not getattr(self, '_qr_arrived', True):
+            return
+        self.get_logger().info(f'收到扫码节点结果: {msg.data}')
+        self._on_qr_code_detected(msg.data, source='扫码节点 /qr_scan/result')
 
     def _request_connection(self):
         now = time.monotonic()
@@ -764,7 +882,10 @@ class TaskManagerNodeManual(Node):
                                     '--positions', *map(str, self.batch1_positions),
                                     '--slot-colors', *map(str, self._slot_colors)])
             args.timeout = timeout
+            for name, value in getattr(self, 'ring_vision_config', {}).items():
+                setattr(args, name, value)
             self.flow = repo.RingPlaceTest(args, self.flow_log, protocol=self.protocol)
+            self.get_logger().info('暂存模块: 环内印刷数字识别与缓存放置')
         elif stage == 'stack':
             args = stack.parse_args([
                 '--first-round-colors', *map(str, self._first_round_colors),
@@ -793,6 +914,7 @@ class TaskManagerNodeManual(Node):
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)
             self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
+            self.flow.close()
 
         self.get_logger().info(f'===== 批次 {self.current_batch} 作业完成: {stage} =====')
         self.flow, self.stage = None, None
@@ -900,16 +1022,20 @@ class TaskManagerNodeManual(Node):
         """初始状态，根据配置进入二维码区或直奔原料区"""
         self._publish_status('idle: starting, waiting manual advance')
         self._goto_qr_nav_sent = False
+        self._qr_arrived = False
         self._qr_trigger_sent = False
         self._qr_scan_trigger_time = 0.0
         self._qr_search_count = 0
         self._qr_search_moving = False
+        self._qr_last_raw = ''
 
         if self.skip_qr_wait:
             if not self._apply_task_code(self.task_code):
                 self.state = 'tested_error'
                 return
-            self.get_logger().info(f'跳过二维码阶段, 直接加载固定任务码: {self.task_code}')
+            code = getattr(self, 'applied_task_code', self.task_code)
+            self._send_qrcode_to_stm32(code)
+            self.get_logger().info(f'跳过二维码阶段, 直接加载固定任务码: {code}')
             self.state = STATE_GOTO_MATERIAL
             self._send_navigate(2)
         else:
@@ -917,25 +1043,71 @@ class TaskManagerNodeManual(Node):
             self._send_navigate(1)
             self._goto_qr_nav_sent = True
 
+    def _draw_qr_overlay(self, frame):
+        """在主相机画面上叠加当前扫码状态提示。"""
+        overlay = frame.copy()
+        count = getattr(self, '_qr_search_count', 0)
+        last_raw = getattr(self, '_qr_last_raw', '')
+        cv2.putText(overlay, f'QR SCANNING... (retry={count})', (12, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+        if last_raw:
+            cv2.putText(overlay, f'Last read: {last_raw}', (12, 60),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 165, 255), 2)
+        return overlay
+
     def _handle_goto_qr(self):
-        """二维码区阶段：按键确认后直接应用固定任务码，进入第1轮原料区。"""
+        """二维码区阶段：按键确认到达后触发扫码；扫到有效任务码后发 STM32 并进入第 1 轮原料区。"""
         if not self._goto_qr_nav_sent:
             self._send_navigate(1)
             self._goto_qr_nav_sent = True
 
-        if not self._check_nav_arrived():
-            self._publish_status('goto_qr: waiting manual arrive at QR board...')
+        if not getattr(self, '_qr_arrived', False):
+            if not self._check_nav_arrived():
+                self._publish_status('goto_qr: waiting manual arrive at QR board...')
+                return
+            self._qr_arrived = True
+            if not getattr(self, 'enable_qr_scan', True):
+                self._use_fallback_task_code(source='固定任务码(扫码已停用)')
+                return
+            self._trigger_qr_scan()
+            self.get_logger().info('到达二维码板位置，已触发扫码，等待识别 4 组任务码...')
+            self._publish_status('goto_qr: arrived, scanning QR code...')
             return
 
-        if not self.batch1_colors:
-            if not self._apply_task_code(self.task_code):
-                self._publish_status('goto_qr: no QR, invalid fixed task_code: ' + str(self.task_code))
-                return
-            self.get_logger().info(f'二维码识别已停用, 已成功加载固定任务码: {self.task_code}')
+        if not getattr(self, 'enable_qr_scan', True):
+            self._use_fallback_task_code(source='固定任务码(扫码已停用)')
+            return
 
-        self._publish_status('goto_qr: arrived, skip QR, navigating to material area')
-        self.state = STATE_GOTO_MATERIAL
-        self._send_navigate(2)
+        if self._manual_arrive_requested:
+            self._manual_arrive_requested = False
+            self._trigger_qr_scan()
+            self.get_logger().info('已手动重新触发扫码，请将摄像头对准二维码板')
+            self._publish_status('goto_qr: rescan QR triggered...')
+
+        detector = getattr(self, 'qr_detector', None)
+        if (detector is not None and getattr(self, 'qr_use_main_camera', True)
+                and self._current_frame is not None and self._consumed_frame != self._frame_number):
+            self._consumed_frame = self._frame_number
+            frame = self._current_frame
+            if not detector.is_scanning:
+                detector.start_scan()
+            success, data = detector.process_frame(frame)
+            self._display_frame = self._draw_qr_overlay(frame)
+            self._display_frame_number = self._frame_number
+            self._display_state = self.state
+            if success and data:
+                self._on_qr_code_detected(data, source='主相机扫码')
+                return
+
+        timeout = float(getattr(self, 'qr_scan_timeout', 6.0))
+        if timeout > 0.0 and (time.time() - self._qr_scan_trigger_time > timeout):
+            self._qr_search_count += 1
+            self._trigger_qr_scan()
+            self.get_logger().warn(
+                f'扫码超时 ({timeout:.0f}s)，已自动重触发第 {self._qr_search_count} 次扫码；'
+                '请调整二维码角度/距离，或发 /task/cmd fallback 使用固定任务码'
+            )
+            self._publish_status(f'goto_qr: scan timeout, retry #{self._qr_search_count}...')
 
     def _state_all_done(self):
         """全部完成"""
@@ -992,7 +1164,14 @@ class TaskManagerNodeManual(Node):
         x1, y1, x2, y2 = self._preview_button_rect
         enabled = self.state in NAV_STATE_PROMPTS and self.flow is None
         pending = self._manual_arrive_requested
-        label = ('ARRIVAL RECORDED' if pending else 'CONFIRM ARRIVAL (Enter)') if enabled else 'BUSY: WAIT FOR JOB'
+        scanning_qr = (self.state == STATE_GOTO_QR and getattr(self, '_qr_arrived', False)
+                       and getattr(self, 'enable_qr_scan', True))
+        if not enabled:
+            label = 'BUSY: WAIT FOR JOB'
+        elif pending:
+            label = 'RESCAN REQUESTED' if scanning_qr else 'ARRIVAL RECORDED'
+        else:
+            label = 'RESCAN QR (Enter)' if scanning_qr else 'CONFIRM ARRIVAL (Enter)'
         color = (0, 120, 0) if enabled and not pending else (70, 70, 70)
         cv2.rectangle(display, (x1, y1), (x2, y2), color, -1)
         cv2.putText(display, label, (x1 + 8, y2 - 10), cv2.FONT_HERSHEY_SIMPLEX,

@@ -2,7 +2,7 @@
 
 入口：`agv_vision/test/test_ring_process_cached.py`；作业模块：`ring_process_task.py`；环内ROI识别及缓存：`ring_identity_cache.py`。`task_manager_node_manual`的粗加工阶段已调用同一个`RingProcessTask`。
 
-当前独立测试、相机节点、手动/已测状态机的原料、粗加工、暂存和码垛阶段统一默认640×480。各阶段使用已有的640宽度标定参数，码垛默认ROI为`[0, 0, 640, 480]`。手动launch的源码与安装入口默认均为OCR。
+当前独立测试、相机节点、手动/已测状态机的原料、粗加工、暂存和码垛阶段统一默认640×480。各阶段使用已有的640宽度标定参数，码垛默认ROI为`[0, 0, 640, 480]`。手动launch的源码与安装入口默认环号后端为CNN v5（`models/ring_digit_cnn_v5`，由v4用现场图微调），可用`ring_digit_backend:=ocr`切回通用OCR。
 
 ## 独立测试
 
@@ -35,7 +35,7 @@
 
 保持原Hough同心圆检测：每组取最大半径覆盖外圆内部ROI，圆形掩膜排除圈外背景。数字只提供身份，坐标仍取当前帧Hough实测圆心。ROI边框在主画面显示，单独窗口显示原始环内裁剪。
 
-默认已切回通用OCR，后台最多每0.1秒提交一次采样，实际识别完成速度取决于OCR推理耗时。CNN候选模型在现场出现三环均拒识，暂不作为默认后端；可显式选择`--ring-digit-backend cnn`继续离线对比。`--ring-digit-model-dir`留空使用所选后端默认目录，切换回OCR时不要指定CNN模型目录。
+默认使用CNN v5轻量模型，后台最多每0.1秒提交一次采样。v5由v4用现场图微调，门槛降到置信度0.75、分差0.35：`captures/`回放中161帧共450个环内ROI接受446次、拒绝4次，接受标签与画面左中右1/2/3一致；按轨迹同步确认时第4帧即可建立`1、2、3`身份。注意这些现场图与v5训练来源重叠，属于样本内结果，泛化精度仍需独立采集批次验证。需要通用OCR时可用`--ring-digit-backend ocr`；`--ring-digit-model-dir`留空时`cnn`使用v5默认目录，切回OCR时不要指定CNN模型目录。
 
 - 首次建号：最近识别窗口至少3次同号有效证据，且比其他号码的证据多至少2次。
 - 改号：至少5次支持其他号码的证据，且新号码没有被其他缓存轨迹占用。
@@ -64,7 +64,7 @@
 
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
-| `ring_digit_backend` | `ocr` | `ocr`通用OCR或`cnn`轻量候选模型 |
+| `ring_digit_backend` | `cnn` | `cnn`使用v5轻量模型，或`ocr`通用OCR |
 | `ring_digit_model_dir` | 空 | 使用该后端默认目录 |
 | `ring_confirm_readings` | 3 | 首次建号证据数 |
 | `ring_change_readings` | 5 | 已确认身份改号证据数，必须大于首次建号数 |
@@ -76,16 +76,16 @@
 ```bash
 ros2 launch launch/vision_manual.launch.py \
   serial_port:=/dev/ttyACM0 main_camera_index:=2 \
-  ring_digit_backend:=ocr ring_cache_sec:=3.0 \
+  ring_digit_backend:=cnn ring_cache_sec:=3.0 \
   ring_confirm_readings:=3 ring_change_readings:=5
 ```
 
-`setup.py`安装两个ONNX及清单到`share/agv_vision/ring_digit_cnn_v4`，并注册`ring_process_cached_test`入口。源码模式直接使用包内模型，安装模式使用ROS共享目录。
+`setup.py`安装两个ONNX及清单到`share/agv_vision/ring_digit_cnn_v5`，并注册`ring_process_cached_test`入口。源码模式直接使用包内模型，安装模式使用ROS共享目录。
 
 ## 验证与实际限制
 
 新增回归覆盖单帧错号保持三个ID、单次拒识、五次证据改号、重复ID、缓存过期、缺失环无输出、结果重放、环数去抖及ROI位置；YOLO回归直接核对真实0x33字节，并验证错误颜色、多个同色框、截断框、无效深度、丢帧不复用和反馈换目标。完整两批36种位置组合通过串口桥封包测试。
 
-本次没有打开实车串口或相机。真实模型加Hough的24帧静态离线预览结果为`visible_count=3`、`stable_count=3`、`IDs=[3,?,1]`：候选模型仍拒识2号，不会用缓存凭空补成2。未知环号时流程等待有效识别。模型现场精度问题仍见[训练报告](ring_digit_cnn_training.md)；本次模块化和缓存不改变其训练精度。
+本次没有打开实车串口或相机。真实模型加Hough回放`captures/`时，v5在同步轨迹下第4帧确认`1、2、3`，450个环ROI接受446次；但该回放与v5训练来源重叠，只说明现场图已能读通，不当作独立泛化精度。未知环号时流程仍等待有效识别。模型细节见[训练报告](ring_digit_cnn_training.md)；模块化和缓存不改变模型的泛化精度。
 
 另用现有物料照片`test/dataset/img_00055.jpg`运行真实YOLO抓回预览：任务码`612+321+216+312`的当前目标为颜色6，换算XY约`(92,-69.2)mm`，车槽索引1。内存记录的完整0x33为`39 33 5c 00 bb ff 01 00 00 00 00 00 2a ff`；未打开实车串口。全部135项定向回归通过，父目录启动/打包文件写回后另复核12项通过。

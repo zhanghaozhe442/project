@@ -21,7 +21,7 @@ class RingModulePackagingTests(unittest.TestCase):
 
     def test_two_onnx_models_and_manifest_are_packaged(self):
         entries=dict(self.configuration()['data_files'])
-        files=entries['share/agv_vision/ring_digit_cnn_v4']
+        files=entries['share/agv_vision/ring_digit_cnn_v5']
         self.assertEqual({Path(f).name for f in files},{'digit_17.onnx','digit_83.onnx','manifest.json'})
         self.assertTrue(all((ROOT/f).is_file() for f in files))
 

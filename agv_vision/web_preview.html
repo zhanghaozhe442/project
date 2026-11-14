@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGV 实时预览</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#0b111b;color:#e7edf7}
+*{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:auto;padding:28px 24px 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
+h1{font-size:24px;margin:0 0 6px;letter-spacing:.5px}.muted{color:#92a2b9;font-size:13px}p{margin:0;line-height:1.6}
+.badge{border:1px solid #33445c;padding:7px 12px;border-radius:24px;white-space:nowrap;font-size:13px}
+.ok{color:#79e1b4}.warn{color:#ffd183}.bad{color:#ffa5a5}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:20px}.card{background:#141e2d;border:1px solid #28354a;border-radius:14px;overflow:hidden}
+.toolbar{padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.tabs{display:flex;gap:6px}button{font:inherit;font-size:13px;background:#202e42;border:1px solid #3a4c66;color:#dce8fa;padding:9px 12px;border-radius:8px;cursor:pointer}
+button.active{background:#2758b0;border-color:#5e8ce0;color:white}button:focus-visible,a:focus-visible{outline:2px solid #9cc2ff;outline-offset:3px}
+.canvas{background:#070c14;min-height:280px;display:flex;align-items:center;justify-content:center;position:relative}
+img{display:block;width:100%;height:auto;max-height:74vh;object-fit:contain}.paused{position:absolute;background:#111d2de8;padding:12px 20px;border-radius:8px}
+.notice{padding:12px 16px;border-top:1px solid #28354a;font-size:13px;line-height:1.6;min-height:46px;color:#b3c4da}
+aside{display:flex;flex-direction:column;gap:14px}.stat{padding:18px}.label{font-size:12px;letter-spacing:.4px;color:#9aabc1;margin-bottom:9px}
+.value{font-size:16px;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap}.big{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}.metric{font-size:12px;color:#9aabc1}.metric b{display:block;font-size:15px;font-weight:500;color:#e7edf7;margin-top:5px}
+.log{margin-top:20px;padding:16px}.log .value{font-family:ui-monospace,monospace;font-size:12px;color:#adbed4;max-height:130px;overflow:auto}
+footer{margin-top:18px;color:#8294ad;font-size:12px;line-height:1.7}a{color:#a1c1ff;text-decoration:none}
+@media(max-width:800px){main{padding:20px 12px}.grid{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr;gap:12px}.stat{padding:14px}header{align-items:flex-start}.canvas{min-height:220px}}
+@media(max-width:430px){aside{grid-template-columns:1fr}.toolbar{padding:12px}.badge{font-size:11px}}
+</style>
+</head>
+<body><main>
+<header><div><h1>AGV 实时预览</h1><p class="muted">相机 · 检测画面 · 任务状态</p></div><span id="connection" class="badge warn" role="status">正在连接…</span></header>
+<div class="grid"><section class="card">
+<div class="toolbar"><div class="tabs" role="group" aria-label="画面来源"><button id="processed" class="active" aria-pressed="true">检测画面</button><button id="raw" aria-pressed="false">主摄像头</button><button id="qr" aria-pressed="false">扫码摄像头</button></div><div class="tabs"><button id="pause">暂停预览</button><button id="snapshot">保存当前帧</button></div></div>
+<div class="canvas"><img id="feed" alt="AGV 实时相机或检测画面"><div id="paused" class="paused" hidden>预览已暂停，车辆任务继续运行</div></div>
+<div id="notice" class="notice" role="status">等待图像话题。请保持 AGV launch 运行。</div>
+</section><aside>
+<section class="card stat"><div class="label">任务状态</div><div id="task" class="value">等待任务节点</div><div id="taskAge" class="muted"></div></section>
+<section class="card stat"><div class="label">串口桥</div><div id="serial" class="value warn">等待状态</div><div id="serialAge" class="muted"></div></section>
+<section class="card stat"><div class="label">扫码摄像头</div><div id="qrStatus" class="value">等待扫码图像</div><div id="qrAge" class="muted"></div></section>
+<section class="card stat"><div class="label">原始图像接收速度</div><div class="big"><span id="fps">—</span> <span class="muted">FPS</span></div><div class="metrics"><div class="metric">原始尺寸<b id="resolution">—</b></div><div class="metric">最近图像<b id="frameAge">—</b></div><div class="metric">检测图接收<b id="processedFps">—</b></div><div class="metric">预览上限<b id="limit">—</b></div></div></section>
+</aside></div>
+<section class="card log"><div class="label">最近流程日志</div><div id="log" class="value">等待 /task/serial_log</div></section>
+<footer>页面只读，不发送导航、到位或机械臂指令。显示的图像时间是预览节点收到消息后的间隔。<br>关闭或暂停页面不会停止车辆任务。画面中断时会明确显示最后更新时间。</footer>
+</main><script>
+'use strict';
+const $=id=>document.getElementById(id);
+let source='processed',paused=false,reconnectAt=0,closed=false;
+const ago=age=>age==null?'尚未收到':age<1?'刚刚':`${age.toFixed(1)} 秒前`;
+function connect(){if(!paused&&!closed){$('feed').src=`/stream.mjpg?source=${source}&t=${Date.now()}`;reconnectAt=Date.now();}}
+function choose(next){source=next;for(const name of ['raw','processed','qr']){$(name).classList.toggle('active',name===source);$(name).setAttribute('aria-pressed',String(name===source));}connect();}
+$('raw').onclick=()=>choose('raw');$('processed').onclick=()=>choose('processed');
+$('qr').onclick=()=>choose('qr');
+$('pause').onclick=()=>{paused=!paused;$('paused').hidden=!paused;$('pause').textContent=paused?'继续预览':'暂停预览';if(paused)$('feed').removeAttribute('src');else connect();};
+$('snapshot').onclick=()=>{const link=document.createElement('a');link.href=`/snapshot.jpg?source=${source}`;link.download=`agv-${source}-${Date.now()}.jpg`;link.click();};
+$('feed').onerror=()=>{if(!paused&&!closed){$('notice').textContent='视频连接中断，正在重连…';if(Date.now()-reconnectAt>1500)connect();else setTimeout(connect,1800);}};
+async function update(){
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),3500);
+ try{
+  const response=await fetch('/api/status',{cache:'no-store',signal:controller.signal});if(!response.ok)throw new Error('HTTP '+response.status);
+  const s=await response.json(),raw=s.streams.raw,processed=s.streams.processed,v=s.values;
+  $('connection').textContent='预览服务已连接';$('connection').className='badge ok';
+  $('task').textContent=v.task?v.task.value:'等待任务节点';$('taskAge').textContent=v.task?`最后更新：${ago(v.task.age_sec)}`:'';
+  const serialFresh=v.serial&&v.serial.age_sec<3,serialConnected=serialFresh&&v.serial.value==='connected';
+  $('serial').textContent=!v.serial?'等待串口桥状态':!serialFresh?'状态已过期':serialConnected?'已连接':v.serial.value==='disconnected'?'未连接':v.serial.value;
+  $('serial').className='value '+(serialConnected?'ok':'warn');$('serialAge').textContent=v.serial?`最后更新：${ago(v.serial.age_sec)}`:'';
+  $('fps').textContent=raw.fresh?raw.fps.toFixed(1):'—';$('resolution').textContent=raw.width?`${raw.width} × ${raw.height}`:'—';$('frameAge').textContent=ago(raw.age_sec);
+  $('processedFps').textContent=processed.fresh?`${processed.fps.toFixed(1)} FPS`:'未更新';$('limit').textContent=`${s.preview_fps} FPS`;
+  const qr=s.streams.qr,qrValue=v.qr?v.qr.value:'';
+  $('qrStatus').textContent=qr.fresh?`${qr.width} × ${qr.height} · ${qr.fps.toFixed(1)} FPS`:'扫码画面未更新';
+  $('qrStatus').className='value '+(qr.fresh?'ok':'warn');
+  $('qrAge').textContent=`最近图像：${ago(qr.age_sec)}${qrValue?' · '+qrValue:''}`;
+  $('log').textContent=v.log?v.log.value:'等待 /task/serial_log';
+  const selected=source==='processed'?s.processed_source:source,stream=s.streams[selected];
+  const cameraUnavailable=source==='processed'&&v.camera&&(!v.camera.value||v.camera.age_sec>3);
+  $('notice').className='notice'+(!stream.fresh||cameraUnavailable?' warn':'');
+  $('notice').textContent=stream.error?`图像转换错误：${stream.error}`:cameraUnavailable?'主摄像头当前未正常出图，检测画面可能包含旧图；请检查相机节点。':stream.age_sec==null?'尚无图像：请启动 AGV launch，检查相机连接及 ROS_DOMAIN_ID。':!stream.fresh?`画面已停止更新，最后一帧：${ago(stream.age_sec)}。请检查相机和任务节点。`:source==='processed'&&selected==='raw'?'检测画面尚未更新，当前自动显示主摄像头画面。':source==='processed'?'正在显示任务节点发布的检测画面。':source==='qr'?'正在显示独立扫码摄像头画面。':'正在显示主摄像头画面。';
+ }catch(error){$('connection').textContent='预览服务连接中断';$('connection').className='badge bad';$('notice').className='notice warn';$('notice').textContent='服务连接中断；屏幕可能保留旧帧，正在重试。';$('fps').textContent='—';$('serial').textContent='无法获取最新状态';$('serial').className='value warn';}
+ finally{clearTimeout(timeout);}
+ if(!closed)setTimeout(update,1000);
+}
+window.addEventListener('pagehide',()=>{closed=true;$('feed').removeAttribute('src');});
+window.addEventListener('pageshow',event=>{if(event.persisted){closed=false;connect();update();}});
+connect();update();
+</script></body></html>

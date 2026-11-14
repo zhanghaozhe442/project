@@ -7,7 +7,17 @@ import numpy as np
 
 
 def default_model_dir():
-    source = Path(__file__).resolve().parents[1] / 'models' / 'ring_ocr'
+    """优先选用实拍微调后的轻量 CNN v5；若不存在则回退到 RapidOCR。"""
+    root = Path(__file__).resolve().parents[1]
+    ws_root = Path(__file__).resolve().parents[3] if len(Path(__file__).resolve().parents) > 3 else root
+    for candidate in (
+        root / 'agv_vision' / 'models' / 'ring_digit_cnn_v5',
+        root / 'models' / 'ring_digit_cnn_v5',
+        ws_root / 'models' / 'ring_digit_cnn_v5',
+    ):
+        if (candidate / 'manifest.json').is_file():
+            return candidate
+    source = root / 'models' / 'ring_ocr'
     if source.is_dir() or (source.parents[1] / 'setup.py').is_file():
         return source
     try:
@@ -19,10 +29,17 @@ def default_model_dir():
 
 
 class RingDigitReader:
-    def __init__(self, model_dir=None, min_confidence=0.92, engine=None):
+    def __init__(self, model_dir=None, min_confidence=0.92, engine=None,
+                 upright_first=False, rotation_margin=0.08, threads=2, use_cuda=False):
+        """upright_first: 先只识别正向，读不出的才补另外3个方向（朝向基本固定时约快4倍）。
+        threads: ONNX Runtime 线程数，0=按CPU核数自动。use_cuda: 'auto'/True/False。"""
         self.model_dir = Path(model_dir or default_model_dir())
         self.min_confidence = float(min_confidence)
         self.engine = engine
+        self.upright_first = bool(upright_first)
+        self.rotation_margin = float(rotation_margin)
+        self.threads = int(threads)
+        self.use_cuda = use_cuda
         self._light_reader = None
         manifest = self.model_dir / 'manifest.json'
         if engine is None and manifest.is_file():
@@ -41,17 +58,28 @@ class RingDigitReader:
             raise RuntimeError(f'缺少环号OCR模型: {self.model_dir}；请先运行 test/ring_digit_check.py --prepare-model')
         try:
             from rapidocr import RapidOCR
-            self.engine = RapidOCR(params={
-                'Global.use_det': False, 'Global.use_cls': False,
-                'Global.model_root_dir': str(self.model_dir),
-                'Global.log_level': 'warning',
-                'Rec.model_path': str(next(self.model_dir.glob('*rec*.onnx'))),
-                'Rec.rec_batch_num': 12,
-                'EngineConfig.onnxruntime.intra_op_num_threads': 2,
-                'EngineConfig.onnxruntime.inter_op_num_threads': 1,
-            })
         except ImportError as error:
             raise RuntimeError('缺少环号OCR依赖，请安装 requirements-ring-ocr.txt') from error
+        import os
+        threads = self.threads if self.threads > 0 else max(1, os.cpu_count() or 1)
+        use_cuda = self.use_cuda
+        if use_cuda == 'auto':
+            try:
+                import onnxruntime
+                use_cuda = 'CUDAExecutionProvider' in onnxruntime.get_available_providers()
+            except ImportError:
+                use_cuda = False
+        self.engine = RapidOCR(params={
+            'Global.use_det': False, 'Global.use_cls': False,
+            'Global.model_root_dir': str(self.model_dir),
+            'Global.log_level': 'warning',
+            'Rec.model_path': str(next(self.model_dir.glob('*rec*.onnx'))),
+            'Rec.rec_batch_num': 12,
+            'EngineConfig.onnxruntime.intra_op_num_threads': threads,
+            'EngineConfig.onnxruntime.inter_op_num_threads': 1,
+            'EngineConfig.onnxruntime.use_cuda': bool(use_cuda),
+        })
+        self.backend_info = f'RapidOCR threads={threads} cuda={bool(use_cuda)} upright_first={self.upright_first}'
 
     @staticmethod
     def crop_digit(frame, cx, cy, radius):
@@ -105,16 +133,28 @@ class RingDigitReader:
             return None, 0.0
         return self._read_crops([crop])[0]
 
+    def _recognize(self, crops, turns_list):
+        images = [cv2.cvtColor(np.ascontiguousarray(np.rot90(crop, turns)), cv2.COLOR_GRAY2BGR)
+                  for crop in crops for turns in turns_list]
+        if not images:
+            return []
+        result = self.engine.recognize_txt(images)
+        texts, confidences = result.txts, result.scores
+        if texts is None or confidences is None or len(texts) != len(images) or len(confidences) != len(images):
+            raise RuntimeError('OCR批量输出数量与输入不一致，停止环号输出')
+        step = len(turns_list)
+        return [(list(texts[i:i + step]), list(confidences[i:i + step])) for i in range(0, len(images), step)]
+
     def _read_crops(self, crops):
         self.load()
-        rotated = [cv2.cvtColor(np.ascontiguousarray(np.rot90(crop, turns)), cv2.COLOR_GRAY2BGR)
-                   for crop in crops for turns in range(4)]
-        result = self.engine.recognize_txt(rotated)
-        texts, confidences = result.txts, result.scores
-        if texts is None or confidences is None or len(texts) != len(rotated) or len(confidences) != len(rotated):
-            raise RuntimeError('OCR批量输出数量与输入不一致，停止环号输出')
-        return [self._select_digit(texts[index:index + 4], confidences[index:index + 4])
-                for index in range(0, len(rotated), 4)]
+        if not self.upright_first:
+            return [self._select_digit(t, c) for t, c in self._recognize(crops, range(4))]
+        # 快速路径：只识别正向；读不出的再补 90/180/270 度。
+        outputs = [self._select_digit(t, c) for t, c in self._recognize(crops, (0,))]
+        retry = [i for i, (label, _) in enumerate(outputs) if label is None]
+        for i, (t, c) in zip(retry, self._recognize([crops[i] for i in retry], (1, 2, 3))):
+            outputs[i] = self._select_digit(t, c)
+        return outputs
 
     def _select_digit(self, texts, confidences):
         scores = {}
@@ -126,7 +166,7 @@ class RingDigitReader:
         ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)
         if not ranked or ranked[0][1] < self.min_confidence:
             return None, 0.0
-        if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < 0.08:
+        if len(ranked) > 1 and ranked[0][1] - ranked[1][1] < self.rotation_margin:
             return None, 0.0
         return ranked[0]
 

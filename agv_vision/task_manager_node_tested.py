@@ -291,6 +291,7 @@ class TaskManagerNode(Node):
         elif stage == 'repository':
             self._first_round_colors = list(self.flow.placement_colors)
             self.color_to_ring = dict(zip(self._first_round_colors, self.flow.ring_seq))
+            self.flow.close()
         self.flow, self.stage = None, None
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
         if stage == 'turntable':

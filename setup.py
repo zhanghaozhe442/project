@@ -24,9 +24,9 @@ setup(
         ]),
         (os.path.join('share', package_name), glob('best.onnx')),
         (os.path.join('share', package_name, 'ring_ocr'), glob('models/ring_ocr/*')),
-        (os.path.join('share', package_name, 'ring_digit_cnn_v4'),
-         glob('agv_vision/models/ring_digit_cnn_v4/*.onnx') +
-         ['agv_vision/models/ring_digit_cnn_v4/manifest.json']),
+        (os.path.join('share', package_name, 'ring_digit_cnn_v5'),
+         glob('agv_vision/models/ring_digit_cnn_v5/*.onnx') +
+         ['agv_vision/models/ring_digit_cnn_v5/manifest.json']),
     ],
     zip_safe=True,
     maintainer='dev',

@@ -75,6 +75,8 @@ def _launch_setup(context):
                     '--ros-args',
                     '-p', f'main_camera_index:={camera_index}',
                     '-p', f'use_qr_camera:={str(use_qr_camera).lower()}',
+                    '-p', 'frame_width:=640',
+                    '-p', 'frame_height:=480',
                 ],
                 **common,
             ),
@@ -111,6 +113,8 @@ def _launch_setup(context):
                 parameters=[{
                     'main_camera_index': camera_index,
                     'use_qr_camera': use_qr_camera,
+                    'frame_width': 640,
+                    'frame_height': 480,
                 }],
                 output='screen',
             ),

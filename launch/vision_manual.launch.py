@@ -79,8 +79,11 @@ def _launch_setup(context):
     serial_port = LaunchConfiguration('serial_port').perform(context)
     baud_rate = int(LaunchConfiguration('baud_rate').perform(context))
     camera_index = int(LaunchConfiguration('main_camera_index').perform(context))
+    qr_camera_index = int(LaunchConfiguration('qr_camera_index').perform(context))
     use_qr_camera = _as_bool(
         LaunchConfiguration('use_qr_camera').perform(context))
+    enable_qr_scan = _as_bool(
+        LaunchConfiguration('enable_qr_scan').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context).strip()
     task_code_args = ['-p', f'task_code:={task_code}'] if task_code else []
     ring_defaults = {
@@ -137,10 +140,20 @@ def _launch_setup(context):
                     str(package_dir / 'camera_node.py'),
                     '--ros-args',
                     '-p', f'main_camera_index:={camera_index}',
+                    '-p', f'qr_camera_index:={qr_camera_index}',
                     '-p', f'use_qr_camera:={str(use_qr_camera).lower()}',
+                    '-p', 'frame_width:=640',
+                    '-p', 'frame_height:=480',
                 ],
                 **common,
             ),
+            *([ExecuteProcess(
+                cmd=[
+                    python_executable, '-u',
+                    str(package_dir / 'qr_scan_node.py'),
+                ],
+                **common,
+            )] if use_qr_camera and enable_qr_scan else []),
             ExecuteProcess(
                 cmd=[
                     python_executable, '-u',
@@ -148,6 +161,7 @@ def _launch_setup(context):
                     '--ros-args',
                     *task_code_args,
                     *ring_args,
+                    '-p', f'enable_qr_scan:={str(enable_qr_scan).lower()}',
                     '-p', f'nav_timeout_sec:={nav_timeout}',
                     '-p', f'skip_qr_wait:={str(skip_qr_wait).lower()}',
                     '-p', f'tested_scripts_dir:={source_dir / "test"}',
@@ -178,10 +192,21 @@ def _launch_setup(context):
                 name='camera_node',
                 parameters=[{
                     'main_camera_index': camera_index,
+                    'qr_camera_index': qr_camera_index,
                     'use_qr_camera': use_qr_camera,
+                    'frame_width': 640,
+                    'frame_height': 480,
                 }],
                 output='screen',
             ),
+            *([Node(
+                package='agv_vision',
+                prefix=[python_executable],
+                additional_env=runtime_env,
+                executable='qr_scan_node',
+                name='qr_scan_node',
+                output='screen',
+            )] if use_qr_camera and enable_qr_scan else []),
             Node(
                 package='agv_vision',
                 prefix=[python_executable],
@@ -191,6 +216,7 @@ def _launch_setup(context):
                 parameters=[{
                     **({'task_code': task_code} if task_code else {}),
                     **ring_params,
+                    'enable_qr_scan': enable_qr_scan,
                     'nav_timeout_sec': nav_timeout,
                     'skip_qr_wait': skip_qr_wait,
                 }],
@@ -226,11 +252,17 @@ def generate_launch_description():
             'main_camera_index', default_value='0',
             description='主摄像头索引'),
         DeclareLaunchArgument(
+            'qr_camera_index', default_value='1',
+            description='独立扫码摄像头索引（use_qr_camera:=true 时生效）'),
+        DeclareLaunchArgument(
             'use_qr_camera', default_value='false',
-            description='是否打开独立扫码摄像头（二维码已停用，保持 false）'),
+            description='是否打开独立扫码摄像头（true=用副相机+qr_scan_node，false=用主相机直接扫码）'),
+        DeclareLaunchArgument(
+            'enable_qr_scan', default_value='true',
+            description='是否在二维码区启用实时扫码（false 时沿用固定 task_code）'),
         DeclareLaunchArgument(
             'task_code', default_value='',
-            description='固定任务码；留空使用 task_manager_node_manual.py 中的默认值'),
+            description='备用/固定任务码；留空使用 task_manager_node_manual.py 中的默认值'),
         DeclareLaunchArgument(
             'nav_timeout_sec', default_value='0.0',
             description='导航等待到位超时（秒，默认 0.0 表示不超时，无限等待手动按键）'),

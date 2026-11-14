@@ -42,7 +42,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         configured.ring_id_mode='cached digits / YOLO grab'
         self.identity=RingIdentityVision(
             model_dir=getattr(args,'ring_digit_model_dir',''),
-            backend=getattr(args,'ring_digit_backend','ocr'),
+            backend=getattr(args,'ring_digit_backend','cnn'),
             confirm_readings=getattr(args,'ring_confirm_readings',3),
             change_readings=getattr(args,'ring_change_readings',5),
             memory_seconds=getattr(args,'ring_cache_sec',3.),
@@ -203,7 +203,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
 
 def add_arguments(parser):
-    parser.add_argument('--ring-digit-backend',choices=('cnn','ocr'),default='ocr')
+    parser.add_argument('--ring-digit-backend',choices=('cnn','ocr'),default='cnn')
     parser.add_argument('--ring-digit-model-dir',default='')
     parser.add_argument('--ring-confirm-readings',type=int,default=3)
     parser.add_argument('--ring-change-readings',type=int,default=5)

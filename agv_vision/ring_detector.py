@@ -43,6 +43,9 @@ class RingDetector:
         self.hough_param1 = cfg.get('hough_param1', 100)
         self.hough_param2 = cfg.get('hough_param2', 0.85)
         self.min_dist = cfg.get('min_dist', 30)
+        self.hough_scale = float(cfg.get('hough_scale', 1.0))
+        if not (0.25 <= self.hough_scale <= 1.0):
+            raise ValueError('hough_scale must be between 0.25 and 1.0')
 
         # ALT 的 param2 是 0~1 的圆度；经典算法的 param2 是累加器票数。
         # 分开配置，不能把原来的 0.85 直接传给 HOUGH_GRADIENT。
@@ -153,11 +156,18 @@ class RingDetector:
             'centers_3': [],
         }
 
-        # 转灰度 + 高斯模糊降噪
+        # 转灰度 + 高斯模糊降噪（支持降采样加速 Hough 圆检测）
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        blurred = cv2.GaussianBlur(gray, (9, 9), 2)
-
-        raw_circles = self._detect_circles(blurred)
+        if self.hough_scale < 1.0:
+            s = self.hough_scale
+            sw = max(16, int(round(gray.shape[1] * s)))
+            sh = max(16, int(round(gray.shape[0] * s)))
+            small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+            blurred = cv2.GaussianBlur(small, (5, 5), 1.5)
+            raw_circles = self._detect_circles(blurred, scale=s)
+        else:
+            blurred = cv2.GaussianBlur(gray, (9, 9), 2)
+            raw_circles = self._detect_circles(blurred, scale=1.0)
         if not raw_circles:
             self.reset_stability()
             return result
@@ -371,35 +381,39 @@ class RingDetector:
 
         return result
 
-    def _detect_circles(self, blurred):
+    def _detect_circles(self, blurred, scale=1.0):
         """新版保留 ALT；旧版先找圆心，再验证同心圆的各条真实边缘。"""
+        min_dist = max(4, int(round(self.min_dist * scale)))
+        min_radius = max(4, int(round(self.min_radius * scale)))
+        max_radius = max(min_radius + 4, int(round(self.max_radius * scale))) if self.max_radius > 0 else 0
+        inv = 1.0 / scale
+
         if self.hough_method == 'alt':
             circles = cv2.HoughCircles(
                 blurred, cv2.HOUGH_GRADIENT_ALT, dp=1.5,
-                minDist=self.min_dist, param1=self.hough_param1,
-                param2=self.hough_param2, minRadius=self.min_radius,
-                maxRadius=self.max_radius,
+                minDist=min_dist, param1=self.hough_param1,
+                param2=self.hough_param2, minRadius=min_radius,
+                maxRadius=max_radius,
             )
             if circles is None:
                 return []
-            return [(int(c[0]), int(c[1]), int(c[2])) for c in circles[0]]
+            return [(int(round(c[0] * inv)), int(round(c[1] * inv)), int(round(c[2] * inv)))
+                    for c in circles[0]]
 
         # 经典 Hough 每个圆心通常只返回一个半径，不能直接用于多圈过滤。
         candidates = cv2.HoughCircles(
             blurred, cv2.HOUGH_GRADIENT, dp=1.5,
-            minDist=self.min_dist, param1=self.hough_param1,
-            param2=self.hough_gradient_param2, minRadius=self.min_radius,
-            maxRadius=self.max_radius,
+            minDist=min_dist, param1=self.hough_param1,
+            param2=self.hough_gradient_param2, minRadius=min_radius,
+            maxRadius=max_radius,
         )
         if candidates is None:
             return []
         edges = cv2.Canny(blurred, self.hough_param1 / 2, self.hough_param1)
         # 容许 Hough 圆心和像素取整引入的少量误差。
         edges = cv2.dilate(edges, np.ones((3, 3), dtype=np.uint8))
-        max_radius = (self.max_radius if self.max_radius > 0
-                      else max(blurred.shape))
-        radii = np.arange(max(1, self.min_radius), max_radius + 1,
-                          dtype=np.float32)
+        search_max_r = max_radius if max_radius > 0 else max(blurred.shape)
+        radii = np.arange(max(1, min_radius), search_max_r + 1, dtype=np.float32)
         angles = np.arange(180, dtype=np.float32) * (2 * np.pi / 180)
         radial_x = radii[:, None] * np.cos(angles)
         radial_y = radii[:, None] * np.sin(angles)
@@ -418,8 +432,8 @@ class RingDetector:
             bands = np.split(supported, np.flatnonzero(np.diff(supported) > 1) + 1)
             for band in bands:
                 best = band[np.argmax(support[band])]
-                raw_circles.append((int(round(cx)), int(round(cy)),
-                                    int(radii[best])))
+                raw_circles.append((int(round(cx * inv)), int(round(cy * inv)),
+                                    int(round(radii[best] * inv))))
         return raw_circles
 
     def _group_concentric(self, circles, center_threshold=30):

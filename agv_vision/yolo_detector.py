@@ -40,7 +40,7 @@ from agv_vision.material_detector import COLOR_NAMES
 
 # 项目根目录下的 best.onnx
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_MODEL_PATH = os.path.join(PROJECT_DIR, 'best.onnx')
+DEFAULT_MODEL_PATH = os.environ.get('AGV_YOLO_MODEL', os.path.join(PROJECT_DIR, 'best.onnx'))
 
 # ONNX 类别索引 -> 颜色编号 (模型 names: {0:'1', 1:'2', 2:'3', 3:'4', 4:'5', 5:'6'})
 CLASS_TO_COLOR = {0: 1, 1: 2, 2: 3, 3: 4, 4: 5, 5: 6}
@@ -71,17 +71,22 @@ class YoloDetector:
         :param roi: 检测区域 [x, y, w, h] 或 None=全图
         :param min_area/max_area: 检测框等效面积过滤 (与 HSV 轮廓面积同量纲)
         """
-        model_path = model_path or DEFAULT_MODEL_PATH
+        model_path = os.fspath(model_path or DEFAULT_MODEL_PATH)
         if not os.path.exists(model_path):
             raise FileNotFoundError(f'YOLO 模型不存在: {model_path}')
-        try:
-            self.net = cv2.dnn.readNetFromONNX(model_path)
-        except Exception as e:
-            raise RuntimeError(
-                f'YOLO 模型加载失败 (OpenCV {cv2.__version__}): {e}\n'
-                '  YOLO26 导出的 ONNX 需要 OpenCV >= 5.0, '
-                '请用 conda env project 的 python 运行'
-            ) from e
+        self.backend = 'tensorrt' if model_path.lower().endswith('.engine') else 'opencv'
+        if self.backend == 'tensorrt':
+            from agv_vision.tensorrt_backend import TensorRTRunner
+            self.net = TensorRTRunner(model_path)
+            input_size = self.net.input_shape[-1]
+        else:
+            try:
+                self.net = cv2.dnn.readNetFromONNX(model_path)
+            except Exception as e:
+                raise RuntimeError(
+                    f'YOLO 模型加载失败 (OpenCV {cv2.__version__}): {e}\n'
+                    '  当前ONNX需要兼容的OpenCV DNN；NX可指定TensorRT .engine模型'
+                ) from e
 
         self.model_path = model_path
         self.conf = conf
@@ -224,8 +229,11 @@ class YoloDetector:
 
         blob = cv2.dnn.blobFromImage(
             canvas, 1.0 / 255.0, (size, size), swapRB=True, crop=False)
-        self.net.setInput(blob)
-        out = self.net.forward()[0]        # (4+nc, N)
+        if getattr(self, 'backend', 'opencv') == 'tensorrt':
+            out = self.net.infer(blob)[0]
+        else:
+            self.net.setInput(blob)
+            out = self.net.forward()[0]        # (4+nc, N)
         pred = out.T                        # (N, 4+nc)
 
         # 置信度过滤

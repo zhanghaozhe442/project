@@ -11,12 +11,12 @@ from agv_vision.ring_digit_reader import RingDigitReader
 
 
 def default_digit_model_dir():
-    source=Path(__file__).resolve().parent/'models/ring_digit_cnn_v4'
+    source=Path(__file__).resolve().parent/'models/ring_digit_cnn_v5'
     if source.is_dir():
         return str(source)
     try:
         from ament_index_python.packages import get_package_share_directory
-        return str(Path(get_package_share_directory('agv_vision'))/'ring_digit_cnn_v4')
+        return str(Path(get_package_share_directory('agv_vision'))/'ring_digit_cnn_v5')
     except (ImportError,LookupError):
         return str(source)
 
@@ -72,7 +72,7 @@ class CachedRingTracker(NumberedRingTracker):
 
 
 class RingIdentityVision:
-    def __init__(self, model_dir='', backend='ocr', confirm_readings=3, change_readings=5,
+    def __init__(self, model_dir='', backend='cnn', confirm_readings=3, change_readings=5,
                  memory_seconds=3., interval=.1, count_confirm_frames=3, match_dist=90.,
                  reader=None, worker=None):
         if backend not in ('cnn','ocr') or interval<0 or count_confirm_frames<2:

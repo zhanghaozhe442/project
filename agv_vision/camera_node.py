@@ -21,6 +21,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agv_vision.image_bridge import ImageBridge
+from agv_vision.camera_discovery import discover_cameras, select_camera_roles
 
 
 class CameraNode(Node):
@@ -36,6 +37,8 @@ class CameraNode(Node):
         self.declare_parameter('frame_height', 480)
         self.declare_parameter('fps', 30.0)
         self.declare_parameter('use_qr_camera', True)
+        self.declare_parameter('auto_camera_select', False)
+        self.declare_parameter('swap_camera_roles', False)
 
         # 读取参数
         self.main_idx = self.get_parameter('main_camera_index').value
@@ -44,6 +47,12 @@ class CameraNode(Node):
         self.height = self.get_parameter('frame_height').value
         self.fps = self.get_parameter('fps').value
         self.use_qr_cam = self.get_parameter('use_qr_camera').value
+        self.auto_camera_select = self.get_parameter('auto_camera_select').value
+        self.swap_camera_roles = self.get_parameter('swap_camera_roles').value
+        self._camera_keys = {}
+        self._auto_sources = {}
+        self._last_auto_scan = float('-inf')
+        self._last_main_reconnect = self._last_qr_reconnect = float('-inf')
 
         # 发布者
         self.pub_main = self.create_publisher(Image, '/camera/image_raw', 10)
@@ -69,12 +78,30 @@ class CameraNode(Node):
         self._init_cameras()
 
         self.get_logger().info(
-            f'摄像头节点启动: 主={self.main_idx}, 扫码={self.qr_idx}, '
+            f'摄像头节点启动: 自动检索={self.auto_camera_select}, '
+            f'主={self._camera_source("main")}, 扫码={self._camera_source("qr")}, '
             f'分辨率={self.width}x{self.height}, FPS={self.fps}'
         )
 
+    def _camera_source(self, role):
+        if not self.auto_camera_select:
+            return self.main_idx if role == 'main' else self.qr_idx
+        now = time.monotonic()
+        if now - self._last_auto_scan >= 2.0:
+            self._last_auto_scan = now
+            cameras = discover_cameras()
+            sources, self._camera_keys = select_camera_roles(
+                cameras, self._camera_keys, self.use_qr_cam,
+                swap=getattr(self, 'swap_camera_roles', False))
+            if sources != self._auto_sources:
+                self.get_logger().info(f'摄像头自动检索: {sources}；设备={cameras}')
+            self._auto_sources = sources
+        return self._auto_sources.get(role)
+
     def _open_camera(self, index):
         """与已测脚本一致：Linux 使用 V4L2，先设 MJPEG 再设分辨率。"""
+        if index is None:
+            return None
         backend = cv2.CAP_V4L2 if sys.platform.startswith('linux') else cv2.CAP_ANY
         cap = cv2.VideoCapture(index, backend)
         if cap.isOpened():
@@ -87,21 +114,9 @@ class CameraNode(Node):
 
     def _init_cameras(self):
         """初始化摄像头"""
-        # 主摄像头
-        self.cap_main = self._open_camera(self.main_idx)
-        if self.cap_main.isOpened():
-            self.get_logger().info(f'主摄像头已打开 (index={self.main_idx})，等待实际图像帧')
-        else:
-            self.get_logger().error(f'无法打开主摄像头 (index={self.main_idx})')
-
-        # 扫码摄像头
+        self._reconnect_main()
         if self.use_qr_cam:
-            self.cap_qr = self._open_camera(self.qr_idx)
-            if self.cap_qr.isOpened():
-                self.get_logger().info(f'扫码摄像头已打开 (index={self.qr_idx})')
-            else:
-                self.get_logger().warn(f'无法打开扫码摄像头 (index={self.qr_idx})')
-                self.cap_qr = None
+            self._reconnect_qr()
 
     def timer_callback(self):
         """定时读取并发布图像"""
@@ -110,6 +125,8 @@ class CameraNode(Node):
 
         with self.lock:
             # 主摄像头
+            if not self.cap_main or not self.cap_main.isOpened():
+                self._reconnect_main()
             if self.cap_main and self.cap_main.isOpened():
                 ret, frame = self.cap_main.read()
                 if ret and frame is not None and frame.size > 0:
@@ -129,9 +146,13 @@ class CameraNode(Node):
                         self.get_logger().warn('主摄像头返回全黑帧，请检查相机索引、镜头遮挡或曝光')
                 else:
                     self.get_logger().warn('主摄像头读取失败，尝试重连...')
+                    self.cap_main.release()
+                    self.cap_main = None
                     self._reconnect_main()
 
             # 扫码摄像头
+            if self.use_qr_cam and (not self.cap_qr or not self.cap_qr.isOpened()):
+                self._reconnect_qr()
             if self.cap_qr and self.cap_qr.isOpened():
                 ret_qr, frame_qr = self.cap_qr.read()
                 if ret_qr and frame_qr is not None and frame_qr.size > 0:
@@ -141,20 +162,40 @@ class CameraNode(Node):
                     self.pub_qr.publish(msg_qr)
                 else:
                     self.get_logger().warn('扫码摄像头读取失败')
+                    self.cap_qr.release()
+                    self.cap_qr = None
 
         self.pub_status.publish(status_msg)
 
     def _reconnect_main(self):
         """重连主摄像头"""
+        now = time.monotonic()
+        if now - self._last_main_reconnect < 2.0:
+            return
+        self._last_main_reconnect = now
         if self.cap_main:
             self.cap_main.release()
-        time.sleep(0.5)
-        self.cap_main = self._open_camera(self.main_idx)
+        source = self._camera_source('main')
+        self.cap_main = self._open_camera(source)
         self._main_frames = 0
-        if self.cap_main.isOpened():
-            self.get_logger().info('主摄像头重连成功')
+        if self.cap_main and self.cap_main.isOpened():
+            self.get_logger().info(f'主摄像头已打开: {source}，等待实际图像帧')
         else:
-            self.get_logger().error('主摄像头重连失败')
+            self.get_logger().warn(f'主摄像头暂不可用: {source}，2 秒后重试')
+
+    def _reconnect_qr(self):
+        now = time.monotonic()
+        if now - self._last_qr_reconnect < 2.0:
+            return
+        self._last_qr_reconnect = now
+        if self.cap_qr:
+            self.cap_qr.release()
+        source = self._camera_source('qr')
+        self.cap_qr = self._open_camera(source)
+        if self.cap_qr and self.cap_qr.isOpened():
+            self.get_logger().info(f'扫码摄像头已打开: {source}')
+        else:
+            self.get_logger().warn(f'扫码摄像头暂不可用: {source}，2 秒后重试')
 
     def destroy_node(self):
         """释放资源"""

@@ -1,6 +1,7 @@
 """后台识别不能阻塞定位，也不能用旧图像的坐标或身份覆盖当前检测。"""
 
 from pathlib import Path
+import os
 import struct
 import sys
 from threading import Event
@@ -71,6 +72,30 @@ class AsyncEvidenceTests(unittest.TestCase):
                 self.assertEqual(self.tracker.update(self.current)[0]['slot_id'], 1)
         with patch('agv_vision.numbered_ring_tracker.time.monotonic', return_value=12.):
             self.assertEqual(self.tracker.update([dict(cx=100., cy=150.)]), [])
+
+
+class AsyncDeadlineConfigurationTests(unittest.TestCase):
+    def result_after_two_seconds(self, worker):
+        result = [dict(cx=100., cy=100., ring_id=3, id_confidence=.99)]
+        worker._results.put(((), 10., result, None))
+        with patch('agv_vision.async_ring_identifier.time.monotonic', return_value=12.):
+            return worker.poll()
+
+    def test_computer_default_still_discards_two_second_old_results(self):
+        with patch.dict(os.environ, {}, clear=True):
+            worker = AsyncRingIdentifier(Mock())
+        self.assertEqual(worker.max_age, .8)
+        self.assertEqual(self.result_after_two_seconds(worker), [])
+
+    def test_platform_deadline_accepts_slow_result_without_changing_its_identity(self):
+        with patch.dict(os.environ, {'AGV_RING_RESULT_MAX_AGE_SEC': '3.5'}):
+            worker = AsyncRingIdentifier(Mock())
+        self.assertEqual(self.result_after_two_seconds(worker)[0]['ring_id'], 3)
+
+    def test_explicit_deadline_overrides_platform_setting(self):
+        with patch.dict(os.environ, {'AGV_RING_RESULT_MAX_AGE_SEC': '3.5'}):
+            worker = AsyncRingIdentifier(Mock(), max_age=.8)
+        self.assertEqual(self.result_after_two_seconds(worker), [])
 
 
 class AsyncWorkerTests(unittest.TestCase):
