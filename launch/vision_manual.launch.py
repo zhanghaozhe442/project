@@ -90,15 +90,26 @@ def _launch_setup(context):
         'ring_digit_backend': 'cnn', 'ring_digit_model_dir': '',
         'ring_confirm_readings': 3, 'ring_change_readings': 5,
         'ring_cache_sec': 3.0, 'ring_digit_interval_sec': 0.1,
+        'process_3_to_1_dy_mm': 0.0, 'storage_3_to_1_dx_mm': 0.0,
+        'shift_ratio': 0.7, 'shift_time_ds': 0, 'shift_equal_spacing_confirmed': False,
     }
     ring_params = {}
     ring_args = []
     for name, default in ring_defaults.items():
         value = LaunchConfiguration(name, default=str(default)).perform(context)
-        typed = type(default)(value)
+        typed = _as_bool(value) if isinstance(default, bool) else type(default)(value)
         ring_params[name] = typed
         if value:
             ring_args.extend(['-p', f'{name}:={json.dumps(value) if name == "ring_digit_model_dir" else value}'])
+    heartbeat_params = {
+        'require_screen_start': _as_bool(LaunchConfiguration('require_screen_start', default='true').perform(context)),
+        'require_mcu_heartbeat': _as_bool(LaunchConfiguration('require_mcu_heartbeat', default='false').perform(context)),
+        'mcu_heartbeat_timeout_sec': float(LaunchConfiguration('mcu_heartbeat_timeout_sec', default='2.0').perform(context)),
+        'mcu_ready_confirm_count': int(LaunchConfiguration('mcu_ready_confirm_count', default='3').perform(context)),
+    }
+    heartbeat_args = []
+    for key, value in heartbeat_params.items():
+        heartbeat_args.extend(['-p', f'{key}:={str(value).lower() if isinstance(value, bool) else value}'])
     nav_timeout = float(LaunchConfiguration('nav_timeout_sec').perform(context))
     skip_qr_wait = _as_bool(LaunchConfiguration('skip_qr_wait').perform(context))
 
@@ -131,6 +142,7 @@ def _launch_setup(context):
                     '-p', f'serial_port:={serial_port}',
                     '-p', f'baud_rate:={baud_rate}',
                     '-p', 'auto_connect:=true',
+                    *heartbeat_args,
                 ],
                 **common,
             ),
@@ -160,6 +172,7 @@ def _launch_setup(context):
                     str(manual_script),
                     '--ros-args',
                     *task_code_args,
+                    *heartbeat_args,
                     *ring_args,
                     '-p', f'enable_qr_scan:={str(enable_qr_scan).lower()}',
                     '-p', f'nav_timeout_sec:={nav_timeout}',
@@ -181,6 +194,7 @@ def _launch_setup(context):
                     'serial_port': serial_port,
                     'baud_rate': baud_rate,
                     'auto_connect': True,
+                    **heartbeat_params,
                 }],
                 output='screen',
             ),
@@ -216,6 +230,7 @@ def _launch_setup(context):
                 parameters=[{
                     **({'task_code': task_code} if task_code else {}),
                     **ring_params,
+                    **heartbeat_params,
                     'enable_qr_scan': enable_qr_scan,
                     'nav_timeout_sec': nav_timeout,
                     'skip_qr_wait': skip_qr_wait,
@@ -278,5 +293,14 @@ def generate_launch_description():
         DeclareLaunchArgument('ring_change_readings', default_value='5', description='已确认环号改号所需证据数'),
         DeclareLaunchArgument('ring_cache_sec', default_value='3.0', description='无同号有效证据后的身份缓存秒数'),
         DeclareLaunchArgument('ring_digit_interval_sec', default_value='0.1', description='后台环内ROI识别采样间隔秒数'),
+        DeclareLaunchArgument('process_3_to_1_dy_mm', default_value='0.0', description='实测粗加工3到1场地Y位移，0未配置'),
+        DeclareLaunchArgument('storage_3_to_1_dx_mm', default_value='0.0', description='实测暂存3到1场地X位移，0未配置'),
+        DeclareLaunchArgument('shift_ratio', default_value='0.7', description='环间粗移比例，0到1，不含0'),
+        DeclareLaunchArgument('shift_time_ds', default_value='0', description='3到1粗移期望时长，0使用固件默认速度'),
+        DeclareLaunchArgument('shift_equal_spacing_confirmed', default_value='false', description='已实测等距，允许相邻工位半距粗移'),
+        DeclareLaunchArgument('require_screen_start', default_value='true', description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
+        DeclareLaunchArgument('require_mcu_heartbeat', default_value='false', description='可选：额外要求0x25周期就绪心跳'),
+        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value='2.0', description='MCU心跳超时秒数'),
+        DeclareLaunchArgument('mcu_ready_confirm_count', default_value='3', description='连续独立READY心跳确认次数'),
         OpaqueFunction(function=_launch_setup),
     ])

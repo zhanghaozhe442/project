@@ -28,6 +28,7 @@
 """
 
 import atexit
+from concurrent.futures import Future
 import importlib
 import os
 from pathlib import Path
@@ -49,8 +50,12 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
+from agv_vision.ring_shift_protocol import RingShiftBridgeMixin
+from agv_vision.ring_shift_controller import gate_visual, SEARCH_ARGUMENTS
 from agv_vision.image_bridge import ImageBridge
 
+from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
+from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos
 from agv_vision.qr_detector import QRDetector
 from agv_vision.material_detector import COLOR_NAMES
 
@@ -145,11 +150,12 @@ def load_tested_modules(directory=''):
     raise RuntimeError('找不到已测脚本，请设置 tested_scripts_dir: ' + str(candidates))
 
 
-class BridgeProtocol:
+class BridgeProtocol(RingShiftBridgeMixin):
     """让测试步骤通过已有串口桥发命令，不直接占用串口。"""
 
     def __init__(self, node):
         self.node = node
+        self.init_ring_shift()
         self.is_crane_done = False
         self.on_rx_data = None
 
@@ -168,6 +174,14 @@ class BridgeProtocol:
         self.node._car_reached = bool(value)
 
     def _send(self, command):
+        screen_gate = getattr(self.node, 'screen_start_gate', None)
+        if screen_gate is not None and not screen_gate.can_run():
+            return False
+        gate = getattr(self.node, 'startup_gate', None)
+        if gate is not None and command.split()[0] not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER') and not gate.can_run():
+            return False
+        if command.split()[0] in ('RAWDATA', 'CIRCLE_CENTRE') and self.ring_shift_channel.block_visual:
+            return False
         if not self.is_connected:
             return False
         self.node.pub_serial_cmd.publish(String(data=command))
@@ -251,7 +265,7 @@ class StagePreview:
                 cv2.rectangle(display, (x, y), (x + w, y + h), (0, 200, 200), 1)
             flow.detector.draw_overlay(display, self.results.get('materials', []),
                                        target_color_id=flow.color)
-            cv2.putText(display, f'{flow.phase} place={flow.placement} '
+            cv2.putText(display, f'{flow.phase} ring={flow.target_ring} '
                         f'color={flow.color} slot={flow.slot}', (10, 22),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 255), 2)
             cv2.putText(display, flow.reason, (10, 48),
@@ -354,7 +368,7 @@ class KeyboardListener:
             self.thread.join(timeout=0.5)
 
 
-class TaskManagerNodeManual(Node):
+class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
     """手动按键推进导航的任务状态机节点。"""
 
     def __init__(self):
@@ -388,10 +402,18 @@ class TaskManagerNodeManual(Node):
             'ring_change_readings': 5,
             'ring_cache_sec': 3.0,
             'ring_digit_interval_sec': 0.1,
+            'process_3_to_1_dy_mm': 0.0,
+            'storage_3_to_1_dx_mm': 0.0,
+            'shift_ratio': 0.7,
+            'shift_time_ds': 0,
+            'shift_equal_spacing_confirmed': False,
         }
+        defaults.update(HEARTBEAT_DEFAULTS)
+        defaults.update(SCREEN_START_DEFAULTS)
         for name, default in defaults.items():
             self.declare_parameter(name, default)
 
+        self._init_mcu_heartbeat()
         self.modules = load_tested_modules(self.get_parameter('tested_scripts_dir').value)
         self.declare_parameter('tested_model_path', str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx'))
         self.nav_timeout = float(self.get_parameter('nav_timeout_sec').value)
@@ -408,7 +430,8 @@ class TaskManagerNodeManual(Node):
         self.show_debug = bool(self.get_parameter('show_debug').value)
         self.ring_vision_config = {name: self.get_parameter(name).value for name in (
             'ring_digit_backend', 'ring_digit_model_dir', 'ring_confirm_readings',
-            'ring_change_readings', 'ring_cache_sec', 'ring_digit_interval_sec')}
+            'ring_change_readings', 'ring_cache_sec', 'ring_digit_interval_sec',
+            *SEARCH_ARGUMENTS)}
         if self.show_debug and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
             self.show_debug = False
             self.get_logger().info('无桌面显示环境，仅发布 /material_detect/processed_image')
@@ -430,7 +453,7 @@ class TaskManagerNodeManual(Node):
             self.nav_targets[zone] = self.get_parameter('nav_' + name).value
 
         self.bridge = ImageBridge()
-        self.state = STATE_IDLE
+        self.state = self._startup_wait_state()
         self.current_batch = 1
         self.batch1_colors, self.batch1_positions = [], []
         self.batch2_colors, self.batch2_positions = [], []
@@ -477,6 +500,10 @@ class TaskManagerNodeManual(Node):
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
+        self.sub_ring_shift_status = self.create_subscription(String, '/serial_bridge/ring_shift_status', self.protocol.ring_shift_status_callback, 20)
+        self.sub_mcu_heartbeat = self.create_subscription(String, '/serial_bridge/mcu_heartbeat', self._mcu_heartbeat_callback, 10)
+        self.sub_screen_start = self.create_subscription(
+            String, '/serial_bridge/screen_start', self._screen_start_callback, screen_start_qos())
 
         # 手动到位专用 ROS 话题订阅
         self.sub_manual_arrive = self.create_subscription(Bool, '/task/manual_arrive', self._manual_arrive_topic_callback, 10)
@@ -508,7 +535,50 @@ class TaskManagerNodeManual(Node):
         self.get_logger().info('作业依赖 serial_bridge_node 的 connected 状态和 crane_done 反馈')
         self.get_logger().info('=' * 65)
 
+        # 导航和扫码期间异步完成 CUDA 初始化及首次推理。
+        self._pending_stage = None
+        self._turntable_model_future = Future()
+        model_path = self.get_parameter('tested_model_path').value
+        self._model_preload_thread = threading.Thread(
+            target=self._preload_turntable_model,
+            args=(self._turntable_model_future, model_path),
+            name='turntable_model_preload', daemon=True)
+        self._model_preload_thread.start()
+        self.get_logger().info(f'YOLO 后台预加载及预热已启动: {model_path}')
+
+    @staticmethod
+    def _release_preloaded_model(future):
+        try:
+            detector, _ = future.result()
+        except Exception:
+            return
+        if detector.backend == 'tensorrt':
+            detector.net.close()
+
+    @staticmethod
+    def _preload_turntable_model(future, model_path):
+        """只准备视觉资源，不接触相机、串口或任务状态。"""
+        started = time.monotonic()
+        detector = None
+        try:
+            from agv_vision.yolo_detector import YoloDetector
+            detector = YoloDetector(model_path=model_path)
+            size = detector.input_size
+            detector.detect_all(np.zeros((size, size, 3), dtype=np.uint8))
+        except Exception as error:
+            try:
+                if detector is not None and detector.backend == 'tensorrt':
+                    detector.net.close()
+            finally:
+                future.set_exception(error)
+        else:
+            future.set_result((detector, time.monotonic() - started))
+
     def destroy_node(self):
+        future = getattr(self, '_turntable_model_future', None)
+        if future is not None:
+            # 加载尚未完成时也不阻塞关闭；完成后再释放其 CUDA 资源。
+            future.add_done_callback(self._release_preloaded_model)
         if self.stage == 'process' and self.flow is not None:
             self.flow.close()
         if hasattr(self, 'keyboard_listener') and self.keyboard_listener:
@@ -532,6 +602,20 @@ class TaskManagerNodeManual(Node):
         """ROS /task/cmd 话题字符串触发"""
         raw = msg.data.strip()
         cmd = raw.lower()
+        if cmd == 'ring_shift_recover':
+            flow = self.flow
+            controller = getattr(flow, 'view_search', None)
+            if controller is not None:
+                if not controller.manual_recovery(self.protocol):
+                    self.get_logger().warn('粗移恢复未确认：等待串口连接')
+                    return
+                self._consumed_frame = self._frame_number
+                self.protocol.ring_shift_channel.done_stamp_ns = self.get_clock().now().nanoseconds
+                identity = getattr(flow, 'identity', None)
+                if identity is not None:
+                    identity.reset()
+                self.get_logger().warn('操作员已确认粗移停车/取消，清理旧请求；等待新图像')
+            return
         if cmd in ('next', 'arrive', 'reach', 'step', 'ok', 'go', '1'):
             self.trigger_manual_arrive(source=f"ROS指令 /task/cmd '{cmd}'")
         elif cmd in ('fallback', 'skip_qr', 'use_fixed') and self.state == STATE_GOTO_QR:
@@ -613,6 +697,15 @@ class TaskManagerNodeManual(Node):
     def _bridge_status_callback(self, msg):
         connected = msg.data.strip() == 'connected'
         if self._bridge_connected and not connected:
+            gate = getattr(self, 'startup_gate', None)
+            if gate is not None:
+                gate.disconnect()
+            screen_gate = getattr(self, 'screen_start_gate', None)
+            if screen_gate is not None:
+                screen_gate.disconnect()
+        if connected != self._bridge_connected:
+            self.protocol.ring_shift_channel.link_changed()
+        if self._bridge_connected and not connected:
             self._disconnected_at = time.monotonic()
         elif connected and self._disconnected_at is not None:
             paused = time.monotonic() - self._disconnected_at
@@ -627,6 +720,7 @@ class TaskManagerNodeManual(Node):
     def image_callback(self, msg):
         try:
             self._current_frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+            self._current_frame_stamp_ns = msg.header.stamp.sec * 1000000000 + msg.header.stamp.nanosec
             self._frame_number += 1
             self._last_frame_time = time.monotonic()
         except Exception as error:
@@ -653,10 +747,11 @@ class TaskManagerNodeManual(Node):
         if self.stage == 'turntable' and before_done is not None:
             if flow.done_count > before_done:
                 completed = f'{COLOR_NAMES.get(before_color, "?")}({before_color})'
-                text = (f'crane_done (0x43) 已处理: {completed} 完成；'
+                text = (f'[串口反馈 0x43] crane_done (0x43) 已处理: {completed} 完成；'
                         f'{self._turntable_progress()} phase={flow.phase}')
                 self.get_logger().info(text)
             else:
+                self.protocol.is_crane_done = False
                 tt = self.modules[0]
                 if before_phase == tt.PHASE_WAIT:
                     reason = '等待当前目标可见/转盘停稳，尚未开始本色作业；忽略重复或过期反馈'
@@ -666,12 +761,14 @@ class TaskManagerNodeManual(Node):
                     reason = f'{tt.CRANE_DONE_DEBOUNCE:g}s 重复反馈抑制窗口内'
                 else:
                     reason = '等待流程消费完成标志'
-                text = (f'crane_done (0x43) 未换色: {reason}；'
+                text = (f'[串口反馈 0x43] crane_done (0x43) 未换色: {reason}；'
                         f'phase={before_phase} {self._turntable_progress()}')
                 self.get_logger().info(text)
             self._publish_status(f'{self.state}: {text}')
         else:
-            self.get_logger().info(f'收到 crane_done (0x43)，已交给 {self.state} / {flow.phase} 处理')
+            text = f'[串口反馈 0x43] 收到 crane_done (0x43)，已交给 {self.state} / {flow.phase} 处理'
+            self.get_logger().info(text)
+            self._publish_status(f'{self.state}: rx_crane_done(0x43) phase={flow.phase}')
 
     def _turntable_progress(self):
         if self.stage != 'turntable' or self.flow is None:
@@ -687,7 +784,7 @@ class TaskManagerNodeManual(Node):
         """兼容保留：若 STM32/单片机有朝一日发送到位信号，也能触发。"""
         if msg.data:
             self._car_reached = True
-            self.get_logger().info('收到下位机车体到位信号')
+            self.get_logger().info(f'[串口反馈 0x39] 收到下位机车体到位信号 (state={self.state})')
 
     def _apply_task_code(self, data):
         """解析并应用任务码。"""
@@ -855,6 +952,23 @@ class TaskManagerNodeManual(Node):
         tt, proc, repo, stack = self.modules
         timeout = self.get_parameter('tested_action_timeout_sec').value
         model = self.get_parameter('tested_model_path').value
+        detector = None
+        future = getattr(self, '_turntable_model_future', None)
+        if stage == 'turntable' and future is not None:
+            if not future.done():
+                self._pending_stage = stage
+                self._publish_status(
+                    f'{self.state}: arrival confirmed, waiting YOLO warmup')
+                return
+            try:
+                detector, elapsed = future.result()
+            except Exception as error:
+                raise RuntimeError(f'YOLO 预加载/预热失败: {error}') from error
+            if os.path.realpath(detector.model_path) != os.path.realpath(model):
+                raise RuntimeError('YOLO 模型路径已改变，请重启节点以重新预加载')
+            self.get_logger().info(f'复用已预热 YOLO 模型 (后台准备耗时 {elapsed:.2f}s)')
+        self._pending_stage = None
+        stage_started = time.monotonic()
         self.protocol.is_crane_done, self.protocol.on_rx_data = False, None
         self._manual_arrive_requested = False
         colors, positions = self._get_batch_data()
@@ -865,7 +979,8 @@ class TaskManagerNodeManual(Node):
             # 按任务颜色顺序装入车槽1/2/3，粗加工按同一顺序逐项放置。
             args.task_map = {color: slot for slot, color in enumerate(colors, 1)}
             args.model = model
-            self.flow = tt.MergeTurntableLoop(args, self.flow_log, protocol=self.protocol)
+            self.flow = tt.MergeTurntableLoop(
+                args, self.flow_log, protocol=self.protocol, detector=detector)
         elif stage == 'process':
             # 颜色与位置逐项对应，按指令码第2/4组的原始顺序放置。
             args = proc.parse_args(['--colors', *map(str, colors),
@@ -889,10 +1004,14 @@ class TaskManagerNodeManual(Node):
         elif stage == 'stack':
             args = stack.parse_args([
                 '--first-round-colors', *map(str, self._first_round_colors),
-                '--order-colors', *map(str, self.batch2_colors),
+                '--first-round-positions', *map(str, (
+                    self.color_to_ring[color] for color in self._first_round_colors)),
                 '--slot-colors', *map(str, self._slot_colors)], integrated=True)
             args.model, args.timeout = model, timeout
             args.roi = list(self.get_parameter('tested_stack_roi').value)
+            for name, value in getattr(self, 'ring_vision_config', {}).items():
+                setattr(args, name, value)
+            args.ring_color_map = dict(getattr(self, 'color_to_ring', {}))
             self.flow = stack.StackPlaceTask(args, self.protocol, self.flow_log)
         else:
             raise ValueError('未知区域任务: ' + stage)
@@ -901,7 +1020,8 @@ class TaskManagerNodeManual(Node):
         self._stage_preview = StagePreview(stage, self.flow)
         self.state = f'b{self.current_batch}_{stage}'
         self._consumed_frame = self._frame_number
-        self.get_logger().info(f'===== 批次 {self.current_batch} 开始作业: {stage} =====')
+        self.get_logger().info(f'===== 批次 {self.current_batch} 开始作业: {stage} '
+                             f'(阶段创建 {time.monotonic() - stage_started:.3f}s) =====')
         self._publish_status(f'{self.state}: starting, waiting next camera frame')
 
     def _finish_stage(self):
@@ -936,6 +1056,13 @@ class TaskManagerNodeManual(Node):
         self._send_navigate(zone)
 
     def _step_stage(self):
+        flow = self.flow
+        controller = getattr(flow, 'view_search', None)
+        if controller is not None and controller.pending is not None:
+            gate_visual(flow, getattr(flow, 'target_ring', None), {}, self.protocol, True)
+            self._consumed_frame = self._frame_number
+            self._publish_status(controller.reason)
+            return
         if self._current_frame is None or self._consumed_frame == self._frame_number:
             received_at = getattr(self, '_last_frame_time', None)
             if (self._current_frame is None or received_at is None
@@ -944,6 +1071,11 @@ class TaskManagerNodeManual(Node):
             return
         self._consumed_frame = self._frame_number
         flow = self.flow
+        flow.frame_stamp_ns = getattr(self, '_current_frame_stamp_ns', None)
+        cutoff = self.protocol.ring_shift_channel.done_stamp_ns
+        if cutoff and (flow.frame_stamp_ns is None or flow.frame_stamp_ns <= cutoff):
+            self._publish_status('RING_SHIFT: waiting frame captured after DONE/recovery')
+            return
         width, height = flow.args.res, flow.args.res * 3 // 4
         frame = self._current_frame
         if frame.shape[1] * 3 != frame.shape[0] * 4:
@@ -986,6 +1118,8 @@ class TaskManagerNodeManual(Node):
     def _advance_state_machine(self):
         if self.state == 'tested_error':
             return
+        if self._await_mcu_startup():
+            return
         if self.require_serial_bridge and not self.protocol.is_connected:
             self._request_connection()
             # 人工导航不依赖串口；实际作业及启用 MOVE_ABS 的模式仍需连接。
@@ -996,6 +1130,9 @@ class TaskManagerNodeManual(Node):
                 self._publish_status(f'{self.state}: waiting serial bridge '
                                      f'/serial_bridge/status=connected; arrive_confirmed={confirmed}')
                 return
+        if getattr(self, '_pending_stage', None) is not None:
+            self._start_stage(self._pending_stage)
+            return
         if self.flow is not None:
             self._step_stage()
         elif self.state == STATE_IDLE:

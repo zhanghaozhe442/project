@@ -202,6 +202,23 @@ class TaskManagerManualTest(unittest.TestCase):
             n.state_machine_tick()
             self.assertEqual(n.state, manager.STATE_ALL_DONE)
 
+    def test_stack_uses_saved_first_layer_ring_order_and_matches_car_slots(self):
+        n = self.node
+        n.current_batch = 2
+        n._first_round_colors = [4, 5, 2]
+        n.color_to_ring = {4: 2, 5: 3, 2: 1}
+        n._slot_colors = [5, 2, 4]
+        n._start_stage('stack')
+        flow = n.flow
+        self.assertEqual(flow.args.first_round_positions, [2, 3, 1])
+        self.assertEqual(flow.args.order_colors, [2, 4, 5])
+        self.assertEqual((flow.target_ring, flow.color, flow.slot), (1, 2, 2))
+        flow.step([(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))])
+        self.assertEqual(n.pub_serial_cmd.publish.call_args.args[0].data, 'RAWDATA 10 -20 2 0.0')
+        n.protocol.is_crane_done = True
+        flow.step([])
+        self.assertEqual((flow.target_ring, flow.color, flow.slot), (2, 4, 3))
+
     def test_task_cmd_callback(self):
         n = self.node
         with contextlib.redirect_stdout(io.StringIO()):
@@ -269,6 +286,38 @@ class TaskManagerManualTest(unittest.TestCase):
             n.trigger_manual_arrive(source='测试按键')
             n.state_machine_tick()
             self.assertEqual(n.state, manager.STATE_GOTO_MATERIAL)
+
+    def test_crane_done_updates_turntable_and_non_turntable_stages(self):
+        n = self.node
+        with contextlib.redirect_stdout(io.StringIO()):
+            n.state_machine_tick()
+            n.trigger_manual_arrive(source='测试按键')
+            n.state_machine_tick()
+            n.qr_result_callback(SimpleNamespace(detected=True, data='452+321+254+312'))
+            n.trigger_manual_arrive(source='测试按键')
+            n.state_machine_tick()
+            self.assertEqual(n.state, 'b1_turntable')
+
+            # WAIT 阶段收到 0x43：被忽略且清理 is_crane_done，避免残留到下一帧 TUNE
+            n.crane_done_callback(SimpleNamespace(data=True))
+            self.assertFalse(n.protocol.is_crane_done)
+            self.assertEqual(n.flow.done_count, 0)
+
+            # 非 turntable 阶段（process/repository/stack）收到 0x43：置位并立即发布状态日志
+            tt = n.modules[0]
+            n.flow.phase = tt.PHASE_CRANE
+            n.flow._awaiting_grab_feedback = True
+            n.flow._last_crane_rx_t = 0.0
+            n.crane_done_callback(SimpleNamespace(data=True))
+            self.assertEqual(n.flow.done_count, 1)
+
+            n.stage = 'process'
+            n.state = 'b1_process'
+            n.flow = SimpleNamespace(phase='place')
+            n.protocol.on_rx_data = None
+            n.crane_done_callback(SimpleNamespace(data=True))
+            self.assertTrue(n.protocol.is_crane_done)
+            n._publish_status.assert_called_with('b1_process: rx_crane_done(0x43) phase=place')
 
 
 if __name__ == '__main__':

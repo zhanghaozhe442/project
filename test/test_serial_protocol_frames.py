@@ -104,6 +104,38 @@ class SerialProtocolFrameTest(unittest.TestCase):
         self.assertFalse(protocol.rawdata_send(1, 2, 3, 0.125))
         protocol._serial.write.assert_not_called()
 
+    def test_rx_loop_flushes_short_unknown_bytes_and_recognizes_crane_done(self):
+        protocol = self.protocol()
+        events = []
+        crane_cb = Mock()
+        protocol.on_rx_data = lambda name, raw: events.append((name, bytes(raw)))
+        protocol.on_crane_done = crane_cb
+
+        # 1) 1-byte non-4B feedback + idle timeout -> flushed as unknown immediately
+        # 2) valid 4-byte 0x43 response -> triggers crane_done
+        chunks = [b'\x43', b'', b'\x43', b'\xff', b'\xff', b'\x43']
+        idx = 0
+
+        def fake_read(_n):
+            nonlocal idx
+            if idx < len(chunks):
+                b = chunks[idx]
+                idx += 1
+                return b
+            protocol._rx_running = False
+            return b''
+
+        protocol._serial.read.side_effect = fake_read
+        protocol._rx_running = True
+        protocol._rx_loop()
+
+        self.assertEqual(events, [
+            ('unknown', b'\x43'),
+            ('crane_done', bytes([0x43, 0xff, 0xff, 0x43])),
+        ])
+        crane_cb.assert_called_once()
+        self.assertTrue(protocol.is_crane_done)
+
 
 if __name__ == '__main__':
     unittest.main()

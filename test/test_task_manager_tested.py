@@ -127,12 +127,12 @@ class TestedTaskManagerTest(unittest.TestCase):
         self.assertEqual(flow.grab_colors, expected_grab_colors)
         flow.detector.process_frame = Mock(return_value={})
         flow._detect_slots = Mock(return_value={r: (12., -50.) for r in positions})
-        for ring in positions:
+        for source_slot, ring in enumerate(positions, 1):
             self.assertEqual(flow.target_ring, ring)
             self.frame()
             command = self.commands()[-1].split()
             self.assertEqual(command[0], 'CIRCLE_CENTRE')
-            self.assertEqual(int(command[3]), ring)
+            self.assertEqual(int(command[3]), source_slot)
             self.feedback()
             self.frame()
         for ring in positions:
@@ -191,6 +191,22 @@ class TestedTaskManagerTest(unittest.TestCase):
                          [unittest.mock.call(z) for z in (3, 4, 2, 3, 4, 0)])
         n.state_machine_tick()
         self.assertEqual(n.state, manager.STATE_ALL_DONE)
+
+    def test_stack_uses_saved_first_layer_ring_order_instead_of_second_task_order(self):
+        n = self.node
+        n.current_batch = 2
+        n._first_round_colors = [4, 5, 2]
+        n.color_to_ring = {4: 2, 5: 3, 2: 1}
+        n._slot_colors = [5, 2, 4]
+        flow = self.start('stack')
+        self.assertEqual(flow.args.first_round_positions, [2, 3, 1])
+        self.assertEqual(flow.args.order_colors, [2, 4, 5])
+        self.assertEqual((flow.target_ring, flow.color, flow.slot), (1, 2, 2))
+        flow.step([(dict(color_id=2, cx=50., cy=60.), (10., -20., 200.))])
+        self.assertEqual(self.commands()[-1], 'RAWDATA 10 -20 2 0.0')
+        n.protocol.is_crane_done = True
+        flow.step([])
+        self.assertEqual((flow.target_ring, flow.color, flow.slot), (2, 4, 3))
 
     def test_timer_does_not_reuse_old_camera_frame(self):
         flow = self.start('turntable')

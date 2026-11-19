@@ -21,26 +21,65 @@ class StackPlaceLogicTest(unittest.TestCase):
     def args(self, slots=(4, 1, 3), extra=()):
         return parse_args([
             '--dry-run', '--first-round-colors', '1', '3', '4',
+            '--first-round-positions', '1', '2', '3',
             '--order-colors', '1', '3', '4',
             '--slot-colors', *map(str, slots), *extra])
 
-    def test_default_order_follows_current_batch_slots_instead_of_first_batch(self):
+    def test_order_follows_first_round_physical_rings_instead_of_current_batch_slots(self):
         args = parse_args(['--dry-run', '--first-round-colors', '1', '3', '4',
+                           '--first-round-positions', '3', '1', '2',
                            '--slot-colors', '4', '1', '3'])
-        self.assertEqual(args.order_colors, [4, 1, 3])
+        self.assertEqual(args.order_colors, [3, 4, 1])
 
-    def test_second_batch_order_overrides_first_batch_order_for_every_slot_layout(self):
-        for slots in permutations((1, 3, 4)):
-            with self.subTest(slots=slots):
-                flow, protocol = self.flow(slots, extra=('--order-colors', '4', '3', '1'))
-                for color in (4, 3, 1):
-                    self.assertEqual(flow.color, color)
-                    flow.step(self.candidate(color))
-                    self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2])[2],
-                                     slots.index(color) + 1)
-                    protocol.is_crane_done = True
-                    flow.step([])
-                self.assertEqual(flow.phase, 'DONE')
+    def test_ring_order_and_matching_slot_for_all_base_and_car_layouts(self):
+        for positions in permutations((1, 2, 3)):
+            base_colors = dict(zip(positions, (1, 3, 4)))
+            for slots in permutations((1, 3, 4)):
+                with self.subTest(positions=positions, slots=slots):
+                    flow, protocol = self.flow(slots, extra=(
+                        '--first-round-positions', *map(str, positions),
+                        '--order-colors', '4', '3', '1'))
+                    for ring in (1, 2, 3):
+                        color = base_colors[ring]
+                        self.assertEqual((flow.target_ring, flow.color), (ring, color))
+                        candidates = [(dict(color_id=c, cx=100., cy=100.), (10.*c, -50., 200.))
+                                      for c in (1, 3, 4)]
+                        flow.step(candidates)
+                        self.assertEqual(struct.unpack('<hhHf', self.frames(protocol)[-1][2:-2])[:3],
+                                         (10*color, -50, slots.index(color) + 1))
+                        flow.step(candidates)
+                        self.assertEqual(flow.target_ring, ring)
+                        protocol.is_crane_done = True
+                        count = len(self.frames(protocol))
+                        flow.step(candidates)
+                        self.assertEqual(len(self.frames(protocol)), count)
+                        self.assertIsNone(flow.xyz)
+                    self.assertEqual(flow.phase, 'DONE')
+                    self.assertIsNone(flow.target_ring)
+
+    def test_visible_later_rings_cannot_skip_missing_current_ring(self):
+        flow, protocol = self.flow()
+        flow.step(self.candidate(3) + self.candidate(4))
+        self.assertEqual((flow.target_ring, flow.color, flow.index), (1, 1, 0))
+        self.assertFalse(self.frames(protocol))
+        flow.step(self.candidate(1))
+        protocol.is_crane_done = True
+        flow.step(self.candidate(3))
+        self.assertEqual((flow.target_ring, flow.color), (2, 3))
+        count = len(self.frames(protocol))
+        flow.step(self.candidate(1) + self.candidate(4))
+        self.assertEqual(len(self.frames(protocol)), count)
+        self.assertEqual(flow.target_ring, 2)
+
+    def test_missing_or_invalid_base_ring_mapping_is_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(['--dry-run', '--first-round-colors', '1', '3', '4',
+                        '--slot-colors', '4', '1', '3'])
+        for mapping in ({}, {1: 1, 3: 1, 4: 3}, {1: 1, 3: 2, 2: 3}):
+            args = self.args()
+            args.ring_color_map = mapping
+            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                StackPlaceFlow(args, DryRunProtocol(), emit=Mock())
 
     def test_second_batch_order_rejects_repeated_or_unknown_task_color(self):
         for order in (('1', '1', '4'), ('1', '3', '6')):
@@ -158,7 +197,8 @@ class StackPlaceLogicTest(unittest.TestCase):
         self.assertIn('DRY RX crane_done(0x43) simulated', logs)
 
     def test_missing_or_inconsistent_slot_colors_are_rejected(self):
-        base = ['--dry-run', '--first-round-colors', '1', '3', '4']
+        base = ['--dry-run', '--first-round-colors', '1', '3', '4',
+                '--first-round-positions', '1', '2', '3']
         for slots in ([], ['1', '1', '3'], ['1', '2', '3']):
             with self.subTest(slots=slots), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:

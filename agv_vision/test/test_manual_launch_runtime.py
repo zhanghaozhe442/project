@@ -121,5 +121,43 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
                 manual._check_python_runtime('/tmp/project/bin/python3')
 
 
+class HeartbeatLaunchTests(unittest.TestCase):
+    def test_both_launches_forward_same_gate_to_bridge_and_task_in_both_modes(self):
+        tested_spec = importlib.util.spec_from_file_location(
+            'tested_launch_runtime', SOURCE_DIR / 'launch/vision_tested.launch.py')
+        tested = importlib.util.module_from_spec(tested_spec)
+        tested_spec.loader.exec_module(tested)
+        for module in (manual, tested):
+            for installed in (False, True):
+                for overrides in ({}, {'require_screen_start': 'false',
+                                      'require_mcu_heartbeat': 'true',
+                                      'mcu_heartbeat_timeout_sec': '4.5',
+                                      'mcu_ready_confirm_count': '5'}):
+                    with self.subTest(launch=module.__name__, installed=installed, overrides=overrides):
+                        with tempfile.TemporaryDirectory() as directory:
+                            context = ManualLaunchRuntimeTests().context(
+                                source=directory if installed else SOURCE_DIR)
+                            context.launch_configurations.update(overrides)
+                            with patch.object(manual, '_check_python_runtime',
+                                              return_value={'python': 'test', 'opencv': '5.0'}):
+                                actions = module._launch_setup(context)
+                        expected = dict(require_screen_start=True, require_mcu_heartbeat=False, mcu_heartbeat_timeout_sec=2.0,
+                                        mcu_ready_confirm_count=3) if not overrides else dict(
+                                            require_screen_start=False, require_mcu_heartbeat=True, mcu_heartbeat_timeout_sec=4.5,
+                                            mcu_ready_confirm_count=5)
+                        if installed:
+                            nodes = [a for a in actions if isinstance(a, Node)]
+                            for node in (nodes[0], nodes[2]):
+                                params = evaluate_parameters(context, node._Node__parameters)[0]
+                                for key, value in expected.items():
+                                    self.assertEqual(params[key], value)
+                        else:
+                            processes = [a for a in actions if isinstance(a, ExecuteProcess)]
+                            for process in (processes[0], processes[2]):
+                                args = [perform_substitutions(context, word) for word in process.cmd]
+                                for key, value in expected.items():
+                                    self.assertIn(f'{key}:={str(value).lower()}', args)
+
+
 if __name__ == '__main__':
     unittest.main()

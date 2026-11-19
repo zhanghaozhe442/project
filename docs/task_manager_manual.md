@@ -59,6 +59,8 @@ ros2 run agv_vision task_manager_node_manual
 ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 ```
 
+默认先进入 `wait_screen_start`：相机与模型可以提前准备，收到STM32转发的屏幕启动事件 `45 FF FF 45` 后才放行一轮完整流程。屏幕向STM32发送的 `A5 01 5A` 不由NX解析；默认不要求周期心跳。协议和参数见 [NX屏幕启动交接文档](nx_screen_start.md)。
+
 ---
 
 当前相机采集、原料/粗加工/暂存/码垛作业统一默认640×480，各阶段使用对应640宽度标定；码垛默认ROI为`[0, 0, 640, 480]`。
@@ -79,7 +81,7 @@ ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 | 10 | `goto_process_2` | 粗加工区 (第 2 轮) | 将小车移动至粗加工区，按 `[Enter]` 启动第 2 轮放置与抓回 |
 | 11 | `b2_process` | 粗加工区作业中 | 按本批指令码位置组依次放置对应物料，随后按任务颜色顺序抓回车上 |
 | 12 | `goto_repository_2` | 暂存区 (第 2 轮码垛) | 将小车移动至暂存区，按 `[Enter]` 启动第 2 轮码垛 |
-| 13 | `b2_stack` | 暂存区作业中 | 自动识别第 1 批底块位置并在同色上方进行码垛叠放 |
+| 13 | `b2_stack` | 暂存区作业中 | 按物理环1→2→3检测第一轮底块，选择车上同色物料叠放；收到完成反馈才切下一环 |
 | 14 | `goto_start` | 起点 | 将小车推回起点，按 `[Enter]` 结束全部比赛任务 |
 | 15 | `all_done` | 全部完成 | 输出 ALL_DONE 完成提示 |
 
@@ -96,6 +98,18 @@ ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 
 粗加工默认在各外圆内部ROI识别印刷数字1/2/3确认物理环号，依然用Hough圆心精定位。无需三环同框，也不默认从左到右编号。详见[数字环号识别与离线自检](../agv_vision/docs/numbered_ring_identity.md)。
 
+第二轮码垛固定按**物理环1→2→3**执行。第一轮暂存完成后保存实际“颜色→环号”对应关系；第二轮先用这个对应关系确定1号环底块颜色，YOLO检测该色底块，用其新坐标选择车上同色槽位叠放。收到 `0x43` 后清除旧坐标，再检测2号环对应颜色，最后处理3号环。无需在被底块遮住的环内重新识别数字。
+
+例如第一轮1/2/3号环依次为黄2、红1、绿4，第二轮车槽1/2/3依次为绿4、黄2、红1，则码垛顺序是：
+
+| 目标环 | 检测的底块颜色 | 从车上取料的槽号（0x33第三字段） |
+| --- | --- | --- |
+| 1 | 黄2 | 2 |
+| 2 | 红1 | 3 |
+| 3 | 绿4 | 1 |
+
+检测不到当前底块或同色候选不唯一时，不发送该底块坐标、不跳到后面的环。已有环间粗移仍需实测标定及下位机匹配完成反馈；未配置位移时保持等待。地面环号与车槽号分别使用，不能混填。
+
 ---
 
 ## 5. 主要 ROS 参数
@@ -104,7 +118,11 @@ ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 | :--- | :--- | :--- |
 | `nav_timeout_sec` | `0.0` | 导航等待到位超时时间（秒）。**默认 0.0 表示不限时**，无限等待手动推车到位并按键，避免中途意外自动跳转 |
 | `send_nav_cmd` | `false` | 单片机不收发导航信息时默认不发送 `MOVE_ABS`，避免无效串口通信；设为 `true` 可开启发送 |
-| `require_serial_bridge` | `true` | 是否必须等待串口桥连接。离线纯测视觉时可设为 `false` |
+| `require_serial_bridge` | `true` | 是否必须等待串口桥连接；离线纯测视觉还需显式关闭屏幕启动检查 |
+| `require_screen_start` | `true` | 等待屏幕启动回包45 FF FF 45；离线调试时在任务与串口桥同时设为false |
+| `require_mcu_heartbeat` | `false` | 可选：额外要求0x25周期心跳；仅屏幕启动时保持默认 |
+| `mcu_heartbeat_timeout_sec` | `2.0` | 仅启用周期心跳检查时生效 |
+| `mcu_ready_confirm_count` | `3` | 仅启用周期心跳时使用的READY确认帧数 |
 | `skip_qr_wait` | `false` | 若设为 `true`，启动时跳过二维码区阶段，直接加载固定任务码并从原料区开始 |
 | `enable_qr_scan` | `true` | 是否在二维码区启用真实扫码；设为 `false` 时按键后直接加载 `task_code` |
 | `qr_use_main_camera` | `true` | 是否使用主摄像头 (`/camera/image_raw`) 直接本地扫码（同时仍监听 `/qr_scan/result`） |

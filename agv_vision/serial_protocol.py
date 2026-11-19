@@ -35,9 +35,11 @@ import threading
 import time
 import serial
 from agv_vision.task_code import parse_task_code
+from agv_vision.mcu_heartbeat import decode_heartbeat
+from agv_vision.ring_shift_protocol import (RingShiftProtocolMixin, encode_ring_shift, decode_ring_shift_status)
 
 
-class STM32Protocol:
+class STM32Protocol(RingShiftProtocolMixin):
     """STM32底盘串口通信"""
 
     # 帧标识
@@ -50,6 +52,9 @@ class STM32Protocol:
     CMD_SELECT_RING = 0x42
     CMD_MOVE_ABS = 0x21
     CMD_MOVE_REL = 0x22
+    CMD_RING_SHIFT = 0x23
+    RESP_RING_SHIFT_STATUS = 0x24
+    RESP_MCU_HEARTBEAT = 0x25
     CMD_CIRCLE_CENTRE = 0x31
     CMD_POS_CALI = 0x32
     CMD_RAWDATA = 0x33
@@ -63,6 +68,7 @@ class STM32Protocol:
     RESP_MOVE_DONE = bytes([0x39, 0xFF, 0xFF, 0x39])
     RESP_ROTATE_DONE = bytes([0x40, 0xFF, 0xFF, 0x40])
     RESP_CRANE_DONE = bytes([0x43, 0xFF, 0xFF, 0x43])
+    RESP_SCREEN_START = bytes([0x45, 0xFF, 0xFF, 0x45])
 
     def __init__(self, port='/dev/ttyUSB0', baud=115200, timeout=0.1):
         """
@@ -86,11 +92,17 @@ class STM32Protocol:
         self.is_car_reached = False
         self.is_rotate_reached = False
         self.is_crane_done = False
+        self.is_screen_start = False
 
         # 回调
         self.on_car_reached = None
         self.on_rotate_reached = None
         self.on_crane_done = None
+        self.on_screen_start = None
+        self.on_ring_shift_status = None
+        self.on_mcu_heartbeat = None
+        self.last_mcu_heartbeat = None
+        self.init_ring_shift()
         # 每收到一帧下位机数据都回调: f(name, raw_bytes)
         #   name: 'car_reached' / 'rotate_reached' / 'crane_done' / 'unknown'
         self.on_rx_data = None
@@ -119,6 +131,9 @@ class STM32Protocol:
 
     def disconnect(self):
         """断开串口"""
+        self.ring_shift_channel.link_changed()
+        self.last_mcu_heartbeat = None
+        self.is_screen_start = False
         self._rx_running = False
         if self._rx_thread and self._rx_thread.is_alive():
             self._rx_thread.join(timeout=1.0)
@@ -154,49 +169,77 @@ class STM32Protocol:
         if self.on_rx_data:
             self.on_rx_data(name, bytes(raw))
 
+    def _parse_rx_buffer(self, buffer):
+        responses = ((self.RESP_MOVE_DONE, 'is_car_reached', 'car_reached', 'on_car_reached'),
+                     (self.RESP_ROTATE_DONE, 'is_rotate_reached', 'rotate_reached', 'on_rotate_reached'),
+                     (self.RESP_CRANE_DONE, 'is_crane_done', 'crane_done', 'on_crane_done'),
+                     (self.RESP_SCREEN_START, 'is_screen_start', 'screen_start', 'on_screen_start'))
+        while buffer:
+            if buffer[0] == 0x39 and len(buffer) < 2:
+                return
+            if len(buffer) >= 2 and buffer[0] == 0x39 and buffer[1] in (0x24,0x25):
+                if len(buffer) < 10:
+                    return
+                frame = bytes(buffer[:10])
+                del buffer[:10]
+                if frame[1] == 0x25:
+                    try:
+                        heartbeat = decode_heartbeat(frame)
+                    except ValueError:
+                        self._notify_rx('unknown', frame)
+                        continue
+                    self.last_mcu_heartbeat = heartbeat
+                    self._notify_rx('mcu_heartbeat', frame)
+                    if self.on_mcu_heartbeat:
+                        self.on_mcu_heartbeat(heartbeat)
+                    continue
+                try:
+                    status = decode_ring_shift_status(frame)
+                except ValueError:
+                    self._notify_rx('unknown', frame)
+                    continue
+                self.ring_shift_channel.push(status, stamp_ns=time.time_ns())
+                self._notify_rx('ring_shift_status', frame)
+                if self.on_ring_shift_status:
+                    self.on_ring_shift_status(status)
+                continue
+            prefix = bytes(buffer[:4])
+            matched = False
+            for response, flag, name, callback in responses:
+                if response.startswith(prefix):
+                    matched = True
+                    if len(buffer) < 4:
+                        return
+                    del buffer[:4]
+                    setattr(self, flag, True)
+                    self._notify_rx(name, response)
+                    handler = getattr(self, callback)
+                    if handler:
+                        handler()
+                    break
+            if not matched:
+                self._notify_rx('unknown', bytes(buffer[:1]))
+                del buffer[:1]
+
     def _rx_loop(self):
-        """接收循环 - 解析STM32回传数据"""
+        """固定长度解析0x24/0x25；payload中的0xFF不是帧边界。"""
         buffer = bytearray()
         while self._rx_running and self.is_connected:
             try:
                 data = self._serial.read(1)
                 if not data:
+                    partial_response = any(frame.startswith(bytes(buffer)) for frame in (
+                        self.RESP_MOVE_DONE, self.RESP_ROTATE_DONE, self.RESP_CRANE_DONE, self.RESP_SCREEN_START))
+                    if buffer and not (partial_response or (buffer[0] == 0x39 and
+                                       (len(buffer) == 1 or buffer[1] in (0x24,0x25)))):
+                        self._notify_rx('unknown', buffer)
+                        buffer.clear()
                     continue
                 buffer.extend(data)
-
-                # 保持缓冲区不超过合理大小 (被丢弃的字节按未知数据上报)
-                if len(buffer) > 64:
-                    self._notify_rx('unknown', buffer[:-16])
-                    buffer = buffer[-16:]
-
-                # 检查移动到位响应
-                if len(buffer) >= 4:
-                    if buffer[-4:] == bytearray(self.RESP_MOVE_DONE):
-                        self.is_car_reached = True
-                        self._notify_rx('car_reached', buffer[-4:])
-                        if self.on_car_reached:
-                            self.on_car_reached()
-                        buffer.clear()
-                        continue
-
-                    if buffer[-4:] == bytearray(self.RESP_ROTATE_DONE):
-                        self.is_rotate_reached = True
-                        self._notify_rx('rotate_reached', buffer[-4:])
-                        if self.on_rotate_reached:
-                            self.on_rotate_reached()
-                        buffer.clear()
-                        continue
-
-                    if buffer[-4:] == bytearray(self.RESP_CRANE_DONE):
-                        self.is_crane_done = True
-                        self._notify_rx('crane_done', buffer[-4:])
-                        if self.on_crane_done:
-                            self.on_crane_done()
-                        buffer.clear()
-                        continue
-
+                self._parse_rx_buffer(buffer)
             except serial.SerialException:
                 self._connected = False
+                self.ring_shift_channel.link_changed()
                 break
             except Exception:
                 continue
@@ -204,6 +247,8 @@ class STM32Protocol:
     def _send_frame(self, func_code, payload_bytes):
         """发送带XOR的指令帧；0x31/0x33为14字节，其余普通指令10字节。"""
         if not self.is_connected:
+            return False
+        if func_code in (self.CMD_CIRCLE_CENTRE, self.CMD_RAWDATA) and self.ring_shift_channel.block_visual:
             return False
         payload_len = 10 if func_code in (self.CMD_CIRCLE_CENTRE, self.CMD_RAWDATA) else 6
         if len(payload_bytes) > payload_len:
@@ -278,6 +323,11 @@ class STM32Protocol:
         duration = self._int_field(time_ds, 0, 255, 'time_ds')
         self.is_car_reached = False
         return self._send_frame(self.CMD_MOVE_REL, struct.pack('<hhBB', x, y, duration, 0))
+
+    def ring_shift(self, dx_mm, dy_mm, time_ds, request_id):
+        frame = encode_ring_shift(dx_mm, dy_mm, time_ds, request_id)
+        self.ring_shift_channel.begin(frame)
+        return self._send_frame(self.CMD_RING_SHIFT, frame[2:8])
 
     def circle_centre_send(self, offset_x, offset_y, ring_id=0, yaw_angle=0.0):
         """0x31，14字节：XY int16 + 物理环号 uint16 + yaw float32（度）。"""

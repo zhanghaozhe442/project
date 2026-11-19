@@ -14,6 +14,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0,str(_REPO_ROOT))
 
 from agv_vision.ring_identity_cache import RingIdentityVision,default_digit_model_dir
+from agv_vision.ring_view_search import SEARCH_ARGUMENTS, add_arguments as add_view_search_arguments
 
 
 def _legacy_module():
@@ -97,6 +98,10 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
     def step_grab(self,result=None,slot_mm=None):
         # 不使用slot_mm，也不以缓存环心替代物料位置。
+        search=getattr(self,'view_search',None)
+        if search is not None and (search.pending is not None or search.state in ('ERROR','RECOVERY')):
+            self._search_missing_target({})
+            return
         if self.stm32.is_crane_done:
             self.stm32.is_crane_done=False
             if self._waiting_done:
@@ -105,6 +110,15 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
             self._ros_log('忽略YOLO抓回尚未开始时的旧0x43')
         self.last_mm=None
         xyz=self._yolo_grab_target(self._grab_frame)
+        if xyz is None and not self._waiting_done:
+            color=self.ring_colors[self.target_ring]
+            target_present=any(item.get('color_id')==color for item in self._materials)
+            if not target_present:
+                if self._search_missing_target({}):
+                    return
+        elif xyz is not None and search is not None:
+            if self._search_missing_target({self.target_ring:xyz[:2]}):
+                return
         if xyz is not None:
             color=self.ring_colors[self.target_ring]
             slot=self.grab_colors.index(color)+1
@@ -116,8 +130,22 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
                 self._send_t0=time.time()
         self._check_timeout('抓取')
 
+    def _send_circle_centre(self,ox,oy,ring_id,yaw_angle,detail=''):
+        # v1: 0x31第三字段是本次车上取料槽号，地面环号仅用于视觉选目标。
+        return super()._send_circle_centre(ox,oy,self.place_idx+1,yaw_angle,
+                                          detail=f'ground_ring={ring_id} '+detail)
+
+    def step_place(self,result,slot_mm):
+        if self.stm32.is_crane_done and not self._waiting_done:
+            self.stm32.is_crane_done=False
+            self._ros_log('忽略放置尚未开始时的旧0x43')
+        return super().step_place(result,slot_mm)
+
     def step_frame(self,frame):
         self._last_result,self._last_slots={},{}
+        if self.view_search.pending is not None or self.view_search.state in ('ERROR','RECOVERY'):
+            self._search_missing_target({})
+            return False
         if self.phase==legacy.PHASE_PLACE:
             self._last_result=self.detector.process_frame(frame)
             self._last_slots=self._detect_slots(self._last_result,frame)
@@ -203,6 +231,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
 
 def add_arguments(parser):
+    add_view_search_arguments(parser)
     parser.add_argument('--ring-digit-backend',choices=('cnn','ocr'),default='cnn')
     parser.add_argument('--ring-digit-model-dir',default='')
     parser.add_argument('--ring-confirm-readings',type=int,default=3)
@@ -257,7 +286,7 @@ def main(argv=None):
                             '--positions',*map(str,positions),'--grab-colors',*map(str,colors),
                             '--model',cli.model,'--res',str(cli.res),'--conf',str(cli.conf)])
     for name in ('ring_digit_backend','ring_digit_model_dir','ring_confirm_readings',
-                 'ring_change_readings','ring_cache_sec','ring_digit_interval_sec'):
+                 'ring_change_readings','ring_cache_sec','ring_digit_interval_sec',*SEARCH_ARGUMENTS):
         setattr(args,name,getattr(cli,name))
     ros_pub=None
     enable_ros=(not cli.no_ros) and (cli.ros or legacy.ros_available())
@@ -309,6 +338,7 @@ def main(argv=None):
         count=0; display=None
         while cli.frames==0 or count<cli.frames:
             started=time.monotonic()
+            flow.frame_stamp_ns=time.time_ns()
             if still is not None:
                 frame=still.copy()
             else:

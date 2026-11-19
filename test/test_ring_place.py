@@ -28,6 +28,7 @@
     python test/test_ring_place.py --ros   # 串口收发记录发到ROS话题
     python test/test_ring_place.py --ring-digit-backend ocr   # 环号改回通用OCR
     python test/test_ring_place.py --ring-digit-model-dir /path/to/model  # 指定CNN模型
+    python test/test_ring_place.py --web   # 无桌面/SSH: 浏览器看画面并点按钮
 
 调试 (另开终端):
     ros2 topic echo /ring_place/serial_log
@@ -56,6 +57,7 @@ sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_identity_cache import RingIdentityVision
+from agv_vision.ring_shift_controller import RingShiftController, gate_visual, add_arguments as add_shift_arguments
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
 from ring_serial_protocol import RingSTM32Protocol as STM32Protocol
@@ -66,6 +68,7 @@ from material_serial import (
     list_video_indices,
     clamp_int16,
 )
+from web_view import WebViewer, display_available
 
 INTRINSICS = {
     640: dict(fx=746.69, fy=748.16, cx=329.57, cy=249.59,
@@ -77,7 +80,7 @@ INTRINSICS = {
 RING_SEQUENCE = (1, 2, 3)
 SERIAL_RESCAN_INTERVAL = 2.0
 CRANE_ACTION_PLACE = 0
-CRANE_PLACE_REPEAT = 10
+CRANE_PLACE_REPEAT = 0  # v1由0x31驱动放置，不再发送旧0x44。
 SLOT_COLORS = {1: (0, 0, 255), 2: (0, 255, 0), 3: (255, 0, 0)}
 
 # 死区矩形尺寸 (像素): (长x, 宽y) —— 目标环心像素须落在此矩形内
@@ -144,7 +147,18 @@ def parse_args(argv):
                    help='禁用ROS2话题发布')
     p.add_argument('--ros-topic', default='/ring_place/serial_log',
                    help='ROS2话题名 (默认 /ring_place/serial_log)')
+    p.add_argument('--web', action='store_true',
+                   help='启用浏览器实时画面 (无DISPLAY时自动启用)')
+    p.add_argument('--web-port', type=int, default=8080,
+                   help='浏览器端口, 0=关闭 (默认 8080)')
+    p.add_argument('--no-window', action='store_true',
+                   help='禁用本地窗口, 只保留浏览器画面')
+    add_shift_arguments(p)
     args = p.parse_args(argv)
+    try:
+        RingShiftController.from_args(args, zone=4)
+    except ValueError as error:
+        p.error(str(error))
     args.port = args.port or args.port_opt
     scale = args.res / 640.0
     if args.min_radius is None:
@@ -264,6 +278,8 @@ class RingPlaceTest:
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
         self.ros_pub = ros_pub
+        self.web = None
+        self.show_window = True
         self.yaw_filter = EmaFilterAngle(alpha=0.8)
         self.ring_seq = list(getattr(args, 'ring_order', None) or RING_SEQUENCE)
         colors, positions = getattr(args, 'colors', None), getattr(args, 'positions', None)
@@ -282,6 +298,7 @@ class RingPlaceTest:
         if sorted(self.ring_seq) != [1, 2, 3]:
             raise ValueError('暂存环位顺序必须为 1/2/3 的排列')
         self.ring_idx = 0
+        self.view_search = RingShiftController.from_args(args, zone=4)
         self.target_ring = self.ring_seq[0]
         self.phase = PHASE_ALIGN
         self.place_count = 0
@@ -386,10 +403,12 @@ class RingPlaceTest:
         # 每帧最多调用一次 -> 每帧只发 1 条 CIRCLE_CENTRE (单环中心)
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
         if self.stm32.is_connected:
-            self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id),
+            sent = self.stm32.circle_centre_send(ox_i, oy_i, getattr(self,'ring_idx',0)+1,
                                           yaw_angle=yaw_angle)
+            if not sent:
+                return False
             self.cc_count += 1
-            self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
+            self._ros_log(f'TX CIRCLE_CENTRE slot={getattr(self,"ring_idx",0)+1} ground_ring={ring_id} '
                           f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
@@ -438,6 +457,13 @@ class RingPlaceTest:
     # ---------------- 阶段 ----------------
 
     def step_align(self, result, slot_mm):
+        if self.stm32.is_crane_done and self._place_sent:
+            self._on_place_done()
+            return
+        if self.stm32.is_crane_done:
+            self.stm32.is_crane_done = False
+        if gate_visual(self,self.target_ring,slot_mm,self.stm32,self._place_sent):
+            return
         yaw_angle = result.get('yaw_angle')
         # 单环/丢环时的默认0不是有效角度测量, 不混入EMA历史。
         if (result.get('ring_count', 0) >= 2
@@ -481,13 +507,11 @@ class RingPlaceTest:
         # 目标环心连续 N 帧停在死区矩形内 -> 发 0x44 触发放置
         if not self._place_sent and self._dz_count >= self.dz_frames_required:
             # self._send_rotate(result)  # 0x61停用
-            self._send_crane_place(self.target_ring)
             self._place_sent = True
             self._send_t0 = time.time()
             print(f'✅ 环{self.target_ring} 环心连续 {self._dz_count} 帧在死区 '
                   f'{self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px '
-                  f'({tx:.1f},{ty:.1f})mm -> CRANE_EXECUTE(0x44) '
-                  f'action=0 x{CRANE_PLACE_REPEAT}')
+                  f'({tx:.1f},{ty:.1f})mm -> waiting 0x43 after 0x31')
 
         if self.stm32.is_crane_done:
             self._ros_log(f'RX crane_done -> ring{self.target_ring} done')
@@ -500,6 +524,8 @@ class RingPlaceTest:
                 self.phase = PHASE_DONE
 
     def _on_place_done(self):
+        if getattr(self,'view_search',None) is not None:
+            self.view_search.record_completion(self.target_ring)
         self.stm32.is_crane_done = False
         self.place_count += 1
         print(f'✅ 环{self.target_ring} 放置完成 (#{self.place_count})')
@@ -523,6 +549,13 @@ class RingPlaceTest:
               f'(等环心连续{self.dz_frames_required}帧进死区后发 0x44)')
 
     def restart(self):
+        if getattr(self,'view_search',None) is not None:
+            if self.view_search.pending is not None or self.view_search._request_id is not None:
+                self.view_search.reset()
+                self._reason = self.view_search.reason
+                print('环间粗移待人工停车/取消确认，保留当前任务进度')
+                return
+            self.view_search.reset()
         self.place_count = 0
         self.ring_idx = 0
         self.target_ring = self.ring_seq[0]
@@ -540,6 +573,9 @@ class RingPlaceTest:
 
     def step_frame(self, frame):
         """按本文件的环位顺序完成整段暂存放置。"""
+        if self.view_search.pending is not None or self.view_search.state in ('ERROR','RECOVERY'):
+            gate_visual(self,self.target_ring,{},self.stm32,True)
+            return False
         if self.phase == PHASE_ALIGN:
             result = self.detector.process_frame(frame)
             self.step_align(result, self._detect_slots(result, frame))
@@ -662,6 +698,23 @@ class RingPlaceTest:
     def close(self):
         self.identity.close()
 
+    def _render(self, display):
+        if self.web is not None:
+            self.web.update(display)
+        if self.show_window:
+            cv2.imshow('Ring Place Test (CIRCLE_CENTRE + crane_done)',
+                       display)
+
+    def _read_key(self):
+        key = None
+        if self.show_window:
+            key = cv2.waitKey(1) & 0xFF
+        if self.web is not None:
+            web_key = self.web.get_key()
+            if web_key is not None:
+                key = ord(web_key) if len(web_key) == 1 else 0xFF
+        return 0xFF if key is None else key
+
     # ---------------- 主循环 ----------------
 
     def run(self):
@@ -681,6 +734,7 @@ class RingPlaceTest:
 
         fail = 0
         while True:
+            self.frame_stamp_ns = time.time_ns()
             ret, frame = self.cap.read()
             if not ret:
                 fail += 1
@@ -699,10 +753,9 @@ class RingPlaceTest:
                 self.step_align(result, slot_mm)
 
             display = self.draw(frame, result, slot_mm)
-            cv2.imshow('Ring Place Test (CIRCLE_CENTRE + crane_done)',
-                       display)
+            self._render(display)
 
-            key = cv2.waitKey(1) & 0xFF
+            key = self._read_key()
             if key == ord('q'):
                 break
             elif key == ord('s'):
@@ -720,7 +773,8 @@ class RingPlaceTest:
                     self._on_place_done()
 
         self.cap.release()
-        cv2.destroyAllWindows()
+        if self.show_window:
+            cv2.destroyAllWindows()
         self.stm32.disconnect()
         print('✅ 程序退出')
 
@@ -740,14 +794,25 @@ def main():
     else:
         print('ℹ️  未启用 ROS2 话题 (加 --ros 可强制启用)')
     flow = None
+    viewer = None
+    has_gui = display_available()
+    want_web = (args.web or args.no_window or not has_gui) and args.web_port != 0
     try:
+        if want_web:
+            viewer = WebViewer('Ring Place Test', port=args.web_port)
+            print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
+                  f'(按钮代替 q/s/r/c/空格)')
         flow = RingPlaceTest(args, ros_pub=ros_pub)
+        flow.web = viewer
+        flow.show_window = (not args.no_window) and has_gui and not args.web
         flow.run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:
         if flow is not None:
             flow.close()
+        if viewer is not None:
+            viewer.close()
         if ros_pub is not None:
             ros_pub.shutdown()
 

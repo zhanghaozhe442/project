@@ -40,6 +40,15 @@ def _launch_setup(context):
     use_qr_camera = _as_bool(
         LaunchConfiguration('use_qr_camera').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context)
+    heartbeat_params = {
+        'require_screen_start': _as_bool(LaunchConfiguration('require_screen_start', default='true').perform(context)),
+        'require_mcu_heartbeat': _as_bool(LaunchConfiguration('require_mcu_heartbeat', default='false').perform(context)),
+        'mcu_heartbeat_timeout_sec': float(LaunchConfiguration('mcu_heartbeat_timeout_sec', default='2.0').perform(context)),
+        'mcu_ready_confirm_count': int(LaunchConfiguration('mcu_ready_confirm_count', default='3').perform(context)),
+    }
+    heartbeat_args = []
+    for key, value in heartbeat_params.items():
+        heartbeat_args.extend(['-p', f'{key}:={str(value).lower() if isinstance(value, bool) else value}'])
     nav_timeout = float(LaunchConfiguration('nav_timeout_sec').perform(context))
 
     package_dir = source_dir / 'agv_vision'
@@ -65,6 +74,7 @@ def _launch_setup(context):
                     '-p', f'serial_port:={serial_port}',
                     '-p', f'baud_rate:={baud_rate}',
                     '-p', 'auto_connect:=true',
+                    *heartbeat_args,
                 ],
                 **common,
             ),
@@ -86,6 +96,7 @@ def _launch_setup(context):
                     str(tested_script),
                     '--ros-args',
                     '-p', f'task_code:={task_code}',
+                    *heartbeat_args,
                     '-p', f'nav_timeout_sec:={nav_timeout}',
                     '-p', f'tested_scripts_dir:={source_dir / "test"}',
                 ],
@@ -103,6 +114,7 @@ def _launch_setup(context):
                     'serial_port': serial_port,
                     'baud_rate': baud_rate,
                     'auto_connect': True,
+                    **heartbeat_params,
                 }],
                 output='screen',
             ),
@@ -124,6 +136,7 @@ def _launch_setup(context):
                 name='task_manager_node',
                 parameters=[{
                     'task_code': task_code,
+                    **heartbeat_params,
                     'nav_timeout_sec': nav_timeout,
                 }],
                 output='screen',
@@ -166,5 +179,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'source_dir', default_value=default_source,
             description='agv_vision 源码根目录'),
+        DeclareLaunchArgument('require_screen_start', default_value='true', description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
+        DeclareLaunchArgument('require_mcu_heartbeat', default_value='false', description='可选：额外要求0x25周期就绪心跳'),
+        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value='2.0', description='MCU心跳超时秒数'),
+        DeclareLaunchArgument('mcu_ready_confirm_count', default_value='3', description='连续独立READY心跳确认次数'),
         OpaqueFunction(function=_launch_setup),
     ])

@@ -29,6 +29,7 @@ YOLO 只处理固定 ROI 区域，不做圆检测。
   python merge_turntable_loop_seq.py --seq "1 2 3+321"
   python merge_turntable_loop_seq.py --order "1 2 3" --task "123+321"
   python merge_turntable_loop_seq.py 3 /dev/ttyUSB0 --seq "1 2 3+321"
+  python merge_turntable_loop_seq.py --web   # 无桌面/SSH: 浏览器看画面并点按钮
 
 常用选项:
   --seq "1 2 3+321"  顺序抓取: 颜色序列 + 车上槽位序列 (推荐)
@@ -86,6 +87,7 @@ from material_serial import (
     list_video_indices,
     clamp_int16,
 )
+from web_view import WebViewer, display_available
 
 # 相机内参预设 (与 task_manager_node / material_serial 保持一致)
 INTRINSICS = {
@@ -155,7 +157,7 @@ def parse_args(argv):
     p.add_argument('--color', dest='color_opt', type=int, default=1,
                    help='目标颜色编号 (默认1=红)')
     p.add_argument('--res', type=int, choices=(320, 640), default=640)
-    p.add_argument('--model', default=os.path.join(PROJECT_DIR, 'best.onnx'),
+    p.add_argument('--model', default=os.environ.get('AGV_YOLO_MODEL', os.path.join(PROJECT_DIR, 'best.onnx')),
                    help='YOLO onnx 模型路径 (默认项目根目录 best.onnx)')
     p.add_argument('--conf', type=float, default=0.35,
                    help='YOLO 置信度阈值 (默认0.25)')
@@ -196,6 +198,12 @@ def parse_args(argv):
                    help='禁用ROS2话题发布')
     p.add_argument('--ros-topic', default='/turntable_tune/serial_log',
                    help='ROS2话题名 (默认 /turntable_tune/serial_log)')
+    p.add_argument('--web', action='store_true',
+                   help='启用浏览器实时画面 (无DISPLAY时自动启用)')
+    p.add_argument('--web-port', type=int, default=8080,
+                   help='浏览器端口, 0=关闭 (默认 8080)')
+    p.add_argument('--no-window', action='store_true',
+                   help='禁用本地窗口, 只保留浏览器画面')
     args = p.parse_args(argv)
     if args.color is not None:
         args.color_opt = args.color
@@ -401,8 +409,11 @@ class MergeTurntableLoop:
     抓满 --count 个后进 DONE 结束。
     """
 
-    def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
+    def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None,
+                 detector=None):
         self.args = args
+        self.web = None
+        self.show_window = True
         self._state_lock = threading.RLock()
         self._closed = False
         self._awaiting_grab_feedback = False
@@ -462,15 +473,23 @@ class MergeTurntableLoop:
             dist_coeffs=k['dist'], material_diameter_mm=50.0,
         )
 
-        self.detector = YoloDetector(
-            model_path=args.model,
-            conf=args.conf,
-            iou=args.iou,
-            center_x=self.converter.cx,
-            center_y=self.converter.cy,
-            roi=self.detect_roi,
-            min_area=args.min_area,
-        )
+        if detector is None:
+            self.detector = YoloDetector(
+                model_path=args.model,
+                conf=args.conf,
+                iou=args.iou,
+                center_x=self.converter.cx,
+                center_y=self.converter.cy,
+                roi=self.detect_roi,
+                min_area=args.min_area,
+            )
+        else:
+            # 任务节点注入已预热模型；独立测试仍自行加载。
+            self.detector = detector
+            self.detector.conf, self.detector.iou = args.conf, args.iou
+            self.detector.min_area = args.min_area
+            self.detector.set_center(self.converter.cx, self.converter.cy)
+            self.detector.set_roi(self.detect_roi)
         print(f'✅ YOLO 模型已加载: {args.model} '
               f'(conf={args.conf}, iou={args.iou})')
 
@@ -1227,14 +1246,17 @@ class MergeTurntableLoop:
             if self.step_frame(frame):
                 # 抓满目标个数 -> 显示末帧后结束
                 display = self.draw(frame)
-                cv2.imshow('Merge Turntable Loop: TUNE -> GRAB', display)
-                cv2.waitKey(300)
+                self._render(display)
+                if self.show_window:
+                    cv2.waitKey(300)
+                else:
+                    time.sleep(0.3)
                 break
 
             display = self.draw(frame)
-            cv2.imshow('Merge Turntable Loop: TUNE -> GRAB', display)
+            self._render(display)
 
-            key = cv2.waitKey(1) & 0xFF
+            key = self._read_key()
             if key == ord('q'):
                 break
             elif key == ord('s'):
@@ -1289,6 +1311,22 @@ class MergeTurntableLoop:
                       f'{COLOR_NAMES[self.target_color]}'
                       f'({self.target_color})')
 
+    def _render(self, display):
+        if self.web is not None:
+            self.web.update(display)
+        if self.show_window:
+            cv2.imshow('Merge Turntable Loop: TUNE -> GRAB', display)
+
+    def _read_key(self):
+        key = None
+        if self.show_window:
+            key = cv2.waitKey(1) & 0xFF
+        if self.web is not None:
+            web_key = self.web.get_key()
+            if web_key is not None:
+                key = ord(web_key) if len(web_key) == 1 else 0xFF
+        return 0xFF if key is None else key
+
     def close(self):
         """先停止串口回调，再释放相机和窗口；正常退出与异常退出均调用。"""
         with self._state_lock:
@@ -1301,7 +1339,8 @@ class MergeTurntableLoop:
         if self.cap is not None:
             self.cap.release()
             self.cap = None
-        cv2.destroyAllWindows()
+        if self.show_window:
+            cv2.destroyAllWindows()
         print('✅ 程序退出')
 
 
@@ -1324,14 +1363,25 @@ def main():
         print('ℹ️  未启用 ROS2 话题 (加 --ros 可强制启用)')
 
     tuner = None
+    viewer = None
+    has_gui = display_available()
+    want_web = (args.web or args.no_window or not has_gui) and args.web_port != 0
     try:
+        if want_web:
+            viewer = WebViewer('Merge Turntable Loop', port=args.web_port)
+            print(f'🌐 无桌面/浏览器模式: http://<本机IP>:{viewer.port}/ '
+                  f'(按钮代替 q/s/r/c/空格/g/f/1-6)')
         tuner = MergeTurntableLoop(args, ros_pub=ros_pub)
+        tuner.web = viewer
+        tuner.show_window = (not args.no_window) and has_gui and not args.web
         tuner.run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:
         if tuner is not None:
             tuner.close()
+        if viewer is not None:
+            viewer.close()
         if ros_pub is not None:
             ros_pub.shutdown()
 

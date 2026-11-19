@@ -27,6 +27,10 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import Bool
 from cv_bridge import CvBridge
 # from agv_interfaces.msg import QRResult  # 二维码识别暂时停用
+from agv_vision.ring_shift_protocol import RingShiftBridgeMixin
+from agv_vision.ring_shift_controller import SHIFT_DEFAULTS, gate_visual
+from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
+from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos
 from agv_vision.qr_detector import QRDetector
 
 STATE_IDLE = 'idle'
@@ -60,11 +64,12 @@ def load_tested_modules(directory=''):
     raise RuntimeError('找不到已测脚本，请设置 tested_scripts_dir: ' + str(candidates))
 
 
-class BridgeProtocol:
+class BridgeProtocol(RingShiftBridgeMixin):
     """让测试步骤通过已有串口桥发命令，不直接占用串口。"""
 
     def __init__(self, node):
         self.node = node
+        self.init_ring_shift()
         self.is_crane_done = False
         self.on_rx_data = None
 
@@ -81,6 +86,14 @@ class BridgeProtocol:
         self.node._car_reached = bool(value)
 
     def _send(self, command):
+        screen_gate = getattr(self.node, 'screen_start_gate', None)
+        if screen_gate is not None and not screen_gate.can_run():
+            return False
+        gate = getattr(self.node, 'startup_gate', None)
+        if gate is not None and command.split()[0] not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER') and not gate.can_run():
+            return False
+        if command.split()[0] in ('RAWDATA', 'CIRCLE_CENTRE') and self.ring_shift_channel.block_visual:
+            return False
         if not self.is_connected:
             return False
         self.node.pub_serial_cmd.publish(String(data=command))
@@ -120,7 +133,7 @@ class FlowLog:
         self.publisher.publish(String(data=text))
 
 
-class TaskManagerNode(Node):
+class TaskManagerNode(HeartbeatTaskMixin, Node):
     """完整任务编排；四个区域的具体动作由对应任务文件负责。"""
 
     def __init__(self):
@@ -131,9 +144,14 @@ class TaskManagerNode(Node):
             'qr_search_step_mm': 50, 'qr_search_max': 10,
             # 二维码识别暂时停用；无二维码时直接使用该固定任务码。
             'task_code': '452+321+254+312',
+            **SHIFT_DEFAULTS,
         }
+        defaults.update(HEARTBEAT_DEFAULTS)
+        defaults.update(SCREEN_START_DEFAULTS)
         for name, default in defaults.items():
             self.declare_parameter(name, default)
+        self.ring_vision_config = {name: self.get_parameter(name).value for name in SHIFT_DEFAULTS}
+        self._init_mcu_heartbeat()
         self.modules = load_tested_modules(self.get_parameter('tested_scripts_dir').value)
         self.declare_parameter('tested_model_path', str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx'))
         self.nav_timeout = self.get_parameter('nav_timeout_sec').value
@@ -145,7 +163,7 @@ class TaskManagerNode(Node):
             self.declare_parameter('nav_' + name, [0, 0, 50])
             self.nav_targets[zone] = self.get_parameter('nav_' + name).value
         self.bridge = CvBridge()
-        self.state, self.current_batch = STATE_IDLE, 1
+        self.state, self.current_batch = (self._startup_wait_state()), 1
         self.batch1_colors, self.batch1_positions = [], []
         self.batch2_colors, self.batch2_positions = [], []
         self.color_to_ring = {}
@@ -171,11 +189,32 @@ class TaskManagerNode(Node):
         self.sub_car_reached = self.create_subscription(Bool, '/serial_bridge/car_reached', self.car_reached_callback, 10)
         self.sub_crane_done = self.create_subscription(Bool, '/serial_bridge/crane_done', self.crane_done_callback, 10)
         self.sub_bridge_status = self.create_subscription(String, '/serial_bridge/status', self._bridge_status_callback, 10)
+        self.sub_shift_recover = self.create_subscription(String, '/task/cmd', self._shift_recover_callback, 10)
+        self.sub_ring_shift_status = self.create_subscription(String, '/serial_bridge/ring_shift_status', self.protocol.ring_shift_status_callback, 20)
+        self.sub_mcu_heartbeat = self.create_subscription(String, '/serial_bridge/mcu_heartbeat', self._mcu_heartbeat_callback, 10)
+        self.sub_screen_start = self.create_subscription(
+            String, '/serial_bridge/screen_start', self._screen_start_callback, screen_start_qos())
         self.timer = self.create_timer(1.0 / 30.0, self.state_machine_tick)
         self.get_logger().info('完整任务状态机启动；二维码识别已停用，使用固定任务码执行两轮任务')
 
+    def _shift_recover_callback(self, msg):
+        if msg.data.strip() == 'ring_shift_recover':
+            controller = getattr(self.flow, 'view_search', None)
+            if controller is not None and controller.manual_recovery(self.protocol):
+                self._consumed_frame = self._frame_number
+                self.protocol.ring_shift_channel.done_stamp_ns = self.get_clock().now().nanoseconds
+
     def _bridge_status_callback(self, msg):
         connected = msg.data.strip() == 'connected'
+        if self._bridge_connected and not connected:
+            gate = getattr(self, 'startup_gate', None)
+            if gate is not None:
+                gate.disconnect()
+            screen_gate = getattr(self, 'screen_start_gate', None)
+            if screen_gate is not None:
+                screen_gate.disconnect()
+        if connected != self._bridge_connected:
+            self.protocol.ring_shift_channel.link_changed()
         if self._bridge_connected and not connected:
             self._disconnected_at = time.monotonic()
         elif connected and self._disconnected_at is not None:
@@ -191,6 +230,7 @@ class TaskManagerNode(Node):
     def image_callback(self, msg):
         try:
             self._current_frame = self.bridge.imgmsg_to_cv2(msg, 'bgr8')
+            self._current_frame_stamp_ns = msg.header.stamp.sec * 1000000000 + msg.header.stamp.nanosec
             self._frame_number += 1
         except Exception as error:
             self.get_logger().warn(f'相机图像转换失败: {error}')
@@ -259,20 +299,28 @@ class TaskManagerNode(Node):
                                     '--positions', *map(str, positions),
                                     '--grab-colors', *map(str, colors)])
             args.model, args.timeout = model, timeout
+            for name, value in getattr(self, 'ring_vision_config', {}).items():
+                setattr(args, name, value)
             self.flow = proc.RingPlaceGrabTest(args, self.flow_log, protocol=self.protocol)
         elif stage == 'repository':
             args = repo.parse_args(['--colors', *map(str, self.batch1_colors),
                                     '--positions', *map(str, self.batch1_positions),
                                     '--slot-colors', *map(str, self._slot_colors)])
             args.timeout = timeout
+            for name, value in getattr(self, 'ring_vision_config', {}).items():
+                setattr(args, name, value)
             self.flow = repo.RingPlaceTest(args, self.flow_log, protocol=self.protocol)
         elif stage == 'stack':
             args = stack.parse_args([
                 '--first-round-colors', *map(str, self._first_round_colors),
-                '--order-colors', *map(str, self.batch2_colors),
+                '--first-round-positions', *map(str, (
+                    self.color_to_ring[color] for color in self._first_round_colors)),
                 '--slot-colors', *map(str, self._slot_colors)], integrated=True)
             args.model, args.timeout = model, timeout
             args.roi = list(self.get_parameter('tested_stack_roi').value)
+            for name, value in getattr(self, 'ring_vision_config', {}).items():
+                setattr(args, name, value)
+            args.ring_color_map = dict(getattr(self, 'color_to_ring', {}))
             self.flow = stack.StackPlaceTask(args, self.protocol, self.flow_log)
         else:
             raise ValueError('未知区域任务: ' + stage)
@@ -307,10 +355,21 @@ class TaskManagerNode(Node):
         self.state = state
 
     def _step_stage(self):
+        flow = self.flow
+        controller = getattr(flow, 'view_search', None)
+        if controller is not None and controller.pending is not None:
+            gate_visual(flow, getattr(flow, 'target_ring', None), {}, self.protocol, True)
+            self._consumed_frame = self._frame_number
+            self._publish_status(controller.reason)
+            return
         if self._current_frame is None or self._consumed_frame == self._frame_number:
             return
         self._consumed_frame = self._frame_number
         flow = self.flow
+        flow.frame_stamp_ns = getattr(self, '_current_frame_stamp_ns', None)
+        cutoff = self.protocol.ring_shift_channel.done_stamp_ns
+        if cutoff and (flow.frame_stamp_ns is None or flow.frame_stamp_ns <= cutoff):
+            return
         width, height = flow.args.res, flow.args.res * 3 // 4
         frame = self._current_frame
         if frame.shape[1] * 3 != frame.shape[0] * 4:
@@ -325,6 +384,8 @@ class TaskManagerNode(Node):
 
     def state_machine_tick(self):
         if self.state == 'tested_error':
+            return
+        if self._await_mcu_startup():
             return
         if not self.protocol.is_connected:
             self._request_connection()

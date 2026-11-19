@@ -40,6 +40,10 @@ class RingYawProtocolTest(unittest.TestCase):
     def flow(self, cls):
         flow = cls.__new__(cls)
         flow.stm32 = self.protocol()
+        flow.place_idx = 1
+        if cls is RingPlaceTest:
+            flow.identity = Mock()
+            flow.ring_idx = 1  # 本用例目标2号环对应第二个车载槽。
         flow.yaw_filter = EmaFilterAngle(alpha=0.4)
         flow.ros_pub = None
         flow.args = SimpleNamespace(timeout=0)

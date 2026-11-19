@@ -19,6 +19,9 @@ python3 task_manager_node_tested.py
 已修复此方式命中内层旧 `agv_vision` 包、找不到 `yolo_detector` 的问题。
 单独执行状态机需要相机、二维码扫描和串口桥节点已经启动；启动后会等待它们的数据。
 
+当前默认还等待屏幕启动回包 `45 FF FF 45`，收到一次后放行完整任务，不要求周期心跳。
+屏幕 `A5 01 5A` 由STM32 USART4解析，再由USART3转发给NX；详见[屏幕启动交接文档](nx_screen_start.md)。
+
 在 ROS 工作空间重新构建并 source 安装环境后，启动完整系统：
 
 ```bash
@@ -55,8 +58,9 @@ conda run --no-capture-output -n project python -m agv_vision.task_manager_node_
   然后按物理环号1→2→3逐一抓回；抓回不检测颜色，直接使用物理环心坐标。
 - 第一轮暂存：`test/test_ring_place.py`，按第一批任务颜色顺序，
   逐个放到二维码为该颜色指定的环位；车上颜色顺序不匹配时停止并提示。
-- 第二轮暂存：`test/test_stack_place.py`，按第二批任务颜色顺序检测
-  第一批已有的同色下层物体，并把当前颜色对应的第二批车上槽号作为 0x33 第三字段。
+- 第二轮暂存：`test/test_stack_place.py`，固定按物理环1→2→3码垛。
+  根据第一轮实际保存的颜色/环位对应关系，依次用YOLO检测当前环的底层物块，
+  把该底块颜色对应的第二批车上槽号作为0x33第三字段；收到0x43后才切下一环。
 
 根据提供的比赛规则，原料区抓取、粗加工放置和暂存放置按任务码顺序执行；
 粗加工抓回按物理环号1→2→3执行，不检测颜色。
@@ -73,9 +77,11 @@ conda run --no-capture-output -n project python -m agv_vision.task_manager_node_
 | 第二批原料抓取 | 2→5→4 | 装入车上槽1→2→3 |
 | 第二批粗加工放置 | 2→5→4 | 3→1→2 |
 | 第二批粗加工抓回 | 不检测颜色 | 物理环1→2→3 |
-| 第二批暂存码垛 | 2→5→4 | 第一批同色底块所在的1→2→3 |
+| 第二批暂存码垛 | 第一轮环1/2/3底块颜色：2→5→4 | 固定1→2→3 |
 
-第二批码垛的执行顺序取第二批任务码；同色底块的位置取第一批实际放置结果。
+第二批码垛的执行顺序固定为物理环1→2→3；每环应检测的底块颜色取第一批实际放置结果。
+第二批颜色顺序仅用于确定车上各槽物料，不能改变码垛环位顺序。当前环检测失败时不跳环；
+每次完成后丢弃旧坐标，从下一帧开始检测下一环对应颜色，无须重新识别被底块遮挡的环内数字。
 两轮颜色必须相同且每轮三个颜色互不重复；每轮位置必须为 1、2、3 的排列。
 
 单独调试粗加工脚本时，传入任务参数，例如：
@@ -84,8 +90,18 @@ conda run --no-capture-output -n project python -m agv_vision.task_manager_node_
 python3 test/test_ring_place_grab.py --colors 4 5 2 --positions 3 2 1
 ```
 
-单独调试码垛时，`--first-round-colors` 描述已有底层颜色，`--order-colors`
-指定第二批任务顺序，`--slot-colors` 描述第二批车上槽位。完整状态机自动传入这些参数。
+单独调试码垛时，`--first-round-colors` 和必填的 `--first-round-positions`
+逐项描述第一轮实际颜色/环位对应关系，`--slot-colors` 描述第二轮车上槽位1/2/3颜色。
+完整状态机自动传入实际保存的对应关系。旧 `--order-colors` 仅兼容并校验颜色，不能改变1→2→3顺序。
+
+```bash
+python3 test/test_stack_place.py --dry-run \
+  --first-round-colors 4 5 2 --first-round-positions 3 2 1 \
+  --slot-colors 4 2 5
+```
+
+该例按环1/2/3检测颜色2/5/4，分别发送车上槽2/3/1。0x33仍为原有14字节帧，
+XY来自当前检测到的底块，第三字段仍是车上取料槽号；只改变码垛选目标的顺序。
 
 可选 ROS 参数：
 

@@ -101,6 +101,7 @@ class ManualProcessModuleTests(manual_fixtures.TaskManagerManualTest):
         n = self.node
         n._slot_colors = list(n.batch1_colors)
         n._first_round_colors = list(n.batch1_colors)
+        n.color_to_ring = dict(zip(n.batch1_colors, n.batch1_positions))
         for index, stage in enumerate(('turntable', 'process', 'repository', 'stack')):
             with self.subTest(stage=stage):
                 n._start_stage(stage)
@@ -204,7 +205,7 @@ class ProcessCliSerialTests(unittest.TestCase):
         self.assertEqual(open_port.call_args.kwargs['baudrate'], 115200)
         self.assertTrue(packets)
         for packet in packets:
-            self.check_packet(packet, 0x31, (2, 0, 3, 0.))
+            self.check_packet(packet, 0x31, (2, 0, 1, 0.)) # 首件车槽1，地面目标是3号环。
         self.assertFalse(report['preview'])
         port.close.assert_called_once()
 

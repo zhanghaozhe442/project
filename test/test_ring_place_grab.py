@@ -62,13 +62,15 @@ sys.path.insert(0, PROJECT_DIR)
 
 from agv_vision.ring_detector import RingDetector
 from agv_vision.ring_slot_tracker import RingSlotTracker
+from agv_vision.ring_view_search import RingViewSearch, add_arguments as add_view_search_arguments
+from agv_vision.ring_shift_controller import gate_visual
 from agv_vision.ring_digit_reader import RingDigitReader
 from agv_vision.numbered_ring_tracker import NumberedRingTracker
 from agv_vision.async_ring_identifier import AsyncRingIdentifier, identify_placed_materials
 from agv_vision.yolo_detector import YoloDetector
 from agv_vision.coord_converter import CoordConverter
 from agv_vision.detection_filter import EmaFilterAngle
-from agv_vision.web_preview import PreviewState, create_server
+from web_view import WebViewer, display_available
 from ring_serial_protocol import RingSTM32Protocol as STM32Protocol
 
 from material_serial import (
@@ -178,12 +180,13 @@ def parse_args(argv):
                    help='内置浏览器预览端口，0=关闭 (默认 %(default)s)')
     p.add_argument('--headless', '--no-gui', action='store_true',
                    help='无窗口运行，按键从终端读取；未设置 DISPLAY 时自动开启')
+    add_view_search_arguments(p)
     args = p.parse_args(argv)
-    args.headless = args.headless or not os.environ.get('DISPLAY')
-    # OpenCV 的 headless 构建即使有 DISPLAY 也不能创建窗口。
-    args.headless = args.headless or any(
-        line.strip().startswith('GUI:') and line.split(':', 1)[1].strip() == 'NONE'
-        for line in cv2.getBuildInformation().splitlines())
+    try:
+        RingViewSearch.from_args(args)
+    except ValueError as error:
+        p.error(str(error))
+    args.headless = args.headless or not display_available()
     if (args.colors is None) != (args.positions is None):
         p.error('--colors 与 --positions 必须同时指定')
     if args.colors is not None and (len(set(args.colors)) != 3 or sorted(args.positions) != [1, 2, 3]):
@@ -357,6 +360,7 @@ class RingPlaceGrabTest:
     def __init__(self, args, ros_pub=None, *, protocol=None, frame_size=None):
         self.args = args
         self.ros_pub = ros_pub
+        self.web = None
         self.yaw_filter = EmaFilterAngle(alpha=0.4)
 
         # 阶段: 放完本批三个任务色，再按本批任务色顺序逐一抓回。
@@ -389,6 +393,7 @@ class RingPlaceGrabTest:
         self.dz_frames_required = max(1, args.dz_frames)
         self._dz_count = 0
         self._waiting_done = False
+        self.view_search = RingViewSearch.from_args(args)
 
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -485,11 +490,12 @@ class RingPlaceGrabTest:
     def _send_circle_centre(self, ox, oy, ring_id, yaw_angle, detail=''):
         # 每帧最多调用一次 -> 每帧只发 1 条 CIRCLE_CENTRE (单环中心)
         ox_i, oy_i = clamp_int16(ox), clamp_int16(oy)
+        source_slot = self.place_idx + 1 if hasattr(self,'place_idx') else int(ring_id)
         if (self.stm32.is_connected
-                and self.stm32.circle_centre_send(ox_i, oy_i, int(ring_id),
+                and self.stm32.circle_centre_send(ox_i, oy_i, source_slot,
                                                  yaw_angle=yaw_angle)):
             self.cc_count += 1
-            self._ros_log(f'TX CIRCLE_CENTRE ring={ring_id} '
+            self._ros_log(f'TX CIRCLE_CENTRE slot={source_slot} ground_ring={self.target_ring} '
                           f'({ox_i},{oy_i})mm yaw_angle={yaw_angle}deg {detail}')
             return True
         return False
@@ -675,8 +681,13 @@ class RingPlaceGrabTest:
 
     # ---------------- 阶段 ----------------
 
+    def _search_missing_target(self, slot_mm):
+        return gate_visual(self,self.target_ring,slot_mm,self.stm32,self._waiting_done)
+
     def step_place(self, result, slot_mm):
         """放置阶段: 持续0x31坐标流，环心进入死区后等0x43，收到后i++。"""
+        if self._search_missing_target(slot_mm):
+            return
         if self.stm32.is_crane_done:
             self._ros_log(f'RX crane_done -> 放置环{self.target_ring} 完毕')
             self._on_step_done('放置')
@@ -698,6 +709,8 @@ class RingPlaceGrabTest:
 
     def step_grab(self, result, slot_mm):
         """抓取阶段: 按任务码环位顺序发送0x33坐标，收到0x43后切换。"""
+        if self._search_missing_target(slot_mm):
+            return
         if self.stm32.is_crane_done:
             self._ros_log(f'RX crane_done -> 抓取环{self.target_ring} 完毕')
             self._on_step_done('抓取')
@@ -740,6 +753,8 @@ class RingPlaceGrabTest:
 
     def _on_step_done(self, tag):
         """收到0x43才推进下标；放置和抓回分别遵循各自配置的环位顺序。"""
+        if getattr(self, 'view_search', None) is not None:
+            self.view_search.record_completion(self.target_ring)
         self.stm32.is_crane_done = False
         self._send_t0 = None
         place_order = getattr(self, 'place_order', PLACE_ORDER)
@@ -788,6 +803,13 @@ class RingPlaceGrabTest:
         self._dz_count = 0
 
     def restart(self):
+        if getattr(self, 'view_search', None) is not None:
+            if self.view_search.pending is not None or self.view_search._request_id is not None:
+                self.view_search.reset()
+                self._reason = self.view_search.reason
+                print('环间粗移待人工停车/取消确认，保留当前任务进度')
+                return
+            self.view_search.reset()
         self._placed_rings = set()
         self.phase = PHASE_PLACE
         self.place_count = self.grab_count = 0
@@ -953,6 +975,7 @@ class RingPlaceGrabTest:
             with TerminalKeyboard(headless) as keyboard:
                 fail = 0
                 while True:
+                    self.frame_stamp_ns = time.time_ns()
                     ret, frame = self.cap.read()
                     if not ret:
                         fail += 1
@@ -981,6 +1004,7 @@ class RingPlaceGrabTest:
                             self.step_grab(result, slot_mm)
 
                     display = None
+                    key = 0xFF
                     if headless:
                         key = keyboard.read()
                         now = time.monotonic()
@@ -994,6 +1018,13 @@ class RingPlaceGrabTest:
                         display = self.draw(frame, result, slot_mm)
                         cv2.imshow('Ring Place+Grab (0x31 place / 0x33 grab)', display)
                         key = cv2.waitKey(1) & 0xFF
+                    if self.web is not None:
+                        if display is None:
+                            display = self.draw(frame, result, slot_mm)
+                        self.web.update(display)
+                        web_key = self.web.get_key()
+                        if web_key is not None and len(web_key) == 1:
+                            key = ord(web_key)
                     if key == ord('q'):
                         break
                     elif key == ord('s'):
@@ -1039,14 +1070,23 @@ def main():
     else:
         print('ℹ️  未启用 ROS2 话题 (加 --ros 可强制启用)')
     flow = None
+    viewer = None
     try:
+        if args.headless and args.web_port != 0:
+            viewer = WebViewer('Ring Place+Grab',
+                               host=args.web_host, port=args.web_port)
+            print(f'🌐 浏览器画面: http://<本机IP>:{viewer.port}/ '
+                  f'(按钮代替 q/s/r/c/空格)')
         flow = RingPlaceGrabTest(args, ros_pub=ros_pub)
+        flow.web = viewer
         flow.run()
     except KeyboardInterrupt:
         print('\n✅ 程序退出')
     finally:
         if flow is not None:
             flow.close()
+        if viewer is not None:
+            viewer.close()
         if ros_pub is not None:
             ros_pub.shutdown()
 

@@ -11,6 +11,10 @@ CIRCLE_CENTRE由task_manager在微调阶段显式发送，本节点不自动发�
 """
 
 import sys
+import json
+import uuid
+from dataclasses import asdict
+import time
 from pathlib import Path
 
 if __package__ in (None, ''):
@@ -22,6 +26,8 @@ from std_msgs.msg import String, Bool
 from sensor_msgs.msg import Image
 
 from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.mcu_heartbeat import McuStartupGate, HEARTBEAT_DEFAULTS
+from agv_vision.screen_start import ScreenStartGate, SCREEN_START_DEFAULTS, screen_start_qos
 
 
 class SerialBridgeNode(Node):
@@ -34,6 +40,15 @@ class SerialBridgeNode(Node):
         self.declare_parameter('serial_port', '/dev/ttyUSB0')
         self.declare_parameter('baud_rate', 115200)
         self.declare_parameter('auto_connect', True)
+        for name, default in {**HEARTBEAT_DEFAULTS, **SCREEN_START_DEFAULTS}.items():
+            self.declare_parameter(name, default)
+        self.startup_gate = McuStartupGate(
+            self.get_parameter('require_mcu_heartbeat').value,
+            self.get_parameter('mcu_heartbeat_timeout_sec').value,
+            self.get_parameter('mcu_ready_confirm_count').value)
+        self.screen_start_gate = ScreenStartGate(self.get_parameter('require_screen_start').value)
+        self._heartbeat_instance = uuid.uuid4().hex
+        self._mcu_was_connected = False
 
         port = self.get_parameter('serial_port').value
         baud = self.get_parameter('baud_rate').value
@@ -46,10 +61,14 @@ class SerialBridgeNode(Node):
         self.stm32.on_car_reached = self._on_car_reached
         self.stm32.on_rotate_reached = self._on_rotate_reached
         self.stm32.on_crane_done = self._on_crane_done
+        self.stm32.on_ring_shift_status = self._on_ring_shift_status
+        self.stm32.on_mcu_heartbeat = self._on_mcu_heartbeat
+        self.stm32.on_screen_start = self._on_screen_start
+        self.stm32.on_rx_data = self._on_rx_data
 
-        # 订阅
+        # 订阅（放大队列，避免 QRCODE×10 + MOVE_ABS×10 连发时丢包）
         self.sub_cmd = self.create_subscription(
-            String, '/serial_bridge/cmd', self.cmd_callback, 10
+            String, '/serial_bridge/cmd', self.cmd_callback, 100
         )
 
         # 发布
@@ -57,6 +76,12 @@ class SerialBridgeNode(Node):
         self.pub_car_reached = self.create_publisher(Bool, '/serial_bridge/car_reached', 10)
         self.pub_rotate_reached = self.create_publisher(Bool, '/serial_bridge/rotate_reached', 10)
         self.pub_crane_done = self.create_publisher(Bool, '/serial_bridge/crane_done', 10)
+        self.pub_rx = self.create_publisher(String, '/serial_bridge/rx', 20)
+        self.pub_ring_shift_status = self.create_publisher(String, '/serial_bridge/ring_shift_status', 20)
+        self.pub_mcu_heartbeat = self.create_publisher(String, '/serial_bridge/mcu_heartbeat', 10)
+        self.pub_mcu_ready = self.create_publisher(Bool, '/serial_bridge/mcu_ready', 10)
+        self.pub_screen_start = self.create_publisher(
+            String, '/serial_bridge/screen_start', screen_start_qos())
 
         # 状态发布定时器
         self.status_timer = self.create_timer(0.5, self.status_timer_callback)
@@ -71,8 +96,13 @@ class SerialBridgeNode(Node):
 
     def _connect(self):
         """连接串口"""
+        already = self.stm32.is_connected
         if self.stm32.connect():
-            self.get_logger().info(f'串口已连接: {self.stm32.port}')
+            if not already:
+                self.get_logger().info(f'串口已连接: {self.stm32.port}')
+            status = String()
+            status.data = 'connected'
+            self.pub_status.publish(status)
         else:
             self.get_logger().error(f'串口连接失败: {self.stm32.port}')
 
@@ -99,6 +129,7 @@ class SerialBridgeNode(Node):
         cmd = parts[0].upper()
         expected = {
             'MOVE_ABS': (2,), 'MOVE_REL': (4,), 'ROTATE': (3,),
+            'RING_SHIFT': (5,), 'RING_SHIFT_RESUME': (2,), 'RING_SHIFT_RECOVER': (1,),
             'SELECT_RING': (2,), 'LED': (1, 2), 'CLEAR_GYRO': (1,),
             'POS_CALI': (3,), 'CIRCLE_CENTRE': (3, 4, 5), 'RAWDATA': (3, 4, 5),
             'CRANE_EXECUTE': (2, 3), 'QRCODE': (2,), 'CONNECT': (1,), 'DISCONNECT': (1,),
@@ -110,6 +141,30 @@ class SerialBridgeNode(Node):
             self.get_logger().error(f'指令参数数量错误: {msg.data}')
             return
 
+        screen_gate = getattr(self, 'screen_start_gate', None)
+        if screen_gate is not None and cmd not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER'):
+            if (not self.stm32.is_connected or
+                    (screen_gate.epoch is not None and screen_gate.epoch !=
+                     (self._heartbeat_instance, self.stm32.ring_shift_session))):
+                screen_gate.disconnect()
+            if not screen_gate.ready():
+                self.get_logger().warn('指令等待屏幕启动: ' + cmd + '; ' + screen_gate.reason)
+                return
+        gate = getattr(self, 'startup_gate', None)
+        if gate is not None and cmd not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER'):
+            # 连接快速断开/重连也必须等新会话心跳，不能借用上次连接的在线期限。
+            if (not self.stm32.is_connected or
+                    (gate.epoch is not None and gate.epoch[:2] !=
+                     (self._heartbeat_instance, self.stm32.ring_shift_session))):
+                gate.disconnect()
+            if not gate.try_start() or not gate.can_run():
+                self.get_logger().warn('指令等待MCU就绪心跳: ' + cmd + '; ' + gate.reason)
+                return
+
+        if screen_gate is not None and cmd not in ('CONNECT', 'DISCONNECT', 'RING_SHIFT_RECOVER'):
+            if not screen_gate.try_start():
+                return
+
         try:
             if cmd == 'MOVE_ABS' and len(parts) >= 2:
                 zone_id = int(parts[1])
@@ -120,6 +175,19 @@ class SerialBridgeNode(Node):
                 x, y, t = int(parts[1]), int(parts[2]), int(parts[3])
                 self.stm32.car_move_rel(x, y, t)
                 self.get_logger().info(f'相对移动: ({x}, {y}) 时间={t}')
+
+            elif cmd == 'RING_SHIFT':
+                dx, dy = float(parts[1]), float(parts[2])
+                self.stm32.ring_shift(dx, dy, int(parts[3]), int(parts[4]))
+                self.get_logger().info(f'RING_SHIFT fieldXY=({dx},{dy}) time={parts[3]} request={parts[4]}')
+
+            elif cmd == 'RING_SHIFT_RESUME':
+                if not self.stm32.release_ring_shift(int(parts[1])):
+                    raise ValueError('RING_SHIFT_RESUME requires matching DONE')
+
+            elif cmd == 'RING_SHIFT_RECOVER':
+                self.stm32.ring_shift_channel.recover()
+                self.get_logger().warn('operator confirmed ring shift recovery; old commands cleared')
 
             elif cmd == 'ROTATE' and len(parts) >= 3:
                 angle, speed = int(parts[1]), int(parts[2])
@@ -180,6 +248,7 @@ class SerialBridgeNode(Node):
                 qr_text = parts[1]
                 self.stm32.send_qrcode(qr_text)
                 self.get_logger().info(f'发送二维码任务码: {qr_text}')
+                time.sleep(0.015)
 
             elif cmd == 'CONNECT':
                 self._connect()
@@ -191,14 +260,72 @@ class SerialBridgeNode(Node):
             else:
                 self.get_logger().warn(f'未知指令: {msg.data}')
 
-        except (ValueError, IndexError, OverflowError) as e:
+        except (ValueError, IndexError, OverflowError, RuntimeError) as e:
             self.get_logger().error(f'指令解析错误: {e}, 原始: {msg.data}')
 
     def status_timer_callback(self):
         """定时发布串口状态"""
+        connected = bool(self.stm32.is_connected)
+        if getattr(self, '_mcu_was_connected', False) and not connected:
+            self.startup_gate.disconnect()
+        screen_gate = getattr(self, 'screen_start_gate', None)
+        if screen_gate is not None and screen_gate.epoch is not None:
+            if not connected or screen_gate.epoch != (self._heartbeat_instance, self.stm32.ring_shift_session):
+                screen_gate.disconnect()
+        self._mcu_was_connected = connected
+        self._publish_mcu_ready()
         status = String()
-        status.data = 'connected' if self.stm32.is_connected else 'disconnected'
+        status.data = 'connected' if connected else 'disconnected'
         self.pub_status.publish(status)
+
+    def _on_rx_data(self, name, raw):
+        """打印并转发下位机回传的原始串口字节（含未识别帧）。"""
+        hex_str = ' '.join(f'{b:02X}' for b in raw)
+        if name == 'unknown':
+            self.get_logger().warn(f'[串口RX 未识别] len={len(raw)} hex={hex_str}')
+        else:
+            self.get_logger().info(f'[串口RX] {name}: {hex_str}')
+        pub_rx = getattr(self, 'pub_rx', None)
+        if pub_rx is not None:
+            msg = String()
+            msg.data = f'{name}:{hex_str}'
+            pub_rx.publish(msg)
+
+    def _publish_mcu_ready(self):
+        ready = self.startup_gate.can_run() if self.startup_gate.started else self.startup_gate.ready()
+        msg = Bool()
+        msg.data = bool(self.stm32.is_connected) and ready
+        self.pub_mcu_ready.publish(msg)
+
+    def _on_screen_start(self):
+        payload = dict(event='screen_start', received_ns=time.time_ns(),
+                       received_monotonic_ns=time.monotonic_ns(),
+                       link_session=self.stm32.ring_shift_session,
+                       bridge_instance=self._heartbeat_instance)
+        self.screen_start_gate.observe(bridge_instance=self._heartbeat_instance,
+                                       link_session=self.stm32.ring_shift_session)
+        self.pub_screen_start.publish(String(data=json.dumps(payload)))
+        self.get_logger().info('[RX 0x45] 屏幕启动按钮: 45 FF FF 45')
+
+    def _on_mcu_heartbeat(self, heartbeat):
+        payload = asdict(heartbeat)
+        payload.update(received_ns=time.time_ns(), received_monotonic_ns=time.monotonic_ns(),
+                       link_session=self.stm32.ring_shift_session,
+                       bridge_instance=self._heartbeat_instance)
+        self.startup_gate.observe(heartbeat, link_session=payload['link_session'],
+                                  bridge_instance=self._heartbeat_instance)
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.pub_mcu_heartbeat.publish(msg)
+        self._publish_mcu_ready()
+
+    def _on_ring_shift_status(self, status):
+        payload = asdict(status)
+        payload['stamp_ns'] = self.get_clock().now().nanoseconds
+        msg = String()
+        msg.data = json.dumps(payload)
+        self.pub_ring_shift_status.publish(msg)
+        self.get_logger().info(f'RING_SHIFT_STATUS {msg.data}')
 
     def _on_car_reached(self):
         """车体移动到位回调"""
