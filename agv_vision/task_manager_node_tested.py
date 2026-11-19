@@ -213,6 +213,9 @@ class TaskManagerNode(HeartbeatTaskMixin, Node):
             screen_gate = getattr(self, 'screen_start_gate', None)
             if screen_gate is not None:
                 screen_gate.disconnect()
+            monitor = getattr(self, 'mcu_status_monitor', None)
+            if monitor is not None:
+                monitor.disconnect()
         if connected != self._bridge_connected:
             self.protocol.ring_shift_channel.link_changed()
         if self._bridge_connected and not connected:

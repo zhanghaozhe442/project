@@ -1,6 +1,6 @@
 # NX提前运行，屏幕“启动”按钮放行完整流程
 
-现行协议，2026-11-19。默认使用屏幕启动事件，0x25周期心跳改为可选，默认关闭。
+现行协议，2026-11-20。0x25用于周期接收下位机状态，始终接收；0x45是本轮启动开关，按一次开启，重复按不暂停。额外的心跳任务门槛默认关闭。
 
 ## 串口链路
 
@@ -48,8 +48,8 @@ USART4由固件按屏幕要求配置。本次没有安装开机自启服务，�
 3. 放行时清除旧到位、手动确认、机械臂完成标志，等待新图像。
 4. 运行中或完成后重复按启动，不会重置阶段或重跑一轮。
 
-默认没有周期心跳要求，启动后不再收到心跳也不会因2秒超时而停住。串口打开、旧0x25
-READY心跳、NX终端确认键、`skip_qr_wait`都不能替代按钮。原有后续流程继续执行；
+NX持续接收0x25状态；默认状态超时只更新在线状态，不替代屏幕启动开关或暂停任务。
+串口打开、0x25 READY状态、NX终端确认键、`skip_qr_wait`都不能替代按钮。原有后续流程继续执行；
 手动导航入口仍需各区域到位确认。本次没有改变码垛环1→2→3顺序或0x23/0x24粗移协议。
 
 模型准备期间的按键事件会保留。桥接话题使用 `TRANSIENT_LOCAL / RELIABLE / depth=1`，
@@ -63,17 +63,35 @@ READY心跳、NX终端确认键、`skip_qr_wait`都不能替代按钮。原有�
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
 | `require_screen_start` | `true` | 等待屏幕启动事件 |
-| `require_mcu_heartbeat` | `false` | 可选的0x25周期心跳检查 |
-| `mcu_heartbeat_timeout_sec` | `2.0` | 仅启用0x25时生效 |
-| `mcu_ready_confirm_count` | `3` | 仅启用0x25时生效 |
+| `require_mcu_heartbeat` | `false` | 是否额外把0x25设为任务门槛；不影响周期状态接收 |
+| `mcu_heartbeat_timeout_sec` | `2.0` | 状态有效时限；超时标记online=false，额外门槛启用时也用于阻断任务 |
+| `mcu_ready_confirm_count` | `3` | 仅额外任务门槛启用时，启动需要的READY确认数 |
 
 纯离线调试可显式传 `require_screen_start:=false require_mcu_heartbeat:=false`，
 同时关闭两处检查；不会模拟串口连接或机械臂回包。单独运行节点时参数也应保持一致。
 若设置 `require_mcu_heartbeat:=true`，必须同时满足按钮和3帧READY心跳，运行中也会检查心跳。
+无需开启该参数即可获取周期状态；NX不发送0x25查询命令，由下位机主动周期上报。
+
+## 0x25周期状态：STM32 → NX
+
+建议每500ms发送一帧，初始化、待命、执行任务和故障期间均继续发送。固定10字节：
+
+```text
+39 25 01 state boot_lo boot_hi seq_lo seq_hi XOR FF
+```
+
+`state`为INIT=0、READY=1、BUSY=2、FAULT=3；`boot_id`为1…65535，同次启动固定、每次复位改变；
+`sequence`为0…65535，逐帧增加，65535后回到0；多字节字段小端。XOR为字节1…7异或。
+示例：READY、boot_id=0x1234、sequence=1：`39 25 01 01 34 12 01 00 02 FF`。
+
+NX收到有效新状态帧即更新状态，并由串口桥每500ms刷新状态展示。无帧、超时、断线或连接周期变化时不显示在线；
+重复/旧序号不刷新有效期限。INIT和FAULT也属于有效在线状态，不等于READY。该接收过程始终运行，
+与0x45开关、相机检测阶段和 `require_mcu_heartbeat` 无关。
 
 ```bash
 ros2 topic echo /task/status
 ros2 topic echo /serial_bridge/screen_start
+ros2 topic echo /serial_bridge/mcu_state
 ros2 topic echo /serial_bridge/rx
 ```
 
@@ -81,7 +99,21 @@ ros2 topic echo /serial_bridge/rx
 `received_ns`、`received_monotonic_ns`、`bridge_instance`、`link_session`。
 这些字段由NX生成，不增加串口字节；桥和任务应运行在同一台NX。
 `/serial_bridge/rx`中记录 `screen_start:45 FF FF 45`。
-`/serial_bridge/status`只表示串口连接；`/serial_bridge/mcu_ready`是可选心跳状态展示，不能代替按钮。
+`/serial_bridge/status`只表示串口连接；`/serial_bridge/mcu_heartbeat`保留有效原始0x25字段及接收元数据。
+
+`/serial_bridge/mcu_state`为周期发布的 `std_msgs/String` JSON：
+
+| 字段 | 含义 |
+| --- | --- |
+| `connected` | UART是否连接 |
+| `online` | 当前连接周期内是否有未超时的有效新状态帧 |
+| `state` / `state_name` | 最近一次状态数值与INIT/READY/BUSY/FAULT，未收到时为null/UNKNOWN |
+| `boot_id` / `sequence` | 最近一次状态帧的启动编号和序号 |
+| `age_sec` | 距最后一次有效新状态的秒数，未收到时为null |
+| `ready` | online为true且最近状态为READY |
+
+超时时保留最后状态供查看，必须结合 `online` 判断新鲜度；断线后清空状态。
+`/serial_bridge/mcu_ready`的Bool与上述 `ready` 一致；没有收到0x25时为false，不能代替0x45启动开关。
 
 ## 断线恢复与验证
 
@@ -90,8 +122,8 @@ ros2 topic echo /serial_bridge/rx
 先确认车辆/机械臂停止、核对物料状态并处理故障，再重启串口桥和任务节点，准备新一轮。
 `ring_shift_recover`不能清除启动错误。
 
-该4字节事件没有启动编号或在线超时监测；若MCU复位但UART仍保持连接，仅凭该帧无法识别复位。
-已下发动作仍由固件处理，本次没有增加急停指令。需要周期监测时可另行启用0x25。
+0x45本身不携带启动编号或在线状态，周期信息通过0x25获取。默认只更新状态展示；
+要让状态超时/复位额外锁定任务，需启用 `require_mcu_heartbeat`。已下发动作仍由固件处理，本次没有增加急停指令。
 
 离线测试不打开相机或真实串口：
 
@@ -101,5 +133,7 @@ ROS_LOG_DIR=/tmp/agv_screen_start_logs python3 -m unittest discover \
   -s agv_vision/test -p 'test_screen_start.py'
 ```
 
-现场依次确认：NX先开持续等待；按屏幕后一次回包即开始；无周期心跳也能继续；重复按键不重启；
-0x43只推进当前取放动作。未测量的粗移位移仍为0，不因启动按钮而自动启用。
+状态接收专项测试：`python3 -m unittest discover -s agv_vision/test -p 'test_mcu_state.py'`。
+
+现场依次确认：NX先开时0x25持续更新状态但不启动；按屏幕后一次0x45回包即开始；重复按键不暂停或重启；
+状态超时显示offline，恢复上报后更新状态；0x43只推进当前取放动作。未测量的粗移位移仍为0，不因启动按钮而自动启用。

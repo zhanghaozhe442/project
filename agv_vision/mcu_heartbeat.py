@@ -1,10 +1,11 @@
-"""MCU→NX 0x25心跳v1；串口打开不等于下位机就绪。"""
+"""MCU→NX 0x25周期状态接收；在线监测与可选的任务心跳门槛分别处理。"""
 
 from dataclasses import dataclass
 import json
 import math
 import struct
 import time
+from threading import Lock
 from agv_vision.screen_start import ScreenStartGate
 
 
@@ -47,6 +48,49 @@ def decode_heartbeat(frame):
     if checksum != raw[8]:
         raise ValueError('invalid MCU heartbeat checksum')
     return McuHeartbeat(*struct.unpack('<BBHH',raw[2:8]))
+
+
+class McuStatusMonitor:
+    """持续记录0x25状态，不依赖屏幕开关或是否启用任务心跳门槛。"""
+
+    def __init__(self, timeout=2.0):
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('MCU status timeout must be positive')
+        self.timeout = float(timeout)
+        self.heartbeat = None
+        self.epoch = self.last_seen = None
+        self._lock = Lock()
+
+    def observe(self, heartbeat, *, link_session=None, bridge_instance=None, now=None):
+        now = time.monotonic() if now is None else now
+        epoch = (bridge_instance, link_session, heartbeat.boot_id)
+        with self._lock:
+            if self.heartbeat is not None and epoch == self.epoch:
+                delta = (heartbeat.sequence - self.heartbeat.sequence) & 0xffff
+                if delta == 0 or delta > 32767:
+                    return False
+            self.heartbeat, self.epoch, self.last_seen = heartbeat, epoch, now
+        return True
+
+    def disconnect(self):
+        with self._lock:
+            self.heartbeat = self.epoch = self.last_seen = None
+
+    def snapshot(self, *, connected=True, link_session=None, bridge_instance=None, now=None):
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            heartbeat, epoch, last_seen = self.heartbeat, self.epoch, self.last_seen
+        age = None if last_seen is None else max(0.0, now - last_seen)
+        same_session = (epoch is not None
+                        and (link_session is None or epoch[1] == link_session)
+                        and (bridge_instance is None or epoch[0] == bridge_instance))
+        online = bool(connected and same_session and age is not None and age < self.timeout)
+        return dict(connected=bool(connected), online=online,
+                    state=None if heartbeat is None else heartbeat.state,
+                    state_name='UNKNOWN' if heartbeat is None else STATE_NAMES[heartbeat.state],
+                    boot_id=None if heartbeat is None else heartbeat.boot_id,
+                    sequence=None if heartbeat is None else heartbeat.sequence,
+                    age_sec=age, ready=online and heartbeat.state == READY)
 
 
 class McuStartupGate:
@@ -138,6 +182,7 @@ class HeartbeatTaskMixin:
             self.get_parameter('require_mcu_heartbeat').value,
             self.get_parameter('mcu_heartbeat_timeout_sec').value,
             self.get_parameter('mcu_ready_confirm_count').value)
+        self.mcu_status_monitor = McuStatusMonitor(self.startup_gate.timeout)
 
     def _startup_wait_state(self):
         if self.screen_start_gate.enabled:
@@ -171,10 +216,15 @@ class HeartbeatTaskMixin:
                 return
             if received_mono <= getattr(self,'_last_heartbeat_event_ns',-1):
                 return
-            if self.startup_gate.observe(heartbeat,link_session=data.get('link_session'),
-                                         bridge_instance=data.get('bridge_instance'),
-                                         now=received_mono / 1e9):
-                self._last_heartbeat_event_ns = received_mono
+            monitor = getattr(self, 'mcu_status_monitor', None)
+            if monitor is None:
+                self.mcu_status_monitor = monitor = McuStatusMonitor(self.startup_gate.timeout)
+            if not monitor.observe(heartbeat, link_session=data.get('link_session'),
+                                   bridge_instance=data.get('bridge_instance'), now=received_mono / 1e9):
+                return
+            self._last_heartbeat_event_ns = received_mono
+            self.startup_gate.observe(heartbeat,link_session=data.get('link_session'),
+                                     bridge_instance=data.get('bridge_instance'), now=received_mono / 1e9)
         except (ValueError,KeyError,TypeError):
             return
 

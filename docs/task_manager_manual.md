@@ -59,7 +59,7 @@ ros2 run agv_vision task_manager_node_manual
 ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 ```
 
-默认先进入 `wait_screen_start`：相机与模型可以提前准备，收到STM32转发的屏幕启动事件 `45 FF FF 45` 后才放行一轮完整流程。屏幕向STM32发送的 `A5 01 5A` 不由NX解析；默认不要求周期心跳。协议和参数见 [NX屏幕启动交接文档](nx_screen_start.md)。
+默认先进入 `wait_screen_start`：相机与模型可以提前准备，收到STM32转发的屏幕启动事件 `45 FF FF 45` 后才放行一轮完整流程。屏幕向STM32发送的 `A5 01 5A` 不由NX解析；0x25周期状态始终接收，默认不作为启动门槛。协议和参数见 [NX屏幕启动交接文档](nx_screen_start.md)。
 
 ---
 
@@ -120,8 +120,8 @@ ros2 launch launch/vision_manual.launch.py serial_port:=/dev/ttyUSB0
 | `send_nav_cmd` | `false` | 单片机不收发导航信息时默认不发送 `MOVE_ABS`，避免无效串口通信；设为 `true` 可开启发送 |
 | `require_serial_bridge` | `true` | 是否必须等待串口桥连接；离线纯测视觉还需显式关闭屏幕启动检查 |
 | `require_screen_start` | `true` | 等待屏幕启动回包45 FF FF 45；离线调试时在任务与串口桥同时设为false |
-| `require_mcu_heartbeat` | `false` | 可选：额外要求0x25周期心跳；仅屏幕启动时保持默认 |
-| `mcu_heartbeat_timeout_sec` | `2.0` | 仅启用周期心跳检查时生效 |
+| `require_mcu_heartbeat` | `false` | 可选：额外把0x25作为流程门槛；不影响周期状态接收 |
+| `mcu_heartbeat_timeout_sec` | `2.0` | 周期状态超时时限；超时标为离线 |
 | `mcu_ready_confirm_count` | `3` | 仅启用周期心跳时使用的READY确认帧数 |
 | `skip_qr_wait` | `false` | 若设为 `true`，启动时跳过二维码区阶段，直接加载固定任务码并从原料区开始 |
 | `enable_qr_scan` | `true` | 是否在二维码区启用真实扫码；设为 `false` 时按键后直接加载 `task_code` |

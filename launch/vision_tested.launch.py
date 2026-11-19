@@ -180,8 +180,8 @@ def generate_launch_description():
             'source_dir', default_value=default_source,
             description='agv_vision 源码根目录'),
         DeclareLaunchArgument('require_screen_start', default_value='true', description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
-        DeclareLaunchArgument('require_mcu_heartbeat', default_value='false', description='可选：额外要求0x25周期就绪心跳'),
-        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value='2.0', description='MCU心跳超时秒数'),
+        DeclareLaunchArgument('require_mcu_heartbeat', default_value='false', description='可选：额外以0x25限制任务；状态接收始终开启'),
+        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value='2.0', description='MCU周期状态有效时限秒数'),
         DeclareLaunchArgument('mcu_ready_confirm_count', default_value='3', description='连续独立READY心跳确认次数'),
         OpaqueFunction(function=_launch_setup),
     ])

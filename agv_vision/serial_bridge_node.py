@@ -26,7 +26,7 @@ from std_msgs.msg import String, Bool
 from sensor_msgs.msg import Image
 
 from agv_vision.serial_protocol import STM32Protocol
-from agv_vision.mcu_heartbeat import McuStartupGate, HEARTBEAT_DEFAULTS
+from agv_vision.mcu_heartbeat import McuStartupGate, McuStatusMonitor, HEARTBEAT_DEFAULTS
 from agv_vision.screen_start import ScreenStartGate, SCREEN_START_DEFAULTS, screen_start_qos
 
 
@@ -46,6 +46,7 @@ class SerialBridgeNode(Node):
             self.get_parameter('require_mcu_heartbeat').value,
             self.get_parameter('mcu_heartbeat_timeout_sec').value,
             self.get_parameter('mcu_ready_confirm_count').value)
+        self.mcu_status_monitor = McuStatusMonitor(self.startup_gate.timeout)
         self.screen_start_gate = ScreenStartGate(self.get_parameter('require_screen_start').value)
         self._heartbeat_instance = uuid.uuid4().hex
         self._mcu_was_connected = False
@@ -80,6 +81,7 @@ class SerialBridgeNode(Node):
         self.pub_ring_shift_status = self.create_publisher(String, '/serial_bridge/ring_shift_status', 20)
         self.pub_mcu_heartbeat = self.create_publisher(String, '/serial_bridge/mcu_heartbeat', 10)
         self.pub_mcu_ready = self.create_publisher(Bool, '/serial_bridge/mcu_ready', 10)
+        self.pub_mcu_state = self.create_publisher(String, '/serial_bridge/mcu_state', 10)
         self.pub_screen_start = self.create_publisher(
             String, '/serial_bridge/screen_start', screen_start_qos())
 
@@ -268,6 +270,8 @@ class SerialBridgeNode(Node):
         connected = bool(self.stm32.is_connected)
         if getattr(self, '_mcu_was_connected', False) and not connected:
             self.startup_gate.disconnect()
+        if not connected:
+            self.mcu_status_monitor.disconnect()
         screen_gate = getattr(self, 'screen_start_gate', None)
         if screen_gate is not None and screen_gate.epoch is not None:
             if not connected or screen_gate.epoch != (self._heartbeat_instance, self.stm32.ring_shift_session):
@@ -292,10 +296,25 @@ class SerialBridgeNode(Node):
             pub_rx.publish(msg)
 
     def _publish_mcu_ready(self):
-        ready = self.startup_gate.can_run() if self.startup_gate.started else self.startup_gate.ready()
+        # 状态展示独立于启动门槛：关闭心跳门槛不代表下位机READY。
+        monitor = getattr(self, 'mcu_status_monitor', None)
+        if monitor is None:
+            self.mcu_status_monitor = monitor = McuStatusMonitor(self.startup_gate.timeout)
+        state = monitor.snapshot(connected=bool(self.stm32.is_connected),
+                                 link_session=self.stm32.ring_shift_session,
+                                 bridge_instance=self._heartbeat_instance)
         msg = Bool()
-        msg.data = bool(self.stm32.is_connected) and ready
+        msg.data = state['ready']
         self.pub_mcu_ready.publish(msg)
+        state_publisher = getattr(self, 'pub_mcu_state', None)
+        if state_publisher is not None:
+            state_publisher.publish(String(data=json.dumps(state)))
+        # 可选心跳门槛仍自行维护超时锁定，不改变状态接收与显示。
+        if self.startup_gate.enabled:
+            if self.startup_gate.started:
+                self.startup_gate.can_run()
+            else:
+                self.startup_gate.ready()
 
     def _on_screen_start(self):
         payload = dict(event='screen_start', received_ns=time.time_ns(),
@@ -312,6 +331,12 @@ class SerialBridgeNode(Node):
         payload.update(received_ns=time.time_ns(), received_monotonic_ns=time.monotonic_ns(),
                        link_session=self.stm32.ring_shift_session,
                        bridge_instance=self._heartbeat_instance)
+        monitor = getattr(self, 'mcu_status_monitor', None)
+        if monitor is None:
+            self.mcu_status_monitor = monitor = McuStatusMonitor(self.startup_gate.timeout)
+        monitor.observe(heartbeat, link_session=payload['link_session'],
+                        bridge_instance=self._heartbeat_instance,
+                        now=payload['received_monotonic_ns'] / 1e9)
         self.startup_gate.observe(heartbeat, link_session=payload['link_session'],
                                   bridge_instance=self._heartbeat_instance)
         msg = String()
