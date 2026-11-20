@@ -5,17 +5,17 @@
   1) 摄像头实时检测圆环, 跟踪出物理环号 1/2/3
   2) 每帧把 (目标环心 - 死区中心) 的偏移发 CIRCLE_CENTRE(0x31) 数据流
      (下位机把该偏移趋零 -> 环心停在死区中心;
-      目标环不可见时退回 2 号环坐标; 都不可见则不发, 继续等)
-  3) 目标环心连续 --dz-frames 帧落在死区矩形内
+      目标环不可见时不发坐标，本件已开始后禁止盲目粗移)
+  3) 首次成功发送0x31即标记本件开始，持续发坐标并等待0x43。
+     目标环心连续 --dz-frames 帧落在死区矩形内只用于视觉到位显示
      (死区中心 --dz-center X Y mm 反投影到像素; 尺寸 --dz-size 长 宽 px,
       默认 12x6, 也可直接改代码顶部 DZ_SIZE_PX)
-     -> 发 CRANE_EXECUTE(0x44, action=0) 触发放置
+     放置由下位机根据0x31驱动，不发送0x44
   4) 收到 crane_done(0x43) → 切下一环, 重复 2)~4)
   5) 3 号环也 crane_done → DONE
 
-本脚本发送 CIRCLE_CENTRE 和 CRANE_EXECUTE, 不发 MOVE;
+本脚本发送 CIRCLE_CENTRE，目标尚未开始且不可见时可申请RING_SHIFT;
 0x31的 stable 字段改为 float32 LE 偏航角(度), 总长14字节, 环号使用uint16 LE; 0x61发送已注释。
-统一触发约定: 0x44 负责放置, SELECT_RING(0x42) 负责抓取。
 实际对准/移动/抓放由下位机自行完成。
 
 用法:
@@ -111,7 +111,7 @@ def parse_args(argv):
     p.add_argument('--slot-colors', nargs=3, type=int, choices=range(1, 7),
                    help='粗加工抓回后车上槽位1/2/3的实际颜色')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='发出 CRANE_EXECUTE(0x44) 后等待 crane_done 的超时秒数, '
+                   help='首次成功发送0x31后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
     p.add_argument('--dz-center', type=float, nargs=2, default=[12.0-2, -50.0],
                    metavar=('X', 'Y'),
@@ -121,7 +121,7 @@ def parse_args(argv):
                    help='死区矩形尺寸px (默认 %(default)s): '
                         '目标环心像素须落在 长LENx宽WID 矩形内')
     p.add_argument('--dz-frames', type=int, default=1,
-                   help='目标环心连续停留在死区内的帧数才发 CRANE_EXECUTE(0x44) '
+                   help='视觉到位显示所需的连续死区帧数，不影响本件开始或0x43接收 '
                         '(默认 %(default)s)')
     p.add_argument('--min-radius', type=int, default=None,
                    help='圆环最小半径px (默认: 320=12, 640=20)')
@@ -223,7 +223,7 @@ class RosSerialTxPublisher:
     """把串口收发记录发布为 ROS2 话题 (可选)
 
     默认话题: /ring_place/serial_log  (std_msgs/String)
-      TX ...  上位机→STM32 (CIRCLE_CENTRE 环心 / CRANE_EXECUTE 放置)
+      TX ...  上位机→STM32 (CIRCLE_CENTRE 环心 / RING_SHIFT 粗移)
       RX ...  STM32→上位机 (crane_done / 其他原始帧)
     """
 
@@ -313,13 +313,13 @@ class RingPlaceTest:
         self._slot_px = {}
         self._slot_labels = []
 
-        # 死区判定: 目标环心连续 N 帧落在死区矩形内才发 CRANE_EXECUTE(0x44)
+        # 死区计数仅用于视觉到位显示；本件开始由首次成功发送0x31确定。
         # 死区中心可调 (--dz-center), 尺寸为像素矩形 (--dz-size / DZ_SIZE_PX)
         self.dz_center = (float(args.dz_center[0]), float(args.dz_center[1]))
         self.dz_size = (float(args.dz_size[0]), float(args.dz_size[1]))
         self.dz_frames_required = max(1, args.dz_frames)
         self._dz_count = 0
-        self._place_sent = False
+        self._place_sent = False  # 本件已成功发送0x31，与死区计数独立。
 
         # 集成模式接收 ROS 图像和共享协议；独立测试仍自行打开相机。
         if protocol is not None:
@@ -461,12 +461,24 @@ class RingPlaceTest:
 
     # ---------------- 阶段 ----------------
 
-    def step_align(self, result, slot_mm):
-        if self.stm32.is_crane_done and self._place_sent:
-            self._on_place_done()
-            return
-        if self.stm32.is_crane_done:
+    def _consume_place_done(self):
+        if not self.stm32.is_crane_done:
+            return False
+        if not self._place_sent:
             self.stm32.is_crane_done = False
+            self._ros_log('忽略当前件尚未发送0x31时的旧0x43')
+            return False
+        search = getattr(self, 'view_search', None)
+        if search is not None and search.pending is not None:
+            # 先结算已到达的0x24拒绝，避免旧pending阻止记录真实完成工位。
+            gate_visual(self, self.target_ring, {}, self.stm32, True)
+        self._ros_log(f'RX crane_done -> ring{self.target_ring} done')
+        self._on_place_done()
+        return True
+
+    def step_align(self, result, slot_mm):
+        if self._consume_place_done():
+            return
         if gate_visual(self,self.target_ring,slot_mm,self.stm32,self._place_sent):
             return
         yaw_angle = result.get('yaw_angle')
@@ -488,39 +500,28 @@ class RingPlaceTest:
             # --dz-center 只会改变画面框而不影响停车点
             sx = tx - self.dz_center[0]
             sy = ty - self.dz_center[1]
-            self._send_circle_centre(
+            sent = self._send_circle_centre(
                 sx, sy, self.target_ring, yaw_angle,
                 detail=f'visible={valid} dz={self._dz_count}'
                        f'/{self.dz_frames_required} '
                        f'raw=({tx:.0f},{ty:.0f})')
-            if self.target_ring in valid:
-                self._reason = (f'ring{self.target_ring} send '
-                                f'({sx:.1f},{sy:.1f})mm '
-                                f'raw({tx:.0f},{ty:.0f})')
-            else:
-                self._reason = (f'ring{self.target_ring} 缺失, 退回2号环 '
-                                f'({sx:.1f},{sy:.1f})mm')
+            if sent and not self._place_sent:
+                self._place_sent = True
+                self._send_t0 = time.time()
+                self._ros_log(f'环{self.target_ring} 首次0x31发送成功，等待0x43；禁止本件盲目粗移')
+            self._reason = (f'ring{self.target_ring} send '
+                            f'({sx:.1f},{sy:.1f})mm '
+                            f'raw({tx:.0f},{ty:.0f})')
         else:
             self._reason = f'waiting ring{self.target_ring} visible...'
 
-        # 死区计数: 仅目标环本人可见时判定 (退回2号环坐标不计)
+        # 死区计数仅用于显示，与本件是否已开始、是否接收0x43无关。
         if self.target_ring in valid and self._in_deadzone_px(result):
             self._dz_count += 1
         else:
             self._dz_count = 0
 
-        # 目标环心连续 N 帧停在死区矩形内 -> 发 0x44 触发放置
-        if not self._place_sent and self._dz_count >= self.dz_frames_required:
-            # self._send_rotate(result)  # 0x61停用
-            self._place_sent = True
-            self._send_t0 = time.time()
-            print(f'✅ 环{self.target_ring} 环心连续 {self._dz_count} 帧在死区 '
-                  f'{self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px '
-                  f'({tx:.1f},{ty:.1f})mm -> waiting 0x43 after 0x31')
-
-        if self.stm32.is_crane_done:
-            self._ros_log(f'RX crane_done -> ring{self.target_ring} done')
-            self._on_place_done()
+        if self._consume_place_done():
             return
 
         if self.args.timeout > 0 and self._send_t0 is not None:
@@ -532,6 +533,8 @@ class RingPlaceTest:
         if getattr(self,'view_search',None) is not None:
             self.view_search.record_completion(self.target_ring)
         self.stm32.is_crane_done = False
+        self._place_sent = False
+        self._send_t0 = None
         self.place_count += 1
         print(f'✅ 环{self.target_ring} 放置完成 (#{self.place_count})')
 
@@ -547,11 +550,8 @@ class RingPlaceTest:
         self.detector.reset_stability()
         self.yaw_filter.reset()
         self._dz_count = 0
-        self._place_sent = False
-        self._send_t0 = None
         self._reason = f'switch to ring{self.target_ring}'
-        print(f'➡️  切换到环{self.target_ring} '
-              f'(等环心连续{self.dz_frames_required}帧进死区后发 0x44)')
+        print(f'➡️  切换到环{self.target_ring} (持续发送0x31，收到0x43后切环)')
 
     def restart(self):
         if getattr(self,'view_search',None) is not None:
@@ -573,13 +573,17 @@ class RingPlaceTest:
         self._place_sent = False
         self._send_t0 = None
         self._reason = 'restart: ring1'
-        print('🔄 重新开始: 环1 (等环心连续'
-              f'{self.dz_frames_required}帧进死区后发 0x44)')
+        print('🔄 重新开始: 环1 (首次成功发送0x31后等待0x43)')
 
     def step_frame(self, frame):
         """按本文件的环位顺序完成整段暂存放置。"""
+        if self.phase == PHASE_ALIGN and self._consume_place_done():
+            return self.place_count == len(self.ring_seq)
         if self.view_search.pending is not None or self.view_search.state in ('ERROR','RECOVERY'):
             gate_visual(self,self.target_ring,{},self.stm32,True)
+            if (self.args.timeout > 0 and self._send_t0 is not None
+                    and time.time() - self._send_t0 > self.args.timeout):
+                raise RuntimeError('暂存区等待当前件0x43超时，粗移状态阻塞')
             return False
         if self.phase == PHASE_ALIGN:
             result = self.detector.process_frame(frame)
@@ -639,7 +643,7 @@ class RingPlaceTest:
         px, py = d[0], d[1]
         half_w = int(round(self.dz_size[0] / 2.0))
         half_h = int(round(self.dz_size[1] / 2.0))
-        dz_color = (0, 255, 0) if self._place_sent else (0, 140, 255)
+        dz_color = (0, 255, 0) if self._dz_count >= self.dz_frames_required else (0, 140, 255)
         cv2.rectangle(display,
                         (int(px - half_w), int(py - half_h)),
                         (int(px + half_w), int(py + half_h)), dz_color, 1)
@@ -688,7 +692,7 @@ class RingPlaceTest:
                   f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
                   f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px')
         if self._place_sent:
-            dz_txt += '  0x44 SENT'
+            dz_txt += '  ACTIVE / WAIT 0x43'
         cv2.putText(display, dz_txt, (10, 46 + 4 * 20),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (0, 255, 0) if self._place_sent else (0, 200, 255), 1)
@@ -727,11 +731,11 @@ class RingPlaceTest:
         print(f'✅ 圆环序列: {self.ring_seq} '
               f'(radius {self.args.min_radius}-{self.args.max_radius})')
         print('每帧发 1 条 CIRCLE_CENTRE(0x31) (单环中心), '
-              '对准后发 CRANE_EXECUTE(0x44) 放置')
+              '首次发送成功后等待0x43，放置由下位机驱动')
         print(f'目标环心连续 {self.dz_frames_required} 帧落在死区矩形 '
               f'center=({self.dz_center[0]:.0f},{self.dz_center[1]:.0f})mm '
               f'rect={self.dz_size[0]:.0f}x{self.dz_size[1]:.0f}px 内 '
-              f'-> 发 CRANE_EXECUTE(0x44, action=0) 触发放置')
+              f'-> 仅用于视觉到位显示')
         print('等 crane_done 切下一环, 按 q 退出, 按 r 重新开始')
         print('-' * 60)
 

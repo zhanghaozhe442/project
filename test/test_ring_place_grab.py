@@ -4,8 +4,8 @@
 流程 (与流程图一一对应):
   放置阶段 (按 --colors/--positions 的任务码顺序):
     1) i=1, 发送 i 号环坐标: 每帧 CIRCLE_CENTRE(0x31) 流 (环心-死区中心 偏移mm)
-    2) 目标环心连续 --dz-frames 帧落在死区矩形内, 开始等待0x43完成反馈
-    3) 持续发送坐标流, 未进入死区前不启动完成等待
+    2) 首次成功发送0x31即开始等待0x43完成反馈，禁止本件因丢环盲目粗移
+    3) 持续发送坐标流，--dz-frames 只用于视觉到位显示
     4) 收到 0x43 crane_done, 放置完毕 -> i++ 回到 1); i>3 进入抓取阶段
 
   抓取阶段 (按 --grab-colors 的物料顺序抓回，默认同放置):
@@ -115,7 +115,7 @@ def parse_args(argv):
     p.add_argument('--res', type=int, choices=(320, 640), default=640,
                    help='分辨率 (默认640)')
     p.add_argument('--timeout', type=float, default=0.0,
-                   help='目标环连续进入死区后等待 crane_done 的超时秒数, '
+                   help='首次成功发送当前件坐标后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
     p.add_argument('--colors', nargs=3, type=int, choices=range(1, 7),
                    help='二维码本批的三个物料颜色，按抓取顺序填写')
@@ -152,7 +152,7 @@ def parse_args(argv):
                    help='死区矩形尺寸px (默认 %(default)s): '
                         '目标环心像素须落在 长LENx宽WID 矩形内')
     p.add_argument('--dz-frames', type=int, default=1,
-                   help='目标环心连续停留在死区内的帧数才开始等待0x43 '
+                   help='视觉到位显示所需连续死区帧数，不影响本件开始或0x43接收 '
                         '(默认 %(default)s)')
     p.add_argument('--min-radius', type=int, default=None,
                    help='圆环最小半径px (默认: 320=12, 640=20)')
@@ -635,7 +635,7 @@ class RingPlaceGrabTest:
                 and abs(p[1] - d[1]) <= half_h)
 
     def _stream_align(self, result, slot_mm):
-        """发送环坐标流，返回目标环是否已连续进入死区。"""
+        """发送环坐标流，返回本帧是否成功发送；死区计数仅用于显示。"""
         yaw_angle = result.get('yaw_angle')
         # 单环/丢环时的默认0不是有效角度测量, 不混入EMA历史。
         if (result.get('ring_count', 0) >= 2
@@ -675,22 +675,34 @@ class RingPlaceGrabTest:
         else:
             self._dz_count = 0
 
-        # 坐标持续发送；目标环连续 N 帧进入死区后才启动 0x43 等待。
-        return (sent and self.target_ring in valid
-                and self._dz_count >= self.dz_frames_required)
+        return sent
 
     # ---------------- 阶段 ----------------
 
     def _search_missing_target(self, slot_mm):
         return gate_visual(self,self.target_ring,slot_mm,self.stm32,self._waiting_done)
 
+    def _consume_step_done(self, tag):
+        if not self.stm32.is_crane_done:
+            return False
+        if not self._waiting_done:
+            self.stm32.is_crane_done = False
+            self._ros_log(f'忽略当前{tag}尚未开始时的旧0x43')
+            return False
+        search = getattr(self, 'view_search', None)
+        if search is not None and search.pending is not None:
+            # 明确拒绝应先结束旧粗移占用，再记录本件真实完成工位。
+            self._search_missing_target({})
+        self._ros_log(f'RX crane_done -> {tag}环{self.target_ring} 完毕')
+        self._on_step_done(tag)
+        return True
+
     def step_place(self, result, slot_mm):
-        """放置阶段: 持续0x31坐标流，环心进入死区后等0x43，收到后i++。"""
-        if self._search_missing_target(slot_mm):
+        """首次成功发送0x31即开始本件，持续发坐标，收到0x43后i++。"""
+        if self._consume_step_done('放置'):
             return
-        if self.stm32.is_crane_done:
-            self._ros_log(f'RX crane_done -> 放置环{self.target_ring} 完毕')
-            self._on_step_done('放置')
+        if self._search_missing_target(slot_mm):
+            self._check_timeout('放置')
             return
         target_sent = self._stream_align(result, slot_mm)
 
@@ -700,20 +712,16 @@ class RingPlaceGrabTest:
             self._send_t0 = time.time()
             print(f'✅ [放置] 环{self.target_ring} 0x31坐标已发送，等待0x43')
 
-        if self.stm32.is_crane_done:
-            self._ros_log(f'RX crane_done -> 放置环{self.target_ring} 完毕')
-            self._on_step_done('放置')
+        if self._consume_step_done('放置'):
             return
 
         self._check_timeout('放置')
 
     def step_grab(self, result, slot_mm):
         """抓取阶段: 按任务码环位顺序发送0x33坐标，收到0x43后切换。"""
-        if self._search_missing_target(slot_mm):
+        if self._consume_step_done('抓取'):
             return
-        if self.stm32.is_crane_done:
-            self._ros_log(f'RX crane_done -> 抓取环{self.target_ring} 完毕')
-            self._on_step_done('抓取')
+        if self._search_missing_target(slot_mm):
             return
 
         target = slot_mm.get(self.target_ring)
@@ -756,6 +764,7 @@ class RingPlaceGrabTest:
         if getattr(self, 'view_search', None) is not None:
             self.view_search.record_completion(self.target_ring)
         self.stm32.is_crane_done = False
+        self._waiting_done = False
         self._send_t0 = None
         place_order = getattr(self, 'place_order', PLACE_ORDER)
         grab_order = getattr(self, 'grab_order', GRAB_ORDER)

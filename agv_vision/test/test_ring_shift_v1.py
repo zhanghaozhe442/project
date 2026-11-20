@@ -1,5 +1,7 @@
 """环间粗移接口v1：内存协议/串口桥/工位动作回归，不连接实车。"""
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import struct
@@ -13,7 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'test')]
 from agv_vision.ring_shift_protocol import (encode_ring_shift, decode_ring_shift_status, RingShiftStatus,
-                                           WAIT_TAIL, RUNNING, DONE, REJECTED, FAILED, CANCELLED)
+                                           WAIT_TAIL, RUNNING, DONE, REJECTED, FAILED, CANCELLED, STATE_NAMES)
 from agv_vision.ring_shift_controller import RingShiftController
 from agv_vision.serial_protocol import STM32Protocol
 from agv_vision.serial_bridge_node import SerialBridgeNode
@@ -194,12 +196,54 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.c.update(1,{1:(0,0)},self.p,now=51.,frame_stamp_ns=101))
         self.assertFalse(self.p.ring_shift_channel.block_visual)
 
-    def test_reject_failed_cancelled_do_not_resume_when_target_appears(self):
-        for state in (REJECTED,FAILED,CANCELLED):
-            self.setUp(); self.start(); self.status(state,6)
+    def test_failed_cancelled_and_sequence_conflict_keep_visual_blocked(self):
+        for state,reason in ((FAILED,6),(CANCELLED,9),(REJECTED,7)):
+            self.setUp(); self.start(); self.status(state,reason)
             self.assertTrue(self.c.update(1,{1:(0,0)},self.p,now=.2))
             self.assertTrue(self.c.update(1,{1:(0,0)},self.p,now=10.))
             self.assertTrue(self.p.ring_shift_channel.block_visual)
+
+    def test_rejected_releases_request_without_done_or_automatic_retry(self):
+        self.start(); self.status(REJECTED,2)
+        self.assertTrue(self.c.update(1,{},self.p,now=.2))
+        self.assertEqual(self.c.state,'REJECTED')
+        self.assertIsNone(self.c.pending)
+        self.assertIsNone(self.c._request_id)
+        self.assertIsNone(self.p.ring_shift_channel.pending)
+        self.assertFalse(self.p.ring_shift_channel.block_visual)
+        self.assertFalse(self.c.completed)
+        self.assertEqual(self.c.reference_ring,3)
+        for now in (1.,10.,50.):
+            self.assertTrue(self.c.update(1,{},self.p,now=now))
+        self.assertEqual(self.p._serial.write.call_count,1)
+        self.assertFalse(self.c.update(1,{1:(0,0)},self.p,now=51.))
+        self.assertTrue(self.p.circle_centre_send(1,2,1))
+
+    def test_late_rejected_can_release_request_after_ack_timeout(self):
+        self.start()
+        for now in (.51,1.02,1.53): self.c.update(1,{},self.p,now=now)
+        self.assertEqual(self.c.state,'ERROR')
+        self.status(REJECTED,2)
+        self.c.update(1,{},self.p,now=2.)
+        self.assertEqual(self.c.state,'REJECTED')
+        self.assertIsNone(self.c.pending)
+        self.assertFalse(self.p.ring_shift_channel.block_visual)
+        self.assertEqual(self.p._serial.write.call_count,3)
+
+    def test_unmatched_rejection_cannot_release_request(self):
+        self.start()
+        for request,zone in ((2,3),(1,4)):
+            self.status(REJECTED,2,request=request,zone=zone)
+            self.c.update(1,{},self.p,now=.1)
+        self.assertIsNotNone(self.c.pending)
+        self.assertTrue(self.p.ring_shift_channel.block_visual)
+
+    def test_shift_done_does_not_clear_independent_action_completion(self):
+        self.start()
+        self.p.is_crane_done=True
+        self.status(DONE)
+        self.c.update(1,{},self.p,now=.2)
+        self.assertTrue(self.p.is_crane_done)
 
     def test_link_change_never_replays_request(self):
         self.start(); self.p.ring_shift_channel.link_changed()
@@ -225,6 +269,171 @@ class ControllerTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def placement_flow(self, kind):
+        p=protocol()
+        if kind=='storage':
+            import test_ring_place as storage
+            args=storage.parse_args(['--ring-order','2','3','1','--dz-frames','5'])
+            with patch.object(storage,'open_camera',side_effect=AssertionError('不能开相机')):
+                flow=storage.RingPlaceTest(args,protocol=p)
+        else:
+            args=legacy.parse_args(['--colors','4','1','2','--positions','2','3','1',
+                                    '--grab-colors','4','1','2','--dz-frames','5'])
+            cls=RingProcessTask if kind=='process' else legacy.RingPlaceGrabTest
+            with patch.object(legacy,'YoloDetector'),patch.object(legacy,'open_camera',side_effect=AssertionError):
+                flow=cls(args,protocol=p)
+        flow.view_search=RingShiftController(zone=4 if kind=='storage' else 3,
+                                             full_displacement_mm=-300.,equal_spacing=True)
+        flow.detector.process_frame=Mock(return_value={})
+        flow._detect_slots=Mock(return_value={})
+        flow._in_deadzone_px=Mock(return_value=False)
+        self.addCleanup(flow.close)
+        return flow,p
+
+    def place_frame(self, flow, slots):
+        flow._detect_slots.return_value=slots
+        with contextlib.redirect_stdout(io.StringIO()):
+            return flow.step_frame(None)
+
+    def packets(self, p):
+        return [bytes(call.args[0]) for call in p._serial.write.call_args_list]
+
+    def active(self, flow):
+        return flow._place_sent if hasattr(flow,'_place_sent') else flow._waiting_done
+
+    def test_first_31_starts_action_without_deadzone_and_loss_never_shifts(self):
+        for kind in ('storage','legacy','process'):
+            with self.subTest(kind=kind):
+                flow,p=self.placement_flow(kind)
+                flow.view_search.record_completion(1)
+                self.place_frame(flow,{2:(80.,-50.)})
+                self.assertTrue(self.active(flow))
+                self.assertEqual(flow._dz_count,0)
+                started=flow._send_t0
+                self.assertIsNotNone(started)
+                self.place_frame(flow,{2:(60.,-50.)})
+                for _ in range(15): self.place_frame(flow,{})
+                self.assertEqual([f[1] for f in self.packets(p)],[0x31,0x31])
+                self.assertEqual(flow._send_t0,started)
+                p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                self.place_frame(flow,{})
+                self.assertEqual((flow.place_count,flow.target_ring),(1,3))
+                self.assertFalse(self.active(flow))
+                self.assertIsNone(flow._send_t0)
+
+    def test_failed_first_send_or_stale_done_cannot_start_or_finish_action(self):
+        for kind in ('storage','legacy','process'):
+            with self.subTest(kind=kind):
+                flow,p=self.placement_flow(kind)
+                p.circle_centre_send=Mock(return_value=False)
+                p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                self.place_frame(flow,{2:(0.,-50.)})
+                self.assertFalse(self.active(flow))
+                self.assertIsNone(flow._send_t0)
+                self.assertEqual((flow.place_count,flow.target_ring),(0,2))
+                self.assertFalse(p.is_crane_done)
+
+    def test_231_order_accepts_done_before_five_deadzone_frames(self):
+        for kind in ('storage','legacy','process'):
+            with self.subTest(kind=kind):
+                flow,p=self.placement_flow(kind)
+                for index,ring in enumerate((2,3,1),1):
+                    self.assertEqual(flow.target_ring,ring)
+                    flow._in_deadzone_px.return_value=True
+                    self.place_frame(flow,{ring:(0.,-50.)})
+                    self.assertEqual(flow._dz_count,1)
+                    wire=self.packets(p)[-1]
+                    self.assertEqual(struct.unpack('<hhHf',wire[2:-2])[2],index)
+                    p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                    self.place_frame(flow,{})
+                    self.assertEqual(flow.place_count,index)
+                self.assertEqual([f[1] for f in self.packets(p)],[0x31]*3)
+
+    def test_action_completion_is_processed_even_when_motion_error_remains(self):
+        for kind in ('storage','legacy','process'):
+            with self.subTest(kind=kind):
+                flow,p=self.placement_flow(kind)
+                self.place_frame(flow,{2:(50.,-50.)})
+                flow.view_search.state='ERROR'
+                p.ring_shift_channel.block_visual=True
+                p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                self.place_frame(flow,{})
+                self.assertEqual((flow.place_count,flow.target_ring),(1,3))
+                self.assertFalse(p.is_crane_done)
+                self.assertEqual(flow.view_search.state,'ERROR')
+                self.assertTrue(p.ring_shift_channel.block_visual)
+                self.place_frame(flow,{3:(0.,-50.)})
+                self.assertEqual([f[1] for f in self.packets(p)],[0x31])
+
+    def test_action_timeout_starts_on_first_send_without_deadzone(self):
+        for kind in ('storage','legacy','process'):
+            with self.subTest(kind=kind):
+                flow,p=self.placement_flow(kind)
+                flow.args.timeout=1.
+                self.place_frame(flow,{2:(50.,-50.)})
+                flow._send_t0-=2.
+                with self.assertRaisesRegex(RuntimeError,'超时'):
+                    self.place_frame(flow,{})
+                self.assertEqual(flow.place_count,0)
+
+    def test_busy_rejected_then_real_done_unblocks_3_and_records_reference(self):
+        for kind in ('storage','legacy','process'):
+            for simultaneous in (False,True):
+                with self.subTest(kind=kind,simultaneous=simultaneous):
+                    flow,p=self.placement_flow(kind)
+                    self.place_frame(flow,{2:(50.,-50.)})
+                    p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                    self.place_frame(flow,{})
+                    self.place_frame(flow,{3:(45.,-50.)})
+                    # 注入旧版误发的2→3请求，验证升级后拒绝/完成的恢复路径。
+                    flow.view_search.update(3,{},p,now=0.)
+                    request=flow.view_search._request_id
+                    zone=flow.view_search.zone
+                    p._parse_rx_buffer(bytearray(status_frame(request,REJECTED,2,zone)))
+                    if not simultaneous:
+                        self.place_frame(flow,{})
+                        self.assertIsNone(flow.view_search.pending)
+                        self.assertFalse(p.ring_shift_channel.block_visual)
+                        self.assertEqual(flow.place_count,1)
+                        self.place_frame(flow,{3:(-80.,-50.)})
+                        self.assertEqual(self.packets(p)[-1][1],0x31)
+                    p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                    self.place_frame(flow,{})
+                    self.assertEqual((flow.place_count,flow.target_ring),(2,1))
+                    self.assertEqual(flow.view_search.reference_ring,3)
+                    self.assertEqual(flow.view_search.state,'IDLE')
+                    self.assertIsNone(flow.view_search.pending)
+                    self.assertFalse(p.ring_shift_channel.block_visual)
+                    self.assertEqual(sum(f[1]==0x23 for f in self.packets(p)),1)
+
+    def test_43_allows_next_shift_wait_tail_then_done_reacquires(self):
+        for kind in ('storage','legacy','process'):
+            with self.subTest(kind=kind):
+                flow,p=self.placement_flow(kind)
+                for ring in (2,3):
+                    self.place_frame(flow,{ring:(50.,-50.)})
+                    p._parse_rx_buffer(bytearray(p.RESP_CRANE_DONE))
+                    self.place_frame(flow,{})
+                self.assertEqual((flow.place_count,flow.target_ring),(2,1))
+                self.place_frame(flow,{})
+                self.assertEqual(self.packets(p)[-1][1],0x23)
+                request,zone=flow.view_search._request_id,flow.view_search.zone
+                before=len(self.packets(p))
+                for state in (WAIT_TAIL,RUNNING):
+                    p._parse_rx_buffer(bytearray(status_frame(request,state,0,zone)))
+                    self.place_frame(flow,{1:(10.,-50.)})
+                    self.assertEqual(flow.view_search.state,STATE_NAMES[state])
+                    self.assertEqual(len(self.packets(p)),before)
+                    self.assertEqual(flow.place_count,2)
+                p._parse_rx_buffer(bytearray(status_frame(request,DONE,0,zone)))
+                self.place_frame(flow,{1:(10.,-50.)})
+                self.assertEqual(flow.view_search.state,'REACQUIRE')
+                flow.frame_stamp_ns=p.ring_shift_channel.done_stamp_ns+1
+                self.place_frame(flow,{1:(10.,-50.)})
+                self.assertEqual(self.packets(p)[-1][1],0x31)
+                self.assertEqual(struct.unpack('<hhHf',self.packets(p)[-1][2:-2])[2],3)
+                self.assertTrue(self.active(flow))
+
     def test_task_manager_discards_queued_image_older_than_done(self):
         from agv_vision.task_manager_node_manual import TaskManagerNodeManual
         node=TaskManagerNodeManual.__new__(TaskManagerNodeManual)
@@ -318,6 +527,34 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(adapter.pop_ring_shift_statuses(),[RingShiftStatus(1,DONE,0,3)])
         self.assertTrue(adapter.release_ring_shift(1))
         self.assertFalse(wire.ring_shift_channel.block_visual)
+
+    def test_ros_rejection_releases_both_channels_and_preserves_43(self):
+        from agv_vision.task_manager_node_manual import BridgeProtocol
+        wire=protocol()
+        bridge=SimpleNamespace(stm32=wire,get_logger=lambda:Mock(),
+                               get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=100)),
+                               pub_ring_shift_status=Mock())
+        node=SimpleNamespace(_bridge_connected=True,require_serial_bridge=True,pub_serial_cmd=Mock())
+        adapter=BridgeProtocol(node)
+        node.pub_serial_cmd.publish.side_effect=lambda msg:SerialBridgeNode.cmd_callback(bridge,msg)
+        bridge.pub_ring_shift_status.publish.side_effect=adapter.ring_shift_status_callback
+        wire.on_ring_shift_status=lambda status:SerialBridgeNode._on_ring_shift_status(bridge,status)
+        controller=RingShiftController(zone=3,full_displacement_mm=-300.)
+        controller.record_completion(3)
+        controller.update(1,{},adapter,now=0.)
+        adapter.is_crane_done=True
+        wire._parse_rx_buffer(bytearray(status_frame(1,REJECTED,2,3)))
+        controller.update(1,{},adapter,now=.1)
+        for p in (adapter,wire):
+            self.assertIsNone(p.ring_shift_channel.pending)
+            self.assertFalse(p.ring_shift_channel.block_visual)
+        self.assertTrue(adapter.is_crane_done)
+        self.assertEqual(controller.state,'REJECTED')
+        self.assertFalse(controller.completed)
+        self.assertFalse(controller.update(1,{1:(1,2)},adapter,now=.2))
+        adapter.circle_centre_send(1,2,1)
+        self.assertEqual(bytes(wire._serial.write.call_args.args[0])[1],0x31)
+        self.assertEqual(sum(bytes(c.args[0])[1]==0x23 for c in wire._serial.write.call_args_list),1)
 
     def test_active_process_place_sends_source_slot_not_ground_ring(self):
         p=protocol()

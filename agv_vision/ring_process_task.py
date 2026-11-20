@@ -99,16 +99,13 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
 
     def step_grab(self,result=None,slot_mm=None):
         # 不使用slot_mm，也不以缓存环心替代物料位置。
+        if self._consume_step_done('抓取'):
+            return
         search=getattr(self,'view_search',None)
         if search is not None and (search.pending is not None or search.state in ('ERROR','RECOVERY')):
             self._search_missing_target({})
+            self._check_timeout('抓取')
             return
-        if self.stm32.is_crane_done:
-            self.stm32.is_crane_done=False
-            if self._waiting_done:
-                self._on_step_done('抓取')
-                return
-            self._ros_log('忽略YOLO抓回尚未开始时的旧0x43')
         self.last_mm=None
         xyz=self._yolo_grab_target(self._grab_frame)
         if xyz is None and not self._waiting_done:
@@ -117,6 +114,8 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
             if not target_present:
                 if self._search_missing_target({}):
                     return
+            elif search is not None:
+                search._reset_missing()
         elif xyz is not None and search is not None:
             if self._search_missing_target({self.target_ring:xyz[:2]}):
                 return
@@ -136,16 +135,16 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         return super()._send_circle_centre(ox,oy,self.place_idx+1,yaw_angle,
                                           detail=f'ground_ring={ring_id} '+detail)
 
-    def step_place(self,result,slot_mm):
-        if self.stm32.is_crane_done and not self._waiting_done:
-            self.stm32.is_crane_done=False
-            self._ros_log('忽略放置尚未开始时的旧0x43')
-        return super().step_place(result,slot_mm)
-
     def step_frame(self,frame):
         self._last_result,self._last_slots={},{}
+        tag='放置' if self.phase==legacy.PHASE_PLACE else '抓取'
+        if self.phase in (legacy.PHASE_PLACE,legacy.PHASE_GRAB) and self._consume_step_done(tag):
+            return self.place_count==len(self.place_order) and self.grab_count==len(self.grab_order)
         if self.view_search.pending is not None or self.view_search.state in ('ERROR','RECOVERY'):
             self._search_missing_target({})
+            self._check_timeout(tag)
+            if self.phase==legacy.PHASE_DONE:
+                raise RuntimeError('粗加工等待当前件0x43超时，粗移状态阻塞')
             return False
         if self.phase==legacy.PHASE_PLACE:
             self._last_result=self.detector.process_frame(frame)

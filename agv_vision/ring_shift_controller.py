@@ -73,19 +73,29 @@ class RingShiftController:
             self.reference_ring = ring
             self._attempted = None
             self._reset_missing()
+            if self.state in ('REJECTED', 'FAILED', 'CANCELLED'):
+                self.state, self.reason = 'IDLE', 'current action completed; waiting next target'
 
     def reset(self):
-        if self.pending is not None or self._request_id is not None:
-            self.state, self.reason = 'RECOVERY', 'ring shift reset: confirm stopped/cancelled before manual recovery'
-            return
+        self.pending = None
+        self._request_id = self._session = None
         self.reference_ring = None
         self.state, self.reason = 'IDLE', ''
         self._attempted = None
+        self._reset_missing()
 
-    def _error(self, reason, recovery=False):
-        self.state = 'RECOVERY' if recovery else 'ERROR'
+    def _abandon(self, protocol, reason, state='IDLE'):
+        abort = getattr(protocol, 'abort_ring_shift', None)
+        if callable(abort):
+            abort()
+        else:
+            protocol.ring_shift_channel.recover()
+        self.pending = None
+        self._request_id = self._session = None
+        self._reset_missing()
+        self.state = state
         self.reason = reason
-        return True
+        return False
 
     def manual_recovery(self, protocol):
         recover = getattr(protocol, 'recover_ring_shift', None)
@@ -104,10 +114,8 @@ class RingShiftController:
     def update(self, target, visible_mm, protocol, *, allow_search=True, now=None, frame_stamp_ns=None):
         now = time.monotonic() if now is None else now
         self.completed = False
-        if self.state in ('ERROR', 'RECOVERY'):
-            return True
         if self._request_id is not None and (not protocol.is_connected or protocol.ring_shift_session != self._session):
-            return self._error('ring shift link changed; manual recovery required; do not replay', True)
+            return self._abandon(protocol, 'ring shift link changed; cleared without blocking')
         if self.pending is not None:
             pending = self.pending
             for status in protocol.pop_ring_shift_statuses():
@@ -122,21 +130,23 @@ class RingShiftController:
                     self.pending = None
                     self.completed = True
                     self.state, self.reason = 'REACQUIRE', 'RING_SHIFT DONE: discard old frames and reacquire target'
-                    protocol.is_crane_done = False
                     return True
                 elif status.state in (REJECTED, FAILED, CANCELLED):
-                    return self._error(f'RING_SHIFT request={self._request_id} {STATE_NAMES[status.state]} reason={status.reason}',
-                                       status.state == CANCELLED)
+                    return self._abandon(
+                        protocol,
+                        f'RING_SHIFT request={status.request_id} {STATE_NAMES[status.state]} '
+                        f'reason={status.reason}; resume visual',
+                        state=STATE_NAMES[status.state])
             due = pending['last_send'] + .5
             if not pending['ack'] and now >= due:
                 if pending['retries'] >= 2:
-                    return self._error('RING_SHIFT no ACK after two same-request retries; manual recovery required')
+                    return self._abandon(protocol, 'RING_SHIFT no ACK after two retries; cleared, resume visual')
                 protocol.ring_shift(*pending['payload'])
                 pending['retries'] += 1
                 pending['last_send'] = now
             elif pending['ack'] and now >= pending['deadline'] and now >= due:
                 if pending['queries'] >= 2:
-                    return self._error('RING_SHIFT terminal status missing; stopped/error wait, never assume DONE')
+                    return self._abandon(protocol, 'RING_SHIFT terminal status missing; cleared, resume visual')
                 protocol.ring_shift(*pending['payload'])
                 pending['queries'] += 1
                 pending['last_send'] = now
@@ -150,7 +160,7 @@ class RingShiftController:
                 self.reason = 'RING_SHIFT DONE: target still invisible; parked, no additional displacement'
                 return True
             if not protocol.release_ring_shift(self._request_id):
-                return self._error('cannot release matching RING_SHIFT DONE')
+                return self._abandon(protocol, 'RING_SHIFT release failed; cleared, resume visual')
             self._request_id = None
             self.state, self.reason = 'IDLE', 'fresh target reacquired; resume visual fine alignment'
             return False
@@ -169,7 +179,7 @@ class RingShiftController:
             return True
         key = (source, target)
         if self._attempted == key:
-            self.reason = 'coarse shift already attempted; parked until target visible or manual recovery'
+            self.reason = 'coarse shift already attempted; parked until target visible'
             return True
         # 消抖+缓冲：换目标后环号身份需重新确认，未连续缺失足够帧数和时长前不发0x23。
         if self._missing_key != key:
@@ -187,9 +197,10 @@ class RingShiftController:
             return True
         distance = round(self.full_displacement_mm * self.ratio * fraction)
         if not 1 <= abs(distance) <= 600:
-            return self._error('calibrated shift rounds to zero or exceeds 600mm; do not split commands')
+            self._attempted = key
+            return self._abandon(protocol, 'calibrated shift rounds to zero or exceeds 600mm; skipped')
         if not protocol.is_connected:
-            return self._error('ring shift requires connected session and manual recovery', True)
+            return False
         if self.time_ds:
             duration = max(1, round(self.time_ds * abs(fraction)))
         elif self.speed_mm_s > 0:
@@ -205,7 +216,7 @@ class RingShiftController:
         self.pending = dict(payload=(dx, dy, duration, request_id), ack=False, retries=0, queries=0,
                             last_send=now, deadline=now + 5. + max(3., abs(distance) / speed + 2.) + 1.)
         if not protocol.ring_shift(dx, dy, duration, request_id):
-            return self._error('RING_SHIFT send uncertain; manual recovery required', True)
+            return self._abandon(protocol, 'RING_SHIFT send failed; cleared, resume visual')
         self.state = 'WAIT_ACK'
         self.reason = (f'RING_SHIFT zone={self.zone} ring={source}→{target} fieldXY=({dx},{dy}) '
                        f'time={duration} request={request_id}; waiting 0x24')

@@ -80,8 +80,6 @@ class RingShiftChannel:
     def begin(self, packet):
         params = struct.unpack('<hhBB', packet[2:8])
         with self.lock:
-            if self.recovery_required:
-                raise RuntimeError('ring shift reconnect requires manual recovery')
             if self.pending is not None and self.pending != params:
                 raise RuntimeError('another ring shift is pending, or request payload changed')
             if self.pending is None and self.last_terminal is not None and self.last_terminal[0][3] == params[3]:
@@ -102,6 +100,9 @@ class RingShiftChannel:
                 self.pending = None
                 if status.state == DONE:
                     self.done_stamp_ns = stamp_ns
+                else:
+                    # 任何拒绝/失败/取消都不锁死视觉坐标流。
+                    self.block_visual = False
             return True
 
     def pop(self):
@@ -113,11 +114,11 @@ class RingShiftChannel:
     def link_changed(self):
         with self.lock:
             self.session += 1
-            if self.pending is not None or self.block_visual:
-                self.recovery_required = True
-                self.block_visual = True
             self.pending = None
+            self.last_terminal = None
             self.events.clear()
+            self.block_visual = False
+            self.recovery_required = False
 
     def release(self, request_id):
         with self.lock:
@@ -149,6 +150,10 @@ class RingShiftProtocolMixin:
 
     def release_ring_shift(self, request_id):
         return self.ring_shift_channel.release(request_id)
+
+    def abort_ring_shift(self):
+        self.ring_shift_channel.recover()
+        return True
 
     @property
     def ring_shift_session(self):
@@ -185,3 +190,8 @@ class RingShiftBridgeMixin(RingShiftProtocolMixin):
             self.ring_shift_channel.recover()
             return True
         return False
+
+    def abort_ring_shift(self):
+        self._send('RING_SHIFT_RECOVER')
+        self.ring_shift_channel.recover()
+        return True
