@@ -27,6 +27,8 @@ class NumberedRingTracker(RingSlotTracker):
         self._epoch = getattr(self, '_epoch', 0) + 1
         self._next_token = 0
         self._spacing = None
+        self._pending_frame = None
+        self._motion_shape = None
         self.status = 'reading printed ring IDs (1/2/3)'
 
     @property
@@ -111,18 +113,21 @@ class NumberedRingTracker(RingSlotTracker):
 
     def update(self, materials, frame=None):
         materials = list(materials)
-        motion = self._camera_motion(frame)
+        if frame is None:
+            self._pending_frame = None
+            self._gray = None
+            self._gray_shape = None
+            self._motion_shape = None
+        else:
+            shape = frame.shape[:2]
+            if self._motion_shape is not None and shape != self._motion_shape:
+                self.reset()
+            self._motion_shape = shape
         points = np.asarray([(m['cx'], m['cy']) for m in materials], float).reshape(-1, 2)
         if len(points) > 3 or not np.isfinite(points).all():
             self.reset()
             self.status = 'invalid ring detections'
             return []
-        previous_points = [track['point'].copy() for track in self._tracks]
-        for track in self._tracks:
-            if motion is not None:
-                track['point'] = motion[:, :2] @ track['point'] + motion[:, 2]
-            track['missed'] += 1
-            track['unread'] += 1
         identified = [i for i, material in enumerate(materials)
                       if material.get('ring_id') in (1, 2, 3)
                       and material.get('id_confidence', 0.) >= self.min_confidence
@@ -133,17 +138,37 @@ class NumberedRingTracker(RingSlotTracker):
             spacing = min(np.linalg.norm(points[i] - points[j]) for i, j in pairs)
             if spacing > 8:
                 self._spacing = spacing
-        matches = self._match_tracks(points)
+
+        direct_matches = self._match_tracks(points) if (self._tracks and len(points)) else []
+        need_motion = (bool(self._tracks)
+                       and (len(points) == 0 or len(direct_matches) < min(len(points), len(self._tracks))))
+        previous_points = [track['point'].copy() for track in self._tracks]
+        if need_motion and frame is not None:
+            if self._gray is None and self._pending_frame is not None:
+                self._gray, self._gray_shape, _ = self._to_flow_gray(self._pending_frame)
+            self._pending_frame = None
+            motion = self._camera_motion(frame)
+        else:
+            motion = None
+            if frame is not None:
+                self._pending_frame = frame
+                self._gray = None
+                self._gray_shape = None
+
+        for track in self._tracks:
+            if motion is not None:
+                track['point'] = motion[:, :2] @ track['point'] + motion[:, 2]
+            track['missed'] += 1
+            track['unread'] += 1
+
         if motion is not None and self._tracks and len(points):
-            predicted_points = [track['point'].copy() for track in self._tracks]
-            for track, point in zip(self._tracks, previous_points):
-                track['point'] = point
-            previous_matches = self._match_tracks(points)
-            if len(previous_matches) > len(matches):
-                matches = previous_matches
-            else:
-                for track, point in zip(self._tracks, predicted_points):
+            matches = self._match_tracks(points)
+            if len(direct_matches) > len(matches):
+                matches = direct_matches
+                for track, point in zip(self._tracks, previous_points):
                     track['point'] = point
+        else:
+            matches = direct_matches
         matched = {index: self._tracks[track] for index, track in matches}
         now = time.monotonic()
         for index, material in enumerate(materials):

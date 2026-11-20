@@ -64,6 +64,7 @@ class QRScanNode(Node):
         )
 
         # 如果自动扫码模式，立即开始
+        self._done = False
         if self.auto_scan:
             self.detector.start_scan()
             self.get_logger().info('自动扫码模式: 已开始扫码')
@@ -72,18 +73,29 @@ class QRScanNode(Node):
             f'二维码扫描节点启动 (超时={timeout}s, 确认次数={min_conf})'
         )
 
+    def _release(self, reason):
+        if self._done:
+            return
+        self._done = True
+        self.detector.stop_scan()
+        self.get_logger().info(reason)
+
     def trigger_callback(self, msg):
-        """接收扫码触发信号"""
+        """接收扫码触发/释放信号"""
+        if self._done:
+            return
         if msg.data:
             self.detector.start_scan()
             self.get_logger().info('收到扫码触发信号，开始识别...')
             status = String()
             status.data = 'scanning'
             self.pub_status.publish(status)
+        else:
+            self._release('收到扫码完成/释放信号，退出扫码进程')
 
     def image_callback(self, msg):
         """处理扫码摄像头图像"""
-        if not self.detector.is_scanning:
+        if self._done or not self.detector.is_scanning:
             return
 
         # 转换图像
@@ -153,17 +165,22 @@ class QRScanNode(Node):
             status.data = f'success:{data}' if result.parse_ok else f'invalid_task:{data}'
             self.pub_status.publish(status)
 
+            if result.parse_ok:
+                self._release('二维码识别完成，释放扫码进程')
+
 
 def main(args=None):
     rclpy.init(args=args)
     node = QRScanNode()
     try:
-        rclpy.spin(node)
+        while rclpy.ok() and not node._done:
+            rclpy.spin_once(node, timeout_sec=0.1)
     except KeyboardInterrupt:
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

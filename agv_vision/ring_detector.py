@@ -157,15 +157,22 @@ class RingDetector:
         }
 
         # 转灰度 + 高斯模糊降噪（支持降采样加速 Hough 圆检测）
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        need_color = bool(detect_color and self.color_detect)
         if self.hough_scale < 1.0:
             s = self.hough_scale
-            sw = max(16, int(round(gray.shape[1] * s)))
-            sh = max(16, int(round(gray.shape[0] * s)))
-            small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+            sw = max(16, int(round(frame.shape[1] * s)))
+            sh = max(16, int(round(frame.shape[0] * s)))
+            if need_color:
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+            else:
+                gray = None
+                small_bgr = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA)
+                small = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
             blurred = cv2.GaussianBlur(small, (5, 5), 1.5)
             raw_circles = self._detect_circles(blurred, scale=s)
         else:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             blurred = cv2.GaussianBlur(gray, (9, 9), 2)
             raw_circles = self._detect_circles(blurred, scale=1.0)
         if not raw_circles:

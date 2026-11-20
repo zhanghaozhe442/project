@@ -27,6 +27,7 @@ class RingSlotTracker:
         self._anchors = None
         self._pose_valid = False
         self._gray = None
+        self._gray_shape = None
         self._bootstrap = None
         self._bootstrap_count = 0
         self._uncertain_frames = 0
@@ -76,32 +77,49 @@ class RingSlotTracker:
         self._uncertain_frames = 0
         return [(int(index), slot) for slot, index in enumerate(order)]
 
+    @staticmethod
+    def _to_flow_gray(frame):
+        h, w = frame.shape[:2]
+        inv_scale = 2.0 if max(h, w) >= 480 else 1.0
+        if inv_scale > 1.0:
+            small = cv2.resize(frame, (max(16, w // 2), max(16, h // 2)),
+                               interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+        else:
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame.copy()
+        return gray, (h, w), inv_scale
+
     def _camera_motion(self, frame):
         if frame is None:
             self._gray = None
+            self._gray_shape = None
             return None
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame.copy()
+        gray, full_shape, inv_scale = self._to_flow_gray(frame)
         previous = self._gray
+        previous_shape = getattr(self, '_gray_shape', None)
         self._gray = gray
+        self._gray_shape = full_shape
         if previous is None:
             return None
-        if previous.shape != gray.shape:
+        if previous_shape != full_shape or previous.shape != gray.shape:
             self.reset()
             self._gray = gray
+            self._gray_shape = full_shape
             return None
         if np.array_equal(previous, gray):
             return np.array([[1., 0., 0.], [0., 1., 0.]])
         try:
-            features = cv2.goodFeaturesToTrack(previous, maxCorners=120,
+            features = cv2.goodFeaturesToTrack(previous, maxCorners=60,
                                                qualityLevel=0.01, minDistance=7)
             if features is None or len(features) < 8:
                 return None
+            win = (15, 15) if inv_scale > 1.0 else (21, 21)
             moved, status, _ = cv2.calcOpticalFlowPyrLK(previous, gray, features, None,
-                                                      winSize=(21, 21), maxLevel=3)
+                                                      winSize=win, maxLevel=3)
             if moved is None or status is None:
                 return None
             backward, back_status, _ = cv2.calcOpticalFlowPyrLK(gray, previous, moved, None,
-                                                              winSize=(21, 21), maxLevel=3)
+                                                              winSize=win, maxLevel=3)
             if backward is None or back_status is None:
                 return None
             source, target = features.reshape(-1, 2), moved.reshape(-1, 2)
@@ -112,14 +130,17 @@ class RingSlotTracker:
                 return None
             matrix, inliers = cv2.estimateAffinePartial2D(
                 source[valid], target[valid], method=cv2.RANSAC,
-                ransacReprojThreshold=2., maxIters=1000, confidence=0.99)
+                ransacReprojThreshold=2., maxIters=300, confidence=0.99)
             if matrix is None or inliers is None or not np.isfinite(matrix).all():
                 return None
+            if inv_scale != 1.0:
+                matrix = matrix.copy()
+                matrix[:, 2] *= inv_scale
             scale = math.hypot(matrix[0, 0], matrix[1, 0])
             angle = abs(math.degrees(math.atan2(matrix[1, 0], matrix[0, 0])))
             if (np.count_nonzero(inliers) < 8 or np.mean(inliers) < 0.65
                     or not 0.85 <= scale <= 1.15 or angle > 15
-                    or np.linalg.norm(matrix[:, 2]) > 0.25 * math.hypot(*gray.shape)):
+                    or np.linalg.norm(matrix[:, 2]) > 0.25 * math.hypot(*full_shape)):
                 return None
             return matrix
         except cv2.error:

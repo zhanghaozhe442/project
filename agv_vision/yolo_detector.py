@@ -97,6 +97,8 @@ class YoloDetector:
         self.roi = roi
         self.min_area = min_area
         self.max_area = max_area
+        self._canvas = None
+        self._canvas_shape = None
 
     # ---------------- 配置 ----------------
 
@@ -219,11 +221,14 @@ class YoloDetector:
         h, w = img.shape[:2]
         size = self.input_size
 
-        # letterbox: 等比缩放 + 灰边填充到 size x size
+        # letterbox: 等比缩放 + 灰边填充到 size x size (复用画布缓冲)
         scale = size / max(h, w)
         nw, nh = int(round(w * scale)), int(round(h * scale))
-        canvas = np.full((size, size, 3), 114, dtype=np.uint8)
         pad_x, pad_y = (size - nw) // 2, (size - nh) // 2
+        if self._canvas is None or self._canvas_shape != (h, w, size):
+            self._canvas = np.full((size, size, 3), 114, dtype=np.uint8)
+            self._canvas_shape = (h, w, size)
+        canvas = self._canvas
         canvas[pad_y:pad_y + nh, pad_x:pad_x + nw] = cv2.resize(
             img, (nw, nh), interpolation=cv2.INTER_LINEAR)
 

@@ -54,10 +54,13 @@ class CameraNode(Node):
         self._last_auto_scan = float('-inf')
         self._last_main_reconnect = self._last_qr_reconnect = float('-inf')
 
-        # 发布者
+        # 发布者与订阅者
         self.pub_main = self.create_publisher(Image, '/camera/image_raw', 10)
         self.pub_qr = self.create_publisher(Image, '/camera/qr_image_raw', 10)
         self.pub_status = self.create_publisher(Bool, '/camera/status', 10)
+        self.sub_qr_trigger = self.create_subscription(
+            Bool, '/qr_scan/trigger', self._qr_trigger_callback, 10
+        )
 
         # CV Bridge
         self.bridge = ImageBridge()
@@ -117,6 +120,20 @@ class CameraNode(Node):
         self._reconnect_main()
         if self.use_qr_cam:
             self._reconnect_qr()
+
+    def _qr_trigger_callback(self, msg):
+        """扫码完成后释放扫码摄像头，避免继续占用 USB 带宽与采集定时器。"""
+        if msg.data:
+            return
+        with self.lock:
+            self.use_qr_cam = False
+            if self.cap_qr is not None:
+                try:
+                    self.cap_qr.release()
+                except Exception:
+                    pass
+                self.cap_qr = None
+                self.get_logger().info('扫码已完成，已释放扫码摄像头')
 
     def timer_callback(self):
         """定时读取并发布图像"""

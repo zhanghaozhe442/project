@@ -40,6 +40,7 @@ class RingProcessTask(legacy.RingPlaceGrabTest):
         configured=copy(args)
         configured.ring_id_mode='tracking' # 只复用相机、标定、协议和作业顺序，不启动旧OCR线程。
         super().__init__(configured,ros_pub,protocol=protocol,frame_size=frame_size)
+        self.detector.color_detect=False
         configured.ring_id_mode='cached digits / YOLO grab'
         self.identity=RingIdentityVision(
             model_dir=getattr(args,'ring_digit_model_dir',''),

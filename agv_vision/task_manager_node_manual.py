@@ -835,6 +835,18 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         if detector is not None and getattr(self, 'qr_use_main_camera', True):
             detector.start_scan()
 
+    def _release_qr_scanner(self):
+        """扫码完成后停止并释放本地 QRDetector 及独立扫码节点/摄像头。"""
+        detector = getattr(self, 'qr_detector', None)
+        if detector is not None:
+            detector.stop_scan()
+            self.qr_detector = None
+        pub_trigger = getattr(self, 'pub_qr_trigger', None)
+        if pub_trigger is not None:
+            msg = Bool()
+            msg.data = False
+            pub_trigger.publish(msg)
+
     def _on_qr_code_detected(self, data, source='扫码'):
         """统一处理扫描到的任务码：校验、下发下位机并切换至原料区。"""
         text = str(data).strip()
@@ -845,9 +857,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             self._trigger_qr_scan()
             return False
 
-        detector = getattr(self, 'qr_detector', None)
-        if detector is not None:
-            detector.stop_scan()
+        self._release_qr_scanner()
         code = getattr(self, 'applied_task_code', text)
         self._send_qrcode_to_stm32(code)
         self.get_logger().info(
@@ -865,9 +875,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         if not self._apply_task_code(self.task_code):
             self._publish_status('goto_qr: no QR, invalid fixed task_code: ' + str(self.task_code))
             return False
-        detector = getattr(self, 'qr_detector', None)
-        if detector is not None:
-            detector.stop_scan()
+        self._release_qr_scanner()
         code = getattr(self, 'applied_task_code', self.task_code)
         self._send_qrcode_to_stm32(code)
         self.get_logger().info(f'[{source}] 已加载固定任务码: {code}')
