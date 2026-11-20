@@ -12,8 +12,15 @@
 """
 
 import os
+import json
 from pathlib import Path
 import sys
+
+_LAUNCH_ROOT = str(Path(__file__).resolve().parents[1])
+if _LAUNCH_ROOT not in sys.path:
+    sys.path.insert(0, _LAUNCH_ROOT)
+
+from agv_vision.runtime_config import load_runtime_config
 
 from launch import LaunchDescription
 from launch.actions import (
@@ -40,6 +47,7 @@ def _launch_setup(context):
     use_qr_camera = _as_bool(
         LaunchConfiguration('use_qr_camera').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context)
+    model_path = LaunchConfiguration('tested_model_path', default=os.environ.get('AGV_YOLO_MODEL', '')).perform(context)
     heartbeat_params = {
         'require_screen_start': _as_bool(LaunchConfiguration('require_screen_start', default='true').perform(context)),
         'require_mcu_heartbeat': _as_bool(LaunchConfiguration('require_mcu_heartbeat', default='false').perform(context)),
@@ -96,6 +104,7 @@ def _launch_setup(context):
                     str(tested_script),
                     '--ros-args',
                     '-p', f'task_code:={task_code}',
+                    *(['-p', 'tested_model_path:=' + json.dumps(model_path)] if model_path else []),
                     *heartbeat_args,
                     '-p', f'nav_timeout_sec:={nav_timeout}',
                     '-p', f'tested_scripts_dir:={source_dir / "test"}',
@@ -136,6 +145,7 @@ def _launch_setup(context):
                 name='task_manager_node',
                 parameters=[{
                     'task_code': task_code,
+                    **({'tested_model_path': model_path} if model_path else {}),
                     **heartbeat_params,
                     'nav_timeout_sec': nav_timeout,
                 }],
@@ -156,6 +166,10 @@ def _launch_setup(context):
 
 def generate_launch_description():
     default_source = str(Path(__file__).resolve().parents[1])
+
+    sg = load_runtime_config(default_source)['startup_gate']
+    def _arg_str(v):
+        return str(v).lower() if isinstance(v, bool) else str(v)
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -179,9 +193,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'source_dir', default_value=default_source,
             description='agv_vision 源码根目录'),
-        DeclareLaunchArgument('require_screen_start', default_value='true', description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
-        DeclareLaunchArgument('require_mcu_heartbeat', default_value='false', description='可选：额外以0x25限制任务；状态接收始终开启'),
-        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value='2.0', description='MCU周期状态有效时限秒数'),
-        DeclareLaunchArgument('mcu_ready_confirm_count', default_value='3', description='连续独立READY心跳确认次数'),
+        DeclareLaunchArgument('require_screen_start', default_value=_arg_str(sg['require_screen_start']), description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
+        DeclareLaunchArgument('tested_model_path', default_value=os.environ.get('AGV_YOLO_MODEL', ''),
+                             description='YOLO .onnx或NX .engine模型；留空使用节点默认值'),
+        DeclareLaunchArgument('require_mcu_heartbeat', default_value=_arg_str(sg['require_mcu_heartbeat']), description='可选：额外以0x25限制任务；状态接收始终开启'),
+        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value=_arg_str(sg['mcu_heartbeat_timeout_sec']), description='MCU周期状态有效时限秒数'),
+        DeclareLaunchArgument('mcu_ready_confirm_count', default_value=_arg_str(sg['mcu_ready_confirm_count']), description='连续独立READY心跳确认次数'),
         OpaqueFunction(function=_launch_setup),
     ])

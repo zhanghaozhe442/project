@@ -68,6 +68,8 @@ class ManualPresetCmdTests(unittest.TestCase):
                         interval=0.0, wait=0.0)
             sender.send(preset_mod.find_preset(presets, 'next'),
                         interval=0.0, wait=0.0)
+            sender.send(preset_mod.find_preset(presets, 'manual_start'),
+                        interval=0.0, wait=0.0)
 
         serial_type, serial_pub = published[preset_mod.SERIAL_TOPIC]
         arrive_type, arrive_pub = published[preset_mod.ARRIVE_TOPIC]
@@ -80,6 +82,10 @@ class ManualPresetCmdTests(unittest.TestCase):
         self.assertTrue(arrive_pub.publish.call_args.args[0].data)
         self.assertEqual(cmd_type.__name__, 'String')
         self.assertEqual(cmd_pub.publish.call_args.args[0].data, 'next')
+        start_type, start_pub = published[preset_mod.MANUAL_START_TOPIC]
+        self.assertEqual(start_type.__name__, 'Bool')
+        start_pub.publish.assert_called_once()
+        self.assertTrue(start_pub.publish.call_args.args[0].data)
 
 
 if __name__ == '__main__':

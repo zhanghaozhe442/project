@@ -18,6 +18,13 @@ from pathlib import Path
 import json
 import shutil
 import subprocess
+import sys
+
+_LAUNCH_ROOT = str(Path(__file__).resolve().parents[1])
+if _LAUNCH_ROOT not in sys.path:
+    sys.path.insert(0, _LAUNCH_ROOT)
+
+from agv_vision.runtime_config import load_runtime_config
 
 from launch import LaunchDescription
 from launch.actions import (
@@ -57,9 +64,12 @@ def _resolve_python(configured=''):
     raise RuntimeError('找不到 conda project 环境，请指定 python_executable:=/环境路径/bin/python3')
 
 
-def _check_python_runtime(executable):
-    probe = ('import json,sys,cv2,rclpy,cv_bridge,serial,numpy; '
-             'print(json.dumps({"python":sys.executable,"opencv":cv2.__version__}))')
+def _check_python_runtime(executable, model_path=''):
+    use_tensorrt = str(model_path).lower().endswith('.engine')
+    probe = 'import json,sys,cv2,rclpy,cv_bridge,serial,numpy; '
+    if use_tensorrt:
+        probe += 'import tensorrt; '
+    probe += 'print(json.dumps({"python":sys.executable,"opencv":cv2.__version__}))'
     try:
         result = subprocess.run([executable, '-c', probe], check=True,
                                 capture_output=True, text=True, timeout=15)
@@ -67,8 +77,11 @@ def _check_python_runtime(executable):
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
         details = getattr(error, 'stderr', '') or str(error)
         raise RuntimeError('视觉 Python 环境检查失败: ' + executable + '\n' + details) from error
-    if int(runtime['opencv'].split('.')[0]) < 5:
-        raise RuntimeError(f"视觉任务需要 OpenCV >= 5.0，当前 {runtime['opencv']}: {executable}")
+    version = tuple(int(part) for part in runtime['opencv'].split('.')[:2])
+    required = (4, 5) if use_tensorrt else (5, 0)
+    if version < required:
+        minimum = '4.5 (TensorRT .engine)' if use_tensorrt else '5.0 (ONNX DNN)'
+        raise RuntimeError(f"视觉任务需要 OpenCV >= {minimum}，当前 {runtime['opencv']}: {executable}")
     return runtime
 
 
@@ -86,13 +99,11 @@ def _launch_setup(context):
         LaunchConfiguration('enable_qr_scan').perform(context))
     task_code = LaunchConfiguration('task_code').perform(context).strip()
     task_code_args = ['-p', f'task_code:={task_code}'] if task_code else []
-    ring_defaults = {
-        'ring_digit_backend': 'cnn', 'ring_digit_model_dir': '',
-        'ring_confirm_readings': 3, 'ring_change_readings': 5,
-        'ring_cache_sec': 3.0, 'ring_digit_interval_sec': 0.1,
-        'process_3_to_1_dy_mm': 0.0, 'storage_3_to_1_dx_mm': 0.0,
-        'shift_ratio': 0.7, 'shift_time_ds': 0, 'shift_equal_spacing_confirmed': False,
-    }
+    model_path = LaunchConfiguration('tested_model_path', default=os.environ.get('AGV_YOLO_MODEL', '')).perform(context)
+    model_args = ['-p', f'tested_model_path:={json.dumps(model_path)}'] if model_path else []
+    cfg = load_runtime_config(source_dir)
+    ring_defaults = dict(cfg['ring_vision'])
+    ring_defaults.update(cfg['ring_shift'])
     ring_params = {}
     ring_args = []
     for name, default in ring_defaults.items():
@@ -101,11 +112,12 @@ def _launch_setup(context):
         ring_params[name] = typed
         if value:
             ring_args.extend(['-p', f'{name}:={json.dumps(value) if name == "ring_digit_model_dir" else value}'])
+    gate_cfg = cfg['startup_gate']
     heartbeat_params = {
-        'require_screen_start': _as_bool(LaunchConfiguration('require_screen_start', default='true').perform(context)),
-        'require_mcu_heartbeat': _as_bool(LaunchConfiguration('require_mcu_heartbeat', default='false').perform(context)),
-        'mcu_heartbeat_timeout_sec': float(LaunchConfiguration('mcu_heartbeat_timeout_sec', default='2.0').perform(context)),
-        'mcu_ready_confirm_count': int(LaunchConfiguration('mcu_ready_confirm_count', default='3').perform(context)),
+        key: (_as_bool(LaunchConfiguration(key, default=str(default).lower()).perform(context))
+              if isinstance(default, bool)
+              else type(default)(LaunchConfiguration(key, default=str(default)).perform(context)))
+        for key, default in gate_cfg.items()
     }
     heartbeat_args = []
     for key, value in heartbeat_params.items():
@@ -114,7 +126,7 @@ def _launch_setup(context):
     skip_qr_wait = _as_bool(LaunchConfiguration('skip_qr_wait').perform(context))
 
     python_executable = _resolve_python(LaunchConfiguration('python_executable').perform(context))
-    runtime = _check_python_runtime(python_executable)
+    runtime = _check_python_runtime(python_executable, model_path)
     python_bin = Path(python_executable).parent
     runtime_env = {'PATH': str(python_bin) + os.pathsep + os.environ.get('PATH', '')}
     if (python_bin.parent / 'conda-meta').is_dir():
@@ -172,6 +184,7 @@ def _launch_setup(context):
                     str(manual_script),
                     '--ros-args',
                     *task_code_args,
+                    *model_args,
                     *heartbeat_args,
                     *ring_args,
                     '-p', f'enable_qr_scan:={str(enable_qr_scan).lower()}',
@@ -229,6 +242,7 @@ def _launch_setup(context):
                 name='task_manager_node_manual',
                 parameters=[{
                     **({'task_code': task_code} if task_code else {}),
+                    **({'tested_model_path': model_path} if model_path else {}),
                     **ring_params,
                     **heartbeat_params,
                     'enable_qr_scan': enable_qr_scan,
@@ -252,11 +266,17 @@ def _launch_setup(context):
 
 def generate_launch_description():
     default_source = str(Path(__file__).resolve().parents[1])
+    cfg = load_runtime_config(default_source)
+    rv, rs, sg, tk = cfg['ring_vision'], cfg['ring_shift'], cfg['startup_gate'], cfg['task']
+    def _arg_str(v):
+        return str(v).lower() if isinstance(v, bool) else str(v)
 
     return LaunchDescription([
         DeclareLaunchArgument(
             'python_executable', default_value='',
-            description='节点 Python 解释器；留空自动选择 conda project 环境（OpenCV >= 5.0）'),
+            description='节点Python；ONNX需要OpenCV>=5，TensorRT .engine需要OpenCV>=4.5及TensorRT'),
+        DeclareLaunchArgument('tested_model_path', default_value=os.environ.get('AGV_YOLO_MODEL', ''),
+                             description='YOLO .onnx或NX .engine模型；留空使用节点默认值'),
         DeclareLaunchArgument(
             'serial_port', default_value='/dev/ttyUSB0',
             description='STM32 串口设备路径'),
@@ -277,9 +297,9 @@ def generate_launch_description():
             description='是否在二维码区启用实时扫码（false 时沿用固定 task_code）'),
         DeclareLaunchArgument(
             'task_code', default_value='',
-            description='备用/固定任务码；留空使用 task_manager_node_manual.py 中的默认值'),
+            description='备用/固定任务码；留空使用 config/agv_runtime.yaml 中的默认值'),
         DeclareLaunchArgument(
-            'nav_timeout_sec', default_value='0.0',
+            'nav_timeout_sec', default_value=_arg_str(tk['nav_timeout_sec']),
             description='导航等待到位超时（秒，默认 0.0 表示不超时，无限等待手动按键）'),
         DeclareLaunchArgument(
             'skip_qr_wait', default_value='false',
@@ -287,20 +307,23 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'source_dir', default_value=default_source,
             description='agv_vision 源码根目录'),
-        DeclareLaunchArgument('ring_digit_backend', default_value='cnn', description='环号识别cnn或ocr'),
-        DeclareLaunchArgument('ring_digit_model_dir', default_value='', description='环号模型目录；空为所选后端默认模型'),
-        DeclareLaunchArgument('ring_confirm_readings', default_value='3', description='首次编号确认所需独立识别次数'),
-        DeclareLaunchArgument('ring_change_readings', default_value='5', description='已确认环号改号所需证据数'),
-        DeclareLaunchArgument('ring_cache_sec', default_value='3.0', description='无同号有效证据后的身份缓存秒数'),
-        DeclareLaunchArgument('ring_digit_interval_sec', default_value='0.1', description='后台环内ROI识别采样间隔秒数'),
-        DeclareLaunchArgument('process_3_to_1_dy_mm', default_value='0.0', description='实测粗加工3到1场地Y位移，0未配置'),
-        DeclareLaunchArgument('storage_3_to_1_dx_mm', default_value='0.0', description='实测暂存3到1场地X位移，0未配置'),
-        DeclareLaunchArgument('shift_ratio', default_value='0.7', description='环间粗移比例，0到1，不含0'),
-        DeclareLaunchArgument('shift_time_ds', default_value='0', description='3到1粗移期望时长，0使用固件默认速度'),
-        DeclareLaunchArgument('shift_equal_spacing_confirmed', default_value='false', description='已实测等距，允许相邻工位半距粗移'),
-        DeclareLaunchArgument('require_screen_start', default_value='true', description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
-        DeclareLaunchArgument('require_mcu_heartbeat', default_value='false', description='可选：额外以0x25限制任务；状态接收始终开启'),
-        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value='2.0', description='MCU周期状态有效时限秒数'),
-        DeclareLaunchArgument('mcu_ready_confirm_count', default_value='3', description='连续独立READY心跳确认次数'),
+        DeclareLaunchArgument('ring_digit_backend', default_value=_arg_str(rv['ring_digit_backend']), description='环号识别cnn或ocr'),
+        DeclareLaunchArgument('ring_digit_model_dir', default_value=_arg_str(rv['ring_digit_model_dir']), description='环号模型目录；空为所选后端默认模型'),
+        DeclareLaunchArgument('ring_confirm_readings', default_value=_arg_str(rv['ring_confirm_readings']), description='首次编号确认所需独立识别次数'),
+        DeclareLaunchArgument('ring_change_readings', default_value=_arg_str(rv['ring_change_readings']), description='已确认环号改号所需证据数'),
+        DeclareLaunchArgument('ring_cache_sec', default_value=_arg_str(rv['ring_cache_sec']), description='无同号有效证据后的身份缓存秒数'),
+        DeclareLaunchArgument('ring_digit_interval_sec', default_value=_arg_str(rv['ring_digit_interval_sec']), description='后台环内ROI识别采样间隔秒数'),
+        DeclareLaunchArgument('process_3_to_1_dy_mm', default_value=_arg_str(rs['process_3_to_1_dy_mm']), description='实测粗加工3到1场地Y位移，0未配置'),
+        DeclareLaunchArgument('storage_3_to_1_dx_mm', default_value=_arg_str(rs['storage_3_to_1_dx_mm']), description='实测暂存3到1场地X位移，0未配置'),
+        DeclareLaunchArgument('shift_ratio', default_value=_arg_str(rs['shift_ratio']), description='环间粗移比例，0到1，不含0'),
+        DeclareLaunchArgument('shift_time_ds', default_value=_arg_str(rs['shift_time_ds']), description='3到1粗移期望时长，0按shift_speed_mm_s或固件默认速度'),
+        DeclareLaunchArgument('shift_speed_mm_s', default_value=_arg_str(rs['shift_speed_mm_s']), description='0x23粗移期望速度(mm/s)，time_ds=0时换算'),
+        DeclareLaunchArgument('shift_equal_spacing_confirmed', default_value=_arg_str(rs['shift_equal_spacing_confirmed']), description='已实测等距，允许相邻工位半距粗移'),
+        DeclareLaunchArgument('shift_missing_frames', default_value=_arg_str(rs['shift_missing_frames']), description='目标环连续缺失帧数达到后才发0x23（消抖）'),
+        DeclareLaunchArgument('shift_missing_sec', default_value=_arg_str(rs['shift_missing_sec']), description='目标环连续缺失秒数达到后才发0x23（缓冲）'),
+        DeclareLaunchArgument('require_screen_start', default_value=_arg_str(sg['require_screen_start']), description='等待屏幕启动回包45 FF FF 45后放行完整流程'),
+        DeclareLaunchArgument('require_mcu_heartbeat', default_value=_arg_str(sg['require_mcu_heartbeat']), description='可选：额外以0x25限制任务；状态接收始终开启'),
+        DeclareLaunchArgument('mcu_heartbeat_timeout_sec', default_value=_arg_str(sg['mcu_heartbeat_timeout_sec']), description='MCU周期状态有效时限秒数'),
+        DeclareLaunchArgument('mcu_ready_confirm_count', default_value=_arg_str(sg['mcu_ready_confirm_count']), description='连续独立READY心跳确认次数'),
         OpaqueFunction(function=_launch_setup),
     ])

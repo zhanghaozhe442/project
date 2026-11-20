@@ -1,11 +1,13 @@
 """检查系统 ros2 启动时仍使用 project Python，不启动 ROS 节点或设备。"""
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from launch import LaunchContext
@@ -119,6 +121,31 @@ class ManualLaunchRuntimeTests(unittest.TestCase):
         with patch.object(manual.subprocess, 'run', side_effect=failure):
             with self.assertRaisesRegex(RuntimeError, 'No module named cv_bridge'):
                 manual._check_python_runtime('/tmp/project/bin/python3')
+
+    def test_nx_tensorrt_runtime_accepts_opencv4_but_onnx_still_requires5(self):
+        output = SimpleNamespace(stdout=json.dumps({'python': '/nx/python3', 'opencv': '4.11.0'}))
+        with patch.object(manual.subprocess, 'run', return_value=output) as run:
+            self.assertEqual(manual._check_python_runtime('/nx/python3', '/nx/best.engine')['opencv'], '4.11.0')
+            self.assertIn('import tensorrt', run.call_args.args[0][-1])
+            with self.assertRaisesRegex(RuntimeError, 'OpenCV >= 5.0'):
+                manual._check_python_runtime('/nx/python3', '/nx/best.onnx')
+
+    def test_model_override_reaches_source_and_installed_task(self):
+        for installed in (False, True):
+            with tempfile.TemporaryDirectory() as directory:
+                context = self.context(source=directory if installed else SOURCE_DIR)
+                context.launch_configurations['tested_model_path'] = '/nx/model path/best.engine'
+                with patch.object(manual, '_check_python_runtime',
+                                  return_value={'python': '/nx/python3', 'opencv': '4.11.0'}):
+                    actions = manual._launch_setup(context)
+                if installed:
+                    nodes = [a for a in actions if isinstance(a, Node)]
+                    params = evaluate_parameters(context, nodes[-1]._Node__parameters)[0]
+                    self.assertEqual(params['tested_model_path'], '/nx/model path/best.engine')
+                else:
+                    processes = [a for a in actions if isinstance(a, ExecuteProcess)]
+                    args = [perform_substitutions(context, w) for w in processes[-1].cmd]
+                    self.assertIn('tested_model_path:="/nx/model path/best.engine"', args)
 
 
 class HeartbeatLaunchTests(unittest.TestCase):

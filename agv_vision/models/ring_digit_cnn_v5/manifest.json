@@ -19,14 +19,14 @@
   "models": [
     {
       "file": "digit_17.onnx",
-      "sha256": "f27ffb908f605a75e61c7a3d482138f5f476164299759c166080a052eb066df5",
+      "sha256": "1c307a26ee77ad95e5b4101ab96f2ad4050a8124c1e1b4dded3b7dba870a1876",
       "size": 436017
     },
     {
       "file": "digit_83.onnx",
-      "sha256": "f9e6acac1b673c6315415d2ffffc0a4cb3da4554b55986cde89b5486a0259649",
+      "sha256": "e031eb43e2c540e264ba992925dc6fca13419cd5a96782378f076eaecb9eaffc",
       "size": 436017
     }
   ],
-  "training_data": "field captures (427 pos + 153 neg) + synthetic negatives, fine-tuned from v4"
+  "training_data": "field captures (427 pos + 153 neg) + motion-blur/perspective/dashed-ring simulation, fine-tuned from v5"
 }

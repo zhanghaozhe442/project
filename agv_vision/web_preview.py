@@ -1,4 +1,4 @@
-"""ROS 图像浏览器预览：仅订阅话题，不打开相机、不发布控制消息。"""
+"""ROS图像浏览器预览与本轮手动启动，不打开独立相机。"""
 
 import argparse
 from collections import deque
@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import cv2
 import numpy as np
+from agv_vision.screen_start import manual_start_control, screen_start_qos
 
 
 class PreviewState:
@@ -25,6 +26,7 @@ class PreviewState:
         self.fps, self.quality, self.stale_sec = fps, quality, stale_sec
         self.clock = clock
         self.lock = threading.Lock()
+        self.control_lock = threading.Lock()
         self.encode_lock = threading.Lock()
         self.stop = threading.Event()
         self.frames = {name: dict(frame=None, sequence=0, received=None,
@@ -32,11 +34,13 @@ class PreviewState:
                        for name in ('raw', 'processed', 'qr')}
         self.jpeg_cache = {}
         self.values = {}
+        self.start_callback = None
+        self.start_requested_at = None
         self.started = clock()
         placeholder = np.full((480, 640, 3), (24, 31, 42), dtype=np.uint8)
         for index, line in enumerate(('WAITING FOR ROS IMAGE',
                                       'Start camera_node / AGV launch',
-                                      'This page only subscribes to ROS topics')):
+                                      'Manual start is available in the toolbar')):
             cv2.putText(placeholder, line, (35, 205 + index * 35),
                         cv2.FONT_HERSHEY_SIMPLEX, .65, (205, 215, 225), 1,
                         cv2.LINE_AA)
@@ -70,6 +74,35 @@ class PreviewState:
             if raw['frame'] is not None:
                 return 'raw'
         return source
+
+    def _manual_start_status(self, now):
+        task, task_time = self.values.get('task', ('', float('-inf')))
+        raw_status, status_time = self.values.get('start_status', ('null', float('-inf')))
+        try:
+            start_status = json.loads(raw_status)
+        except (ValueError, TypeError):
+            start_status = None
+        control = manual_start_control(task, now - task_time, start_status, now - status_time)
+        if self.start_callback is None:
+            control.update(enabled=False, reason='启动服务尚未连接')
+        elif control['enabled'] and self.start_requested_at is not None and now - self.start_requested_at < 2.:
+            control.update(enabled=False, pending=True, reason='启动请求已发送，等待登记确认')
+        return control
+
+    def request_manual_start(self):
+        with self.control_lock:
+            with self.lock:
+                control = self._manual_start_status(self.clock())
+                callback = self.start_callback
+            if not control['enabled']:
+                return dict(accepted=False, message=control['reason'])
+            try:
+                callback()
+            except Exception:
+                return dict(accepted=False, message='启动请求发送失败，请检查ROS连接')
+            with self.lock:
+                self.start_requested_at = self.clock()
+            return dict(accepted=True, message='启动请求已发送，等待任务节点确认')
 
     def snapshot(self, source):
         with self.encode_lock:
@@ -110,6 +143,7 @@ class PreviewState:
             values = {name: dict(value=value, age_sec=max(0., now - stamp))
                       for name, (value, stamp) in self.values.items()}
             return dict(service='agv_web_preview', streams=streams, values=values, preview_fps=self.fps,
+                        manual_start=self._manual_start_status(now),
                         uptime_sec=round(now - self.started, 1),
                         processed_source=self._selected('processed', now))
 
@@ -123,8 +157,8 @@ def create_server(state, host='0.0.0.0', port=8080):
         def log_message(self, *args):
             pass
 
-        def _headers(self, content_type, length=None):
-            self.send_response(200)
+        def _headers(self, content_type, length=None, status=200):
+            self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Cache-Control', 'no-store, max-age=0')
             self.send_header('X-Content-Type-Options', 'nosniff')
@@ -169,6 +203,31 @@ def create_server(state, host='0.0.0.0', port=8080):
             except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                 pass  # 浏览器切换页面、暂停或断网。
 
+        def do_POST(self):
+            if urlsplit(self.path).path != '/api/manual_start':
+                self.send_error(404)
+                self.close_connection = True
+                return
+            origin = self.headers.get('Origin')
+            if origin and urlsplit(origin).netloc != self.headers.get('Host'):
+                self.send_error(403)
+                self.close_connection = True
+                return
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if (self.headers.get('Content-Type', '').split(';')[0].strip() != 'application/json'
+                        or not 0 < length <= 128 or json.loads(self.rfile.read(length)) != {}):
+                    raise ValueError('expected empty JSON object')
+            except (ValueError, TypeError, OSError):
+                self.send_error(400)
+                self.close_connection = True
+                return
+            result = state.request_manual_start()
+            body = json.dumps(result, ensure_ascii=False).encode('utf-8')
+            self._headers('application/json; charset=utf-8', len(body),
+                          status=202 if result['accepted'] else 409)
+            self.wfile.write(body)
+
         def setup(self):
             super().setup()
             self.connection.settimeout(5.)
@@ -189,6 +248,8 @@ def create_ros_node(state, raw_topic, processed_topic, qr_topic='/camera/qr_imag
     class WebPreviewNode(Node):
         def __init__(self):
             super().__init__('web_preview_node')
+            self.pub_manual_start = self.create_publisher(Bool, '/task/manual_start', 10)
+            state.start_callback = lambda: self.pub_manual_start.publish(Bool(data=True))
             bridge = ImageBridge()
             qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                              durability=DurabilityPolicy.VOLATILE)
@@ -212,6 +273,9 @@ def create_ros_node(state, raw_topic, processed_topic, qr_topic='/camera/qr_imag
                     state.push_value(key, value)
                 self.subscriptions_kept.append(
                     self.create_subscription(message_type, topic, receive_value, 10))
+            self.subscriptions_kept.append(self.create_subscription(
+                String, '/serial_bridge/start_status',
+                lambda msg: state.push_value('start_status', msg.data), screen_start_qos()))
 
     return WebPreviewNode()
 
@@ -238,7 +302,7 @@ def main():
         worker.start()
         node.get_logger().info('浏览器预览已启动: http://%s:%s (0.0.0.0 表示监听所有网卡；浏览器填写 NX IP)'
                                % (args.host, server.server_port))
-        node.get_logger().info('只读订阅 %s / %s / %s；预览上限 %g FPS' %
+        node.get_logger().info('图像订阅 %s / %s / %s；预览上限 %g FPS；手动启动发布/task/manual_start' %
                                (args.raw_topic, args.processed_topic, args.qr_topic, args.fps))
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

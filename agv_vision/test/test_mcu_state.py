@@ -74,6 +74,7 @@ class BridgeStatusTests(unittest.TestCase):
                                  pub_mcu_state=Mock(), pub_screen_start=Mock(), pub_status=Mock(),
                                  get_logger=lambda: Mock())
         self.n._publish_mcu_ready = lambda: SerialBridgeNode._publish_mcu_ready(self.n)
+        self.n._publish_start_status = lambda: SerialBridgeNode._publish_start_status(self.n)
 
     def state(self):
         return json.loads(self.n.pub_mcu_state.publish.call_args.args[0].data)

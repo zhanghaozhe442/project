@@ -239,6 +239,7 @@ class ScreenBridgeTests(unittest.TestCase):
         node = SimpleNamespace(stm32=p, startup_gate=McuStartupGate(enabled=False),
                                screen_start_gate=ScreenStartGate(), _heartbeat_instance='bridge',
                                pub_screen_start=Mock(), get_logger=lambda: Mock())
+        node._publish_start_status = lambda: SerialBridgeNode._publish_start_status(node)
         SerialBridgeNode.cmd_callback(node, SimpleNamespace(data='MOVE_ABS 1'))
         p._serial.write.assert_not_called()
         p.on_screen_start = lambda: SerialBridgeNode._on_screen_start(node)

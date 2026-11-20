@@ -134,7 +134,7 @@ class SerialCommandContractTests(unittest.TestCase):
                                                      module.serial.SerialException('end of test')]
                 protocol._rx_loop()
                 handler.assert_called_once_with()
-                rx_handler.assert_called_once_with(callback.removeprefix('on_'), bytes([opcode, 0xff, 0xff, opcode]))
+                rx_handler.assert_called_once_with(callback[len('on_'):], bytes([opcode, 0xff, 0xff, opcode]))
                 self.assertTrue(getattr(protocol, flag))
 
     def test_consumed_response_flag_is_not_republished_after_rx_callback(self):

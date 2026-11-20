@@ -30,8 +30,8 @@ class ManualKeyboardTests(unittest.TestCase):
         logger.info.side_effect = lambda text: ready.set() if '已连接 launch' in text else None
         listener = manager.KeyboardListener(on_key, logger)
         try:
-            with (patch.object(manager.sys, 'stdin', io.StringIO('')),
-                  patch.object(manager, 'open', return_value=stream, create=True) as open_tty):
+            with patch.object(manager.sys, 'stdin', io.StringIO('')), \
+                  patch.object(manager, 'open', return_value=stream, create=True) as open_tty:
                 listener.start()
                 self.assertTrue(ready.wait(2), '后台线程没有连接控制终端')
                 os.write(master, b'\n')

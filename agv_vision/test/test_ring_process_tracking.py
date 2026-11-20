@@ -63,9 +63,9 @@ class RingProcessTrackingTests(unittest.TestCase):
 
     def test_integrated_constructor_selects_numbered_tracker_without_opening_camera(self):
         args = process.parse_args([])
-        with (patch.object(process, 'YoloDetector'),
-              patch.object(process, 'open_camera', side_effect=AssertionError('不能打开独立相机')),
-              contextlib.redirect_stdout(io.StringIO())):
+        with patch.object(process, 'YoloDetector'), \
+              patch.object(process, 'open_camera', side_effect=AssertionError('不能打开独立相机')), \
+              contextlib.redirect_stdout(io.StringIO()):
             flow = process.RingPlaceGrabTest(args, protocol=self.flow.stm32)
         self.assertIsInstance(flow.slot_tracker, process.NumberedRingTracker)
         self.assertIsInstance(flow.digit_reader, process.RingDigitReader)

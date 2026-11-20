@@ -1,11 +1,11 @@
-"""浏览器预览的实际 HTTP/MJPEG、断流回退和只读接口验证。"""
+"""浏览器预览HTTP/MJPEG、断流回退和固定手动启动接口验证。"""
 import http.client
 import json
 from pathlib import Path
 import sys
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -18,6 +18,8 @@ class PreviewStateTests(unittest.TestCase):
     def setUp(self):
         self.now = 10.
         self.state = PreviewState(clock=lambda: self.now)
+        self.state.push_value('start_status', json.dumps(dict(
+            connected=False, can_request=True, pending=False, released=False, started=False, error=None)))
         self.frame = np.full((480, 640, 3), 180, dtype=np.uint8)
 
     def test_no_image_returns_valid_waiting_jpeg(self):
@@ -88,8 +90,42 @@ class PreviewStateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PreviewState(fps=fps)
 
+    def test_manual_start_needs_fresh_task_and_bridge_but_not_serial_device(self):
+        callback = self.state.start_callback = Mock()
+        self.assertFalse(self.state.request_manual_start()['accepted'])
+        self.state.push_value('task', 'wait_screen_start: waiting START')
+        self.state.push_value('serial', 'connected')
+        self.assertTrue(self.state.request_manual_start()['accepted'])
+        self.assertFalse(self.state.request_manual_start()['accepted'])
+        callback.assert_called_once_with()
+        self.now += 3.1
+        self.assertFalse(self.state.request_manual_start()['accepted'])
+        for task in ('goto_qr', 'b1_process', 'all_done', 'screen_start_error'):
+            self.state.push_value('task', task)
+            self.state.push_value('serial', 'connected')
+            self.assertFalse(self.state.request_manual_start()['accepted'])
+        self.state.push_value('task', 'wait_screen_start')
+        self.state.push_value('serial', 'disconnected')
+        self.state.push_value('start_status', json.dumps(dict(
+            connected=False, can_request=True, pending=False, released=False, started=False, error=None)))
+        self.assertTrue(self.state.request_manual_start()['accepted'])
+        self.assertEqual(callback.call_count, 2)
+
+    def test_failed_publish_can_retry_and_does_not_claim_start_success(self):
+        self.state.push_value('task', 'wait_screen_start')
+        self.state.push_value('serial', 'connected')
+        self.state.start_callback = Mock(side_effect=RuntimeError('ROS stopped'))
+        self.assertFalse(self.state.request_manual_start()['accepted'])
+        self.state.start_callback = Mock()
+        self.assertTrue(self.state.request_manual_start()['accepted'])
+
 
 class PreviewHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.state.push_value('start_status', json.dumps(dict(
+            connected=False, can_request=True, pending=False, released=False, started=False, error=None)))
+        self.state.start_requested_at = None
+
     @classmethod
     def setUpClass(cls):
         cls.state = PreviewState()
@@ -159,17 +195,75 @@ class PreviewHTTPTests(unittest.TestCase):
         self.assertEqual(response.status, 400)
         response.read()
 
-    def test_no_control_endpoint_or_post_method(self):
+    def test_no_other_control_endpoint_or_get_mutation(self):
         connection = self.connection()
         connection.request('POST', '/task/manual_arrive', body='true')
         response = connection.getresponse()
-        self.assertEqual(response.status, 501)
+        self.assertEqual(response.status, 404)
         response.read()
         other = self.connection()
         other.request('GET', '/task/manual_arrive')
         response = other.getresponse()
         self.assertEqual(response.status, 404)
         response.read()
+        other.request('GET', '/api/manual_start')
+        response = other.getresponse()
+        self.assertEqual(response.status, 404)
+        response.read()
+
+    def test_manual_start_post_sends_one_fixed_request_without_image_requirement(self):
+        self.state.push_value('task', 'wait_screen_start: waiting START')
+        self.state.push_value('serial', 'connected')
+        self.state.start_requested_at = None
+        callback = Mock()
+        with patch.object(self.state, 'start_callback', callback):
+            for expected in (202, 409):
+                connection = self.connection()
+                connection.request('POST', '/api/manual_start', body='{}',
+                                   headers={'Content-Type': 'application/json'})
+                response = connection.getresponse()
+                self.assertEqual(response.status, expected)
+                result = json.loads(response.read())
+                self.assertEqual(result['accepted'], expected == 202)
+        callback.assert_called_once_with()
+
+    def test_manual_start_rejects_foreign_origin_and_arbitrary_commands(self):
+        self.state.push_value('task', 'wait_screen_start')
+        self.state.push_value('serial', 'connected')
+        self.state.start_requested_at = None
+        callback = Mock()
+        with patch.object(self.state, 'start_callback', callback):
+            for body, headers, expected in (
+                    ('{}', {'Content-Type': 'application/json', 'Origin': 'http://example.invalid'}, 403),
+                    ('true', {'Content-Type': 'text/plain'}, 400),
+                    ('{"cmd":"MOVE_ABS 2"}', {'Content-Type': 'application/json'}, 400)):
+                connection = self.connection()
+                connection.request('POST', '/api/manual_start', body=body, headers=headers)
+                response = connection.getresponse()
+                self.assertEqual(response.status, expected)
+                response.read()
+        callback.assert_not_called()
+
+    def test_unplugged_request_is_accepted_then_shown_as_registered(self):
+        self.state.push_value('task', 'wait_screen_start')
+        self.state.push_value('serial', 'disconnected')
+        callback = Mock()
+        with patch.object(self.state, 'start_callback', callback):
+            connection = self.connection()
+            connection.request('POST', '/api/manual_start', body='{}',
+                               headers={'Content-Type': 'application/json'})
+            response = connection.getresponse()
+            self.assertEqual(response.status, 202)
+            response.read()
+            callback.assert_called_once()
+            self.state.push_value('start_status', json.dumps(dict(
+                connected=False, can_request=False, pending=True, released=False, started=False, error=None)))
+            connection.request('GET', '/api/status')
+            response = connection.getresponse()
+            control = json.loads(response.read())['manual_start']
+            self.assertFalse(control['enabled'])
+            self.assertTrue(control['pending'])
+            self.assertIn('等待串口连接', control['reason'])
 
     def test_qr_snapshot_does_not_return_main_camera_frame(self):
         self.state.push_frame('qr', np.zeros((240, 320, 3), np.uint8))

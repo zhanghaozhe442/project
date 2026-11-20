@@ -9,6 +9,7 @@
 """
 
 import argparse
+import json
 import sys
 import threading
 import time
@@ -40,6 +41,7 @@ except ImportError as error:
         '或 pip install PyQt5') from error
 
 import manual_preset_cmds as core
+from agv_vision.screen_start import manual_start_control, screen_start_qos
 
 
 GROUPS = [
@@ -48,7 +50,7 @@ GROUPS = [
     ('视觉数据流', ['rawdata', 'circle']),
     ('系统与串口', ['pos_cali', 'pos_cali_stop', 'clear_gyro',
                     'led_on', 'led_off', 'qrcode', 'connect', 'disconnect']),
-    ('任务推进（非串口）', ['arrive', 'next']),
+    ('任务启动与推进（非串口）', ['manual_start', 'arrive', 'next']),
 ]
 
 
@@ -66,12 +68,15 @@ class RosBridge:
         self.sender = core.Sender(self.node, presets)
         self._lock = threading.Lock()
         self._state = {'serial': 'unknown', 'task': 'idle',
-                       'car_reached': '-', 'crane_done': '-'}
+                       'car_reached': '-', 'crane_done': '-', 'start_status': None}
+        self._received = {}
 
         self.node.create_subscription(
             String, '/serial_bridge/status', self._on_serial, 10)
         self.node.create_subscription(
             String, '/task/status', self._on_task, 10)
+        self.node.create_subscription(
+            String, '/serial_bridge/start_status', self._on_start_status, screen_start_qos())
         self.node.create_subscription(
             Bool, '/serial_bridge/car_reached', self._on_car_reached, 10)
         self.node.create_subscription(
@@ -83,10 +88,14 @@ class RosBridge:
     def _set(self, key, value):
         with self._lock:
             self._state[key] = value
+            self._received[key] = time.monotonic()
 
     def snapshot(self):
         with self._lock:
-            return dict(self._state)
+            status = dict(self._state)
+            for key in ('task', 'serial', 'start_status'):
+                status[key + '_age_sec'] = time.monotonic() - self._received.get(key, float('-inf'))
+            return status
 
     def subscriber_counts(self):
         try:
@@ -101,6 +110,14 @@ class RosBridge:
 
     def _on_task(self, msg):
         self._set('task', msg.data)
+
+    def _on_start_status(self, msg):
+        try:
+            status = json.loads(msg.data)
+            if isinstance(status, dict):
+                self._set('start_status', status)
+        except (ValueError, TypeError):
+            pass
 
     def _on_car_reached(self, msg):
         if msg.data:
@@ -148,6 +165,7 @@ class PresetPanel(QtWidgets.QMainWindow):
         self.presets = {preset.key: preset for preset in presets}
         self._send_lock = threading.Lock()
         self._closed = False
+        self._manual_start_sent_at = float('-inf')
 
         self.setWindowTitle('AGV 手动预设指令码面板')
         self.resize(1180, 780)
@@ -222,9 +240,11 @@ class PresetPanel(QtWidgets.QMainWindow):
         self.task_label = QtWidgets.QLabel('任务状态: idle')
         self.subscriber_label = QtWidgets.QLabel('订阅者: -')
         self.signal_label = QtWidgets.QLabel('到位信号: 未收到')
+        self.start_hint_label = QtWidgets.QLabel('启动：等待任务与串口桥节点状态')
         for column, label in enumerate((self.serial_label, self.task_label,
                                         self.subscriber_label, self.signal_label)):
             layout.addWidget(label, 0, column)
+        layout.addWidget(self.start_hint_label, 1, 0, 1, 4)
         return box
 
     def _build_buttons(self):
@@ -240,6 +260,8 @@ class PresetPanel(QtWidgets.QMainWindow):
                     continue
                 text = f'{preset.key}  {preset.label}'
                 button = QtWidgets.QPushButton(text)
+                if key == 'manual_start':
+                    self.manual_start_button = button
                 tooltip = preset.wire
                 if preset.frame:
                     tooltip += '\n' + preset.frame
@@ -253,6 +275,13 @@ class PresetPanel(QtWidgets.QMainWindow):
 
     def _send_preset(self, preset):
         times = self.repeat_spin.value() or None
+        if preset.key == 'manual_start':
+            if self._send_lock.locked():
+                self._append_log('[提示] 上一条指令仍在发送，请稍候。')
+                return
+            times = 1
+            self._manual_start_sent_at = time.monotonic()
+            self.manual_start_button.setEnabled(False)
         self._start_send(lambda: self.bridge.send(
             preset, times, self.interval_spin.value(), self.wait_spin.value()),
             f'>>> {preset.label}')
@@ -293,7 +322,15 @@ class PresetPanel(QtWidgets.QMainWindow):
         except Exception as error:
             self.subscriber_label.setText(f'状态读取失败: {error}')
             return
-        connected = state['serial'] == 'connected'
+        connected = state['serial'] == 'connected' and state.get('serial_age_sec', float('inf')) < 3.
+        control = manual_start_control(state['task'], state.get('task_age_sec'),
+                                       state.get('start_status'), state.get('start_status_age_sec'))
+        if control['enabled'] and time.monotonic() - self._manual_start_sent_at < 2.:
+            control.update(enabled=False, pending=True, reason='启动请求已发送，等待登记确认')
+        self.manual_start_button.setEnabled(control['enabled'])
+        self.manual_start_button.setText('启动已登记' if control['pending'] else 'manual_start  手动启动本轮任务')
+        self.manual_start_button.setToolTip(control['reason'])
+        self.start_hint_label.setText('启动：' + control['reason'])
         color = '#1a7f37' if connected else '#b42318'
         self.serial_label.setText(
             f'串口桥: <span style="color:{color}">{state["serial"]}</span>')

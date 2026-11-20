@@ -62,11 +62,12 @@ def model_input(ring):
 
 
 class LightRingDigitReader:
-    def __init__(self, model_dir, min_confidence=None):
+    def __init__(self, model_dir, min_confidence=None, max_models=1):
         self.model_dir = Path(model_dir)
         self.sessions = None
         self.manifest = None
         self.requested_threshold = min_confidence
+        self.max_models = None if max_models is None else max(1, int(max_models))
 
     def load(self):
         if self.sessions is not None:
@@ -81,15 +82,16 @@ class LightRingDigitReader:
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
+        models = manifest['models'][:self.max_models] if self.max_models else manifest['models']
         sessions = []
-        for item in manifest['models']:
+        for item in models:
             path = self.model_dir/item['file']
             if hashlib.sha256(path.read_bytes()).hexdigest() != item['sha256']:
                 raise RuntimeError('数字模型SHA256不符: '+str(path))
             sessions.append(ort.InferenceSession(str(path), sess_options=options,
                                                  providers=['CPUExecutionProvider']))
-        if len(sessions) < 2:
-            raise RuntimeError('高精度模式需要至少两个独立训练模型')
+        if not sessions:
+            raise RuntimeError('数字模型清单为空')
         self.manifest, self.sessions = manifest, sessions
 
     def predict_normalized(self, images):

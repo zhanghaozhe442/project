@@ -51,11 +51,12 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Bool, String
 from agv_vision.ring_shift_protocol import RingShiftBridgeMixin
-from agv_vision.ring_shift_controller import gate_visual, SEARCH_ARGUMENTS
+from agv_vision.ring_shift_controller import gate_visual, SEARCH_ARGUMENTS, SHIFT_DEFAULTS
+from agv_vision.runtime_config import get_section
 from agv_vision.image_bridge import ImageBridge
 
 from agv_vision.mcu_heartbeat import HeartbeatTaskMixin, HEARTBEAT_DEFAULTS
-from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos
+from agv_vision.screen_start import SCREEN_START_DEFAULTS, screen_start_qos, manual_start_control
 from agv_vision.qr_detector import QRDetector
 from agv_vision.material_detector import COLOR_NAMES
 
@@ -373,41 +374,27 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
 
     def __init__(self):
         super().__init__('task_manager_node_manual')
+        task_cfg = get_section('task')
+        ring_vision_cfg = get_section('ring_vision')
         defaults = {
             'tested_scripts_dir': '',
-            'tested_action_timeout_sec': 0.0,
-            'tested_stack_roi': [0, 0, 640, 480],
-            # 手动模式下默认不超时 (0.0)，无限等待操作员手动推车到位并按键
-            'nav_timeout_sec': 0.0,
-            'qr_search_step_mm': 50,
-            'qr_search_max': 10,
-            # 是否在二维码区启用真实扫码；false 时沿用固定 task_code
+            'tested_action_timeout_sec': task_cfg['tested_action_timeout_sec'],
+            'tested_stack_roi': list(task_cfg['tested_stack_roi']),
+            'nav_timeout_sec': task_cfg['nav_timeout_sec'],
+            'qr_search_step_mm': task_cfg['qr_search_step_mm'],
+            'qr_search_max': task_cfg['qr_search_max'],
             'enable_qr_scan': True,
-            'qr_scan_timeout_sec': 6.0,
-            'qr_min_consecutive': 2,
+            'qr_scan_timeout_sec': task_cfg['qr_scan_timeout_sec'],
+            'qr_min_consecutive': task_cfg['qr_min_consecutive'],
             'qr_use_main_camera': True,
-            # enable_qr_scan=false 或 fallback 时使用的固定任务码
-            'task_code': '412+321+214+312',
-            # 调试时保留原任务的导航发送逻辑，按键只补充到位反馈。
+            'task_code': task_cfg['task_code'],
             'send_nav_cmd': True,
-            # 机械臂等动作是否强依赖串口桥
             'require_serial_bridge': True,
-            # 是否在启动时直接跳过二维码区阶段
             'skip_qr_wait': False,
-            # 当前作业脚本的检测画面；无桌面环境时仍发布 ROS 图像。
             'show_debug': True,
-            'ring_digit_backend': 'cnn',
-            'ring_digit_model_dir': '',
-            'ring_confirm_readings': 3,
-            'ring_change_readings': 5,
-            'ring_cache_sec': 3.0,
-            'ring_digit_interval_sec': 0.1,
-            'process_3_to_1_dy_mm': 0.0,
-            'storage_3_to_1_dx_mm': 0.0,
-            'shift_ratio': 0.7,
-            'shift_time_ds': 0,
-            'shift_equal_spacing_confirmed': False,
         }
+        defaults.update(ring_vision_cfg)
+        defaults.update(SHIFT_DEFAULTS)
         defaults.update(HEARTBEAT_DEFAULTS)
         defaults.update(SCREEN_START_DEFAULTS)
         for name, default in defaults.items():
@@ -415,7 +402,8 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
 
         self._init_mcu_heartbeat()
         self.modules = load_tested_modules(self.get_parameter('tested_scripts_dir').value)
-        self.declare_parameter('tested_model_path', str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx'))
+        self.declare_parameter('tested_model_path', os.environ.get('AGV_YOLO_MODEL') or
+                               str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx'))
         self.nav_timeout = float(self.get_parameter('nav_timeout_sec').value)
         self.qr_search_step = self.get_parameter('qr_search_step_mm').value
         self.qr_search_max = self.get_parameter('qr_search_max').value
@@ -504,9 +492,12 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         self.sub_mcu_heartbeat = self.create_subscription(String, '/serial_bridge/mcu_heartbeat', self._mcu_heartbeat_callback, 10)
         self.sub_screen_start = self.create_subscription(
             String, '/serial_bridge/screen_start', self._screen_start_callback, screen_start_qos())
+        self.sub_start_status = self.create_subscription(
+            String, '/serial_bridge/start_status', self._start_status_callback, screen_start_qos())
 
         # 手动到位专用 ROS 话题订阅
         self.sub_manual_arrive = self.create_subscription(Bool, '/task/manual_arrive', self._manual_arrive_topic_callback, 10)
+        self.pub_manual_start = self.create_publisher(Bool, '/task/manual_start', 10)
         self.sub_task_cmd = self.create_subscription(String, '/task/cmd', self._task_cmd_callback, 10)
 
         # 启动按键监听后台线程
@@ -597,6 +588,23 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         """ROS /task/manual_arrive 话题触发"""
         if msg.data:
             self.trigger_manual_arrive(source="ROS话题 /task/manual_arrive")
+
+    def _manual_start_available(self):
+        gate = getattr(self, 'screen_start_gate', None)
+        control = manual_start_control(self.state, 0., getattr(self, '_start_request_status', None),
+                                       time.monotonic() - getattr(self, '_start_status_received_at', float('-inf')))
+        return bool(gate is not None and gate.enabled and not gate.started and not gate.received
+                    and gate.error is None and self.state == 'wait_screen_start'
+                    and control['enabled']
+                    and time.monotonic() - getattr(self, '_manual_start_sent_at', float('-inf')) >= 2.)
+
+    def trigger_manual_start(self):
+        if not self._manual_start_available():
+            return False
+        self.pub_manual_start.publish(Bool(data=True))
+        self._manual_start_sent_at = time.monotonic()
+        self.get_logger().info('已登记手动启动，等待串口连接及串口桥放行')
+        return True
 
     def _task_cmd_callback(self, msg):
         """ROS /task/cmd 话题字符串触发"""
@@ -1292,7 +1300,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         display = cv2.copyMakeBorder(display, 0, 130, 0, 0, cv2.BORDER_CONSTANT)
         progress = self._turntable_progress()
         lines = [f'STATE: {self.state} | SERIAL: {serial} | {progress}'.rstrip(' |'),
-                 f'CAMERA: {camera} | Click CONFIRM ARRIVAL or Enter / Space',
+                 f'CAMERA: {camera} | START TASK / CONFIRM ARRIVAL',
                  getattr(self, '_status_text', '')]
         for i, line in enumerate(lines):
             text_width = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.43, 1)[0][0]
@@ -1316,6 +1324,18 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
         cv2.rectangle(display, (x1, y1), (x2, y2), color, -1)
         cv2.putText(display, label, (x1 + 8, y2 - 10), cv2.FONT_HERSHEY_SIMPLEX,
                     0.43, (255, 255, 255), 1)
+        self._preview_start_rect = (250, y1, min(430, display.shape[1] - 8), y2)
+        sx1, sy1, sx2, sy2 = self._preview_start_rect
+        start_enabled = self._manual_start_available()
+        gate = getattr(self, 'screen_start_gate', None)
+        start_label = ('TASK STARTED' if gate is not None and gate.started else
+                       'WAIT SERIAL' if getattr(self, '_start_request_status', {}).get('pending') else
+                       'START REQUESTED' if self.state == 'wait_screen_start' and
+                       time.monotonic() - getattr(self, '_manual_start_sent_at', float('-inf')) < 2.
+                       else 'START TASK')
+        cv2.rectangle(display, (sx1, sy1), (sx2, sy2), (150, 85, 0) if start_enabled else (70, 70, 70), -1)
+        cv2.putText(display, start_label, (sx1 + 8, sy2 - 10), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.43, (255, 255, 255), 1)
         self._publish_image(display)
         if not getattr(self, 'show_debug', False):
             return
@@ -1333,6 +1353,12 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             self.get_logger().warn(f'画面窗口不可用，继续发布 ROS 图像: {error}')
 
     def _on_preview_mouse(self, event, x, y, flags, param):
+        start_rect = getattr(self, '_preview_start_rect', None)
+        if event == cv2.EVENT_LBUTTONDOWN and start_rect is not None:
+            x1, y1, x2, y2 = start_rect
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                self.trigger_manual_start()
+                return
         rect = getattr(self, '_preview_button_rect', None)
         if (event != cv2.EVENT_LBUTTONDOWN or rect is None or self.flow is not None
                 or self.state not in NAV_STATE_PROMPTS or self._manual_arrive_requested):

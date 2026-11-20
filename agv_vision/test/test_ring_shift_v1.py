@@ -137,6 +137,37 @@ class ControllerTests(unittest.TestCase):
         self.c.full_displacement_mm=-1000; self.start()
         self.assertEqual(self.c.state,'ERROR'); self.p._serial.write.assert_not_called()
 
+    def test_debounce_requires_consecutive_missing_frames_and_time(self):
+        c=RingShiftController(zone=4,full_displacement_mm=-300,ratio=.7,equal_spacing=True,
+                              missing_frames=5,missing_sec=1.0)
+        c.record_completion(2)
+        # 刚切到3号环：未满5帧/1秒，不发0x23，也不阻塞视觉。
+        for i in range(4):
+            self.assertFalse(c.update(3,{},self.p,now=i*.1))
+        self.p._serial.write.assert_not_called()
+        # 中途出现一次即清零计数（环号刚确认）。
+        self.assertFalse(c.update(3,{3:(0,0)},self.p,now=.5))
+        for i in range(5):
+            self.assertFalse(c.update(3,{},self.p,now=.6+i*.1))
+        self.p._serial.write.assert_not_called()  # 满5帧但只缺0.4秒
+        # 连续缺失满5帧且满1秒，才发0x23。
+        self.assertTrue(c.update(3,{},self.p,now=1.7))
+        self.assertEqual(bytes(self.p._serial.write.call_args.args[0])[1],0x23)
+
+    def test_from_args_enables_default_debounce(self):
+        args=SimpleNamespace(storage_3_to_1_dx_mm=-300.,shift_ratio=.7,shift_time_ds=0,
+                             shift_equal_spacing_confirmed=True)
+        c=RingShiftController.from_args(args,zone=4)
+        self.assertEqual((c.missing_frames,c.missing_sec,c.speed_mm_s),(10,1.0,150.0))
+
+    def test_speed_150_converts_distance_to_time_ds(self):
+        c=RingShiftController(zone=4,full_displacement_mm=-300,ratio=.7,equal_spacing=True,speed_mm_s=150.0)
+        c.record_completion(2)
+        c.update(3,{},self.p,now=0.)
+        wire=bytes(self.p._serial.write.call_args.args[0])
+        # 2->3 半距: -300 * 0.7 * (-0.5) = +105mm @ 150mm/s -> 0.7s -> time_ds=7
+        self.assertEqual(struct.unpack('<hhBB',wire[2:8]),(105,0,7,1))
+
     def test_no_ack_retries_same_request_only_then_latches_error(self):
         self.start()
         for now in (.51,1.02,1.53,50.): self.c.update(1,{},self.p,now=now)
@@ -215,7 +246,9 @@ class IntegrationTests(unittest.TestCase):
         import test_ring_place as storage
         p=protocol()
         args=storage.parse_args(['--colors','4','1','2','--positions','3','1','2',
-                                 '--slot-colors','4','1','2','--storage-3-to-1-dx-mm','400'])
+                                 '--slot-colors','4','1','2','--storage-3-to-1-dx-mm','400',
+                                 '--shift-missing-frames','0','--shift-missing-sec','0',
+                                 '--shift-speed-mm-s','0'])
         with patch.object(storage,'open_camera',side_effect=AssertionError):
             flow=storage.RingPlaceTest(args,protocol=p)
         try:
@@ -244,7 +277,8 @@ class IntegrationTests(unittest.TestCase):
         args=stack.parse_args(['--first-round-colors','4','1','2','--slot-colors','4','1','2',
                                '--first-round-positions','3','1','2',
                                '--storage-3-to-1-dx-mm','400',
-                               '--shift-equal-spacing-confirmed'],integrated=True)
+                               '--shift-equal-spacing-confirmed',
+                               '--shift-missing-frames','0','--shift-missing-sec','0'],integrated=True)
         args.ring_color_map={4:3,1:1,2:2}
         flow=stack.StackPlaceFlow(args,p,emit=lambda message:None)
         self.assertEqual((flow.target_ring,flow.color,flow.slot),(1,1,2))

@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 SERIAL_TOPIC = '/serial_bridge/cmd'
 ARRIVE_TOPIC = '/task/manual_arrive'
 TASK_CMD_TOPIC = '/task/cmd'
+MANUAL_START_TOPIC = '/task/manual_start'
 
 
 @dataclass
@@ -132,6 +133,8 @@ def build_presets():
                msg_type='Bool', value=True),
         Preset('next', '推进状态机下一步', topic=TASK_CMD_TOPIC,
                msg_type='String', value='next'),
+        Preset('manual_start', '手动启动本轮任务', topic=MANUAL_START_TOPIC,
+               msg_type='Bool', value=True),
     ]
     for number, preset in enumerate(presets, 1):
         preset.number = number
@@ -174,8 +177,11 @@ class Sender:
         self.string_pub = node.create_publisher(String, SERIAL_TOPIC, 10)
         self.cmd_pub = node.create_publisher(String, TASK_CMD_TOPIC, 10)
         self.arrive_pub = node.create_publisher(Bool, ARRIVE_TOPIC, 10)
+        self.manual_start_pub = node.create_publisher(Bool, MANUAL_START_TOPIC, 10)
 
     def _publisher(self, topic):
+        if topic == MANUAL_START_TOPIC:
+            return self.manual_start_pub
         if topic == ARRIVE_TOPIC:
             return self.arrive_pub
         if topic == TASK_CMD_TOPIC:
@@ -196,7 +202,7 @@ class Sender:
 
     def _message(self, preset):
         from std_msgs.msg import Bool, String
-        if preset.topic == ARRIVE_TOPIC:
+        if preset.topic in (ARRIVE_TOPIC, MANUAL_START_TOPIC):
             return Bool(data=bool(preset.value))
         if preset.topic == TASK_CMD_TOPIC:
             return String(data=str(preset.value))

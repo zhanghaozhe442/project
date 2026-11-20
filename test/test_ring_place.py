@@ -129,6 +129,8 @@ def parse_args(argv):
                    help='圆环最大半径px (默认: 320=90, 640=180)')
     p.add_argument('--min-dist', type=int, default=None,
                    help='环间最小距离px (默认: 320=16, 640=30)')
+    p.add_argument('--hough-scale', type=float, default=0.5,
+                   help='Hough 圆检测降采样比例 (0.25~1.0, 默认 0.5 提速)')
     p.add_argument('--ring-digit-backend', choices=('cnn', 'ocr'), default='cnn',
                    help='环号识别后端: cnn=轻量模型(默认v5), ocr=通用OCR')
     p.add_argument('--ring-digit-model-dir', default='',
@@ -341,17 +343,20 @@ class RingPlaceTest:
             dist_coeffs=k['dist'], ring_diameter_mm=50.0,
         )
 
+        hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
         self.detector = RingDetector({
             'center_x': self.width // 2,
             'center_y': self.height // 2,
             'min_radius': args.min_radius,
             'max_radius': args.max_radius,
             'hough_param1': 100.0,
-            'hough_param2': 0.85,
+            'hough_param2': 0.80 if hough_scale < 1.0 else 0.85,
             'min_dist': args.min_dist,
+            'hough_scale': hough_scale,
+            'min_group_circles': 2 if hough_scale < 1.0 else 3,
             'stability_frames': 8,
             'stability_threshold': 5.0,
-            'color_detect': True,
+            'color_detect': False,
         })
         self.detector.set_center(self.width // 2, self.height // 2)
 

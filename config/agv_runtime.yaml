@@ -1,0 +1,36 @@
+# AGV 视觉系统统一运行参数配置（唯一真源）
+# 修改此文件后，launch、task_manager 与独立测试脚本都会自动同步生效。
+
+ring_shift:
+  process_3_to_1_dy_mm: -300.0            # 实测粗加工 3→1 场地 Y 位移 (mm)，0 表示未配置
+  storage_3_to_1_dx_mm: -300.0            # 实测暂存 3→1 场地 X 位移 (mm)，0 表示未配置
+  shift_ratio: 0.7                        # 环间粗移比例 (0~1，不含0)
+  shift_time_ds: 0                        # 3↔1 期望时长 (0.1s/单位)；0 表示按 shift_speed_mm_s 计算
+  shift_speed_mm_s: 150.0                 # 0x23 粗移期望速度 (mm/s)，shift_time_ds=0 时自动换算
+  shift_equal_spacing_confirmed: true     # 已实测确认三环等距，允许相邻工位按半距粗移
+  shift_missing_frames: 10                # 目标环连续缺失帧数达到该值才允许发 0x23 (消抖)
+  shift_missing_sec: 1.0                  # 目标环连续缺失时长达到该秒数才允许发 0x23 (缓冲)
+
+ring_vision:
+  ring_digit_backend: "cnn"               # 环号识别后端: cnn / ocr
+  ring_digit_model_dir: ""                # 留空使用所选后端默认模型
+  ring_confirm_readings: 3                # 首次确认环号所需独立识别次数
+  ring_change_readings: 5                 # 已确认环号改号所需证据数
+  ring_cache_sec: 3.0                     # 无同号有效证据后的身份缓存秒数
+  ring_digit_interval_sec: 0.1            # 后台环内 ROI 识别采样间隔秒数
+
+startup_gate:
+  require_screen_start: true              # 等待屏幕启动回包 45 FF FF 45 后放行完整流程
+  require_mcu_heartbeat: false            # 可选：额外以 0x25 心跳限制任务
+  mcu_heartbeat_timeout_sec: 2.0          # MCU 周期状态有效时限 (秒)
+  mcu_ready_confirm_count: 3              # 连续独立 READY 心跳确认次数
+
+task:
+  task_code: "412+321+214+312"            # 默认/备用任务码
+  tested_stack_roi: [0, 0, 640, 480]      # 码垛检测 ROI [x, y, w, h]
+  tested_action_timeout_sec: 0.0          # 作业超时 (秒，0=不超时)
+  nav_timeout_sec: 0.0                    # 手动导航超时 (秒，0=不超时)
+  qr_scan_timeout_sec: 6.0                # 扫码超时 (秒)
+  qr_min_consecutive: 2                   # 扫码连续确认帧数
+  qr_search_step_mm: 50                   # 扫码搜索微调步长 (mm)
+  qr_search_max: 10                       # 扫码搜索最大次数

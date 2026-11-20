@@ -74,6 +74,8 @@ def parse_args(argv=None, *, integrated=False):
     p.add_argument('--web-port', type=int, default=8080,
                    help='浏览器端口, 0=关闭 (默认 8080)')
     p.add_argument('--duration', type=float, default=0.0, help='运行秒数；0不限')
+    p.add_argument('--hough-scale', type=float, default=0.5,
+                   help='Hough 圆检测降采样比例 (0.25~1.0, 默认 0.5 提速)')
     ros = p.add_mutually_exclusive_group()
     ros.add_argument('--ros', action='store_true', help='启用ROS2串口日志；ROS环境下自动启用')
     ros.add_argument('--no-ros', action='store_true', help='禁用ROS2串口日志')
@@ -445,12 +447,16 @@ class StackPlaceTask(StackPlaceFlow):
             center_x=self.converter.cx, center_y=self.converter.cy,
             roi=args.roi, min_area=args.min_area)
         scale = self.width / 640.0
+        hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
         self.ring_detector = RingDetector({
             'center_x': self.width // 2, 'center_y': self.height // 2,
             'min_radius': max(6, int(20 * scale)), 'max_radius': int(180 * scale),
             'min_dist': max(8, int(30 * scale)), 'hough_param1': 100.0,
-            'hough_param2': 0.85, 'stability_frames': 8,
-            'stability_threshold': 5.0, 'color_detect': True})
+            'hough_param2': 0.80 if hough_scale < 1.0 else 0.85,
+            'hough_scale': hough_scale,
+            'min_group_circles': 2 if hough_scale < 1.0 else 3,
+            'stability_frames': 8,
+            'stability_threshold': 5.0, 'color_detect': False})
 
     def step_frame(self, frame):
         if self.phase in ('ALIGN', 'WAIT_DONE'):
@@ -507,14 +513,18 @@ def run(args):
                                     center_x=converter.cx, center_y=converter.cy,
                                     roi=args.roi, min_area=args.min_area)
             scale = width / 640.0
+            hough_scale = max(0.25, min(1.0, float(getattr(args, 'hough_scale', 0.5))))
             ring_detector = RingDetector({
                 'center_x': width // 2, 'center_y': height // 2,
                 'min_radius': max(6, int(20 * scale)),
                 'max_radius': int(180 * scale),
                 'min_dist': max(8, int(30 * scale)),
-                'hough_param1': 100.0, 'hough_param2': 0.85,
+                'hough_param1': 100.0,
+                'hough_param2': 0.80 if hough_scale < 1.0 else 0.85,
+                'hough_scale': hough_scale,
+                'min_group_circles': 2 if hough_scale < 1.0 else 3,
                 'stability_frames': 8, 'stability_threshold': 5.0,
-                'color_detect': True,
+                'color_detect': False,
             })
             if args.dry_run:
                 protocol = DryRunProtocol()

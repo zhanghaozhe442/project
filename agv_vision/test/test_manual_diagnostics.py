@@ -166,11 +166,11 @@ class ManualDiagnosticsTests(fixtures.TaskManagerManualTest):
         n = self.node
         n.state = manager.STATE_GOTO_MATERIAL
         n.show_debug = True
-        with (patch.object(manager.cv2, 'namedWindow'),
-              patch.object(manager.cv2, 'setMouseCallback'),
-              patch.object(manager.cv2, 'imshow') as show,
-              patch.object(manager.cv2, 'waitKey', return_value=13),
-              contextlib.redirect_stdout(io.StringIO())):
+        with patch.object(manager.cv2, 'namedWindow'), \
+              patch.object(manager.cv2, 'setMouseCallback'), \
+              patch.object(manager.cv2, 'imshow') as show, \
+              patch.object(manager.cv2, 'waitKey', return_value=13), \
+              contextlib.redirect_stdout(io.StringIO()):
             n._refresh_preview()
         show.assert_called_once()
         self.assertTrue(n._manual_arrive_requested)

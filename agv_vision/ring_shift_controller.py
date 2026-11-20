@@ -4,30 +4,45 @@ import math
 import time
 
 from agv_vision.ring_shift_protocol import WAIT_TAIL, RUNNING, DONE, REJECTED, FAILED, CANCELLED, STATE_NAMES
+from agv_vision.runtime_config import get_section
 
 
-SHIFT_DEFAULTS = dict(process_3_to_1_dy_mm=0.0, storage_3_to_1_dx_mm=0.0,
-                      shift_ratio=0.7, shift_time_ds=0, shift_equal_spacing_confirmed=False)
+SHIFT_DEFAULTS = get_section('ring_shift')
 SEARCH_ARGUMENTS = tuple(SHIFT_DEFAULTS)
 
 
 def add_arguments(parser):
-    parser.add_argument('--process-3-to-1-dy-mm', type=float, default=0., help='实测粗加工3→1的场地Y位移；0=未配置')
-    parser.add_argument('--storage-3-to-1-dx-mm', type=float, default=0., help='实测暂存3→1的场地X位移；0=未配置')
-    parser.add_argument('--shift-ratio', type=float, default=.7)
-    parser.add_argument('--shift-time-ds', type=int, default=0, help='3↔1粗移期望时长，0=使用固件默认速度')
-    parser.add_argument('--shift-equal-spacing-confirmed', action='store_true', help='已实测确认等距，允许相邻工位按半距粗移')
+    d = SHIFT_DEFAULTS
+    parser.add_argument('--process-3-to-1-dy-mm', type=float, default=float(d['process_3_to_1_dy_mm']), help='实测粗加工3→1的场地Y位移；0=未配置')
+    parser.add_argument('--storage-3-to-1-dx-mm', type=float, default=float(d['storage_3_to_1_dx_mm']), help='实测暂存3→1的场地X位移；0=未配置')
+    parser.add_argument('--shift-ratio', type=float, default=float(d['shift_ratio']))
+    parser.add_argument('--shift-time-ds', type=int, default=int(d['shift_time_ds']), help='3↔1粗移期望时长，0=按shift_speed_mm_s或固件默认速度')
+    parser.add_argument('--shift-speed-mm-s', type=float, default=float(d['shift_speed_mm_s']), help='0x23粗移期望速度(mm/s)，time_ds=0时换算为time_ds')
+    parser.add_argument('--shift-equal-spacing-confirmed', action='store_true', default=bool(d['shift_equal_spacing_confirmed']), help='已实测确认等距，允许相邻工位按半距粗移')
+    parser.add_argument('--shift-missing-frames', type=int, default=int(d['shift_missing_frames']),
+                        help='目标环连续缺失帧数达到该值才允许发0x23（消抖）')
+    parser.add_argument('--shift-missing-sec', type=float, default=float(d['shift_missing_sec']),
+                        help='目标环连续缺失时长达到该秒数才允许发0x23（缓冲）')
     return parser
 
 
 class RingShiftController:
-    def __init__(self, zone=3, full_displacement_mm=0., ratio=.7, time_ds=0, equal_spacing=False):
+    def __init__(self, zone=3, full_displacement_mm=0., ratio=.7, time_ds=0, equal_spacing=False,
+                 missing_frames=0, missing_sec=0., speed_mm_s=0.):
         if (zone not in (3, 4) or not math.isfinite(full_displacement_mm)
                 or not math.isfinite(ratio) or not 0 < ratio <= 1
-                or type(time_ds) is not int or not 0 <= time_ds <= 255):
-            raise ValueError('invalid ring shift calibration/ratio/time/zone')
+                or type(time_ds) is not int or not 0 <= time_ds <= 255
+                or int(missing_frames) < 0 or not math.isfinite(missing_sec) or missing_sec < 0
+                or not math.isfinite(speed_mm_s) or speed_mm_s < 0):
+            raise ValueError('invalid ring shift calibration/ratio/time/zone/debounce')
         self.zone, self.full_displacement_mm = zone, float(full_displacement_mm)
         self.ratio, self.time_ds, self.equal_spacing = float(ratio), time_ds, bool(equal_spacing)
+        self.speed_mm_s = float(speed_mm_s)
+        # 消抖/缓冲：目标需连续缺失N帧且持续T秒才发0x23，给换目标后的环号重新确认留时间。
+        self.missing_frames, self.missing_sec = int(missing_frames), float(missing_sec)
+        self._missing_key = None
+        self._missing_count = 0
+        self._missing_since = None
         self.reference_ring = None
         self.pending = None
         self.completed = False
@@ -38,14 +53,26 @@ class RingShiftController:
 
     @classmethod
     def from_args(cls, args, zone=3):
+        d = SHIFT_DEFAULTS
         key = 'process_3_to_1_dy_mm' if zone == 3 else 'storage_3_to_1_dx_mm'
-        return cls(zone, getattr(args, key, 0.), getattr(args, 'shift_ratio', .7),
-                   getattr(args, 'shift_time_ds', 0), getattr(args, 'shift_equal_spacing_confirmed', False))
+        return cls(zone, getattr(args, key, float(d[key])),
+                   getattr(args, 'shift_ratio', float(d['shift_ratio'])),
+                   getattr(args, 'shift_time_ds', int(d['shift_time_ds'])),
+                   getattr(args, 'shift_equal_spacing_confirmed', bool(d['shift_equal_spacing_confirmed'])),
+                   getattr(args, 'shift_missing_frames', int(d['shift_missing_frames'])),
+                   getattr(args, 'shift_missing_sec', float(d['shift_missing_sec'])),
+                   getattr(args, 'shift_speed_mm_s', float(d['shift_speed_mm_s'])))
+
+    def _reset_missing(self):
+        self._missing_key = None
+        self._missing_count = 0
+        self._missing_since = None
 
     def record_completion(self, ring):
         if self.pending is None and self.state not in ('ERROR', 'RECOVERY') and ring in (1, 2, 3):
             self.reference_ring = ring
             self._attempted = None
+            self._reset_missing()
 
     def reset(self):
         if self.pending is not None or self._request_id is not None:
@@ -128,8 +155,10 @@ class RingShiftController:
             self.state, self.reason = 'IDLE', 'fresh target reacquired; resume visual fine alignment'
             return False
         if target in visible_mm:
+            self._reset_missing()
             return False
         if not allow_search:
+            self._reset_missing()
             return False
         if self.full_displacement_mm == 0:
             self.state, self.reason = 'WAIT_CONFIG', f'zone={self.zone}: measured 3→1 displacement is unset; parked'
@@ -142,6 +171,16 @@ class RingShiftController:
         if self._attempted == key:
             self.reason = 'coarse shift already attempted; parked until target visible or manual recovery'
             return True
+        # 消抖+缓冲：换目标后环号身份需重新确认，未连续缺失足够帧数和时长前不发0x23。
+        if self._missing_key != key:
+            self._missing_key, self._missing_count, self._missing_since = key, 0, now
+        self._missing_count += 1
+        waited = now - self._missing_since
+        if self._missing_count < self.missing_frames or waited < self.missing_sec:
+            self.reason = (f'ring{target} not confirmed visible; debounce '
+                           f'{self._missing_count}/{self.missing_frames} frames '
+                           f'{waited:.1f}/{self.missing_sec:.1f}s before RING_SHIFT')
+            return False
         fraction = (source - target) / 2.
         if abs(fraction) != 1 and not self.equal_spacing:
             self.reason = 'adjacent shift requires measured equal spacing confirmation; parked'
@@ -151,7 +190,12 @@ class RingShiftController:
             return self._error('calibrated shift rounds to zero or exceeds 600mm; do not split commands')
         if not protocol.is_connected:
             return self._error('ring shift requires connected session and manual recovery', True)
-        duration = max(1, round(self.time_ds * abs(fraction))) if self.time_ds else 0
+        if self.time_ds:
+            duration = max(1, round(self.time_ds * abs(fraction)))
+        elif self.speed_mm_s > 0:
+            duration = max(1, min(255, round(abs(distance) / self.speed_mm_s * 10.)))
+        else:
+            duration = 0
         dx, dy = (0, distance) if self.zone == 3 else (distance, 0)
         request_id = protocol.allocate_ring_shift_id()
         self._request_id = request_id

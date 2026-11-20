@@ -83,7 +83,7 @@ FIELD_CAPTURE=Path(__file__).resolve().parents[2]/'captures/usb_20261115_011552_
 class ActualTinyModelTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.reader=LightRingDigitReader(MODEL_DIR)
+        cls.reader=LightRingDigitReader(MODEL_DIR, max_models=2)
         cls.reader.load()
 
     def test_real_onnx_uses_two_views_and_two_networks(self):

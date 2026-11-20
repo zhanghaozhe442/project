@@ -10,6 +10,7 @@
 """
 
 import importlib
+import os
 from pathlib import Path
 import sys
 import time
@@ -153,7 +154,8 @@ class TaskManagerNode(HeartbeatTaskMixin, Node):
         self.ring_vision_config = {name: self.get_parameter(name).value for name in SHIFT_DEFAULTS}
         self._init_mcu_heartbeat()
         self.modules = load_tested_modules(self.get_parameter('tested_scripts_dir').value)
-        self.declare_parameter('tested_model_path', str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx'))
+        self.declare_parameter('tested_model_path', os.environ.get('AGV_YOLO_MODEL') or
+                               str(Path(self.modules[0].PROJECT_DIR) / 'best.onnx'))
         self.nav_timeout = self.get_parameter('nav_timeout_sec').value
         self.qr_search_step = self.get_parameter('qr_search_step_mm').value
         self.qr_search_max = self.get_parameter('qr_search_max').value
@@ -194,6 +196,8 @@ class TaskManagerNode(HeartbeatTaskMixin, Node):
         self.sub_mcu_heartbeat = self.create_subscription(String, '/serial_bridge/mcu_heartbeat', self._mcu_heartbeat_callback, 10)
         self.sub_screen_start = self.create_subscription(
             String, '/serial_bridge/screen_start', self._screen_start_callback, screen_start_qos())
+        self.sub_start_status = self.create_subscription(
+            String, '/serial_bridge/start_status', self._start_status_callback, screen_start_qos())
         self.timer = self.create_timer(1.0 / 30.0, self.state_machine_tick)
         self.get_logger().info('完整任务状态机启动；二维码识别已停用，使用固定任务码执行两轮任务')
 

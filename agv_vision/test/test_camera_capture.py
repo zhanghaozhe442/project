@@ -35,9 +35,9 @@ class CameraCaptureTests(unittest.TestCase):
     def test_linux_capture_and_reconnect_keep_v4l2_mjpeg_configuration(self):
         n = self.node
         first, reopened = Mock(), Mock()
-        with (patch.object(camera.sys, 'platform', 'linux'),
-              patch.object(camera.cv2, 'VideoCapture', side_effect=[first, reopened]) as capture,
-              patch.object(camera.time, 'sleep')):
+        with patch.object(camera.sys, 'platform', 'linux'), \
+              patch.object(camera.cv2, 'VideoCapture', side_effect=[first, reopened]) as capture, \
+              patch.object(camera.time, 'sleep'):
             n._init_cameras()
             n._last_main_reconnect = float('-inf')
             n._reconnect_main()

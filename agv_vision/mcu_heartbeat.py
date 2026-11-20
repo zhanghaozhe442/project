@@ -9,10 +9,14 @@ from threading import Lock
 from agv_vision.screen_start import ScreenStartGate
 
 
+from agv_vision.runtime_config import get_section
+
+
 INIT, READY, BUSY, FAULT = range(4)
 STATE_NAMES = {INIT: 'INIT', READY: 'READY', BUSY: 'BUSY', FAULT: 'FAULT'}
-HEARTBEAT_DEFAULTS = dict(require_mcu_heartbeat=False, mcu_heartbeat_timeout_sec=2.0,
-                          mcu_ready_confirm_count=3)
+HEARTBEAT_DEFAULTS = get_section(
+    'startup_gate', ('require_mcu_heartbeat', 'mcu_heartbeat_timeout_sec', 'mcu_ready_confirm_count')
+)
 
 
 @dataclass(frozen=True)
@@ -205,6 +209,18 @@ class HeartbeatTaskMixin:
         except (ValueError, KeyError, TypeError):
             return
 
+    def _start_status_callback(self, msg):
+        try:
+            data = json.loads(msg.data)
+            stamp = data['received_monotonic_ns']
+            if (not isinstance(data, dict) or type(stamp) is not int
+                    or not 0 <= (time.monotonic_ns() - stamp) / 1e9 < 3.):
+                return
+            self._start_request_status = data
+            self._start_status_received_at = stamp / 1e9
+        except (ValueError, KeyError, TypeError):
+            return
+
     def _mcu_heartbeat_callback(self, msg):
         try:
             data = json.loads(msg.data)
@@ -249,7 +265,9 @@ class HeartbeatTaskMixin:
             for gate, wait, _ in gates:
                 if not self.protocol.is_connected or not gate.ready():
                     self.state = wait
-                    self._publish_status(wait + ': ' + gate.reason)
+                    pending = getattr(self, '_start_request_status', {}).get('pending', False)
+                    reason = 'start registered; waiting serial connection' if pending and wait == 'wait_screen_start' else gate.reason
+                    self._publish_status(wait + ': ' + reason)
                     return True
             for gate, _, _ in gates:
                 if not gate.try_start():

@@ -81,8 +81,8 @@ report['production_default_warm_moving']=pipeline(reader,move=True)
 
 # Verify digit mode never invokes the old positional initializer or ID assignment.
 from unittest.mock import patch
-with (patch.object(RingSlotTracker,'_initialize',side_effect=AssertionError('old initializer called')),
-      patch.object(RingSlotTracker,'update',side_effect=AssertionError('old ID assignment called'))):
+with patch.object(RingSlotTracker,'_initialize',side_effect=AssertionError('old initializer called')), \
+      patch.object(RingSlotTracker,'update',side_effect=AssertionError('old ID assignment called')):
     tracker=NumberedRingTracker()
     for _ in range(3):
         observed=tracker.update([dict(cx=100.,cy=100.,ring_id=3,id_confidence=.99)])

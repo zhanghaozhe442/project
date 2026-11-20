@@ -50,6 +50,7 @@ class SerialBridgeNode(Node):
         self.screen_start_gate = ScreenStartGate(self.get_parameter('require_screen_start').value)
         self._heartbeat_instance = uuid.uuid4().hex
         self._mcu_was_connected = False
+        self._manual_start_pending = False
 
         port = self.get_parameter('serial_port').value
         baud = self.get_parameter('baud_rate').value
@@ -84,6 +85,10 @@ class SerialBridgeNode(Node):
         self.pub_mcu_state = self.create_publisher(String, '/serial_bridge/mcu_state', 10)
         self.pub_screen_start = self.create_publisher(
             String, '/serial_bridge/screen_start', screen_start_qos())
+        self.sub_manual_start = self.create_subscription(
+            Bool, '/task/manual_start', self._manual_start_callback, 10)
+        self.pub_start_status = self.create_publisher(
+            String, '/serial_bridge/start_status', screen_start_qos())
 
         # 状态发布定时器
         self.status_timer = self.create_timer(0.5, self.status_timer_callback)
@@ -277,6 +282,13 @@ class SerialBridgeNode(Node):
             if not connected or screen_gate.epoch != (self._heartbeat_instance, self.stm32.ring_shift_session):
                 screen_gate.disconnect()
         self._mcu_was_connected = connected
+        if connected and getattr(self, '_manual_start_pending', False):
+            gate = self.screen_start_gate
+            if gate.error is None and not gate.started and not gate.received:
+                self._on_screen_start(source='manual')
+            else:
+                self._manual_start_pending = False
+        self._publish_start_status()
         self._publish_mcu_ready()
         status = String()
         status.data = 'connected' if connected else 'disconnected'
@@ -316,15 +328,45 @@ class SerialBridgeNode(Node):
             else:
                 self.startup_gate.ready()
 
-    def _on_screen_start(self):
-        payload = dict(event='screen_start', received_ns=time.time_ns(),
+    def _publish_start_status(self):
+        publisher = getattr(self, 'pub_start_status', None)
+        if publisher is None:
+            return
+        gate = self.screen_start_gate
+        pending = bool(getattr(self, '_manual_start_pending', False))
+        status = dict(connected=bool(self.stm32.is_connected), pending=pending,
+                      released=gate.received, started=gate.started, error=gate.error,
+                      can_request=gate.enabled and not (pending or gate.received or gate.started or gate.error),
+                      bridge_instance=self._heartbeat_instance, received_monotonic_ns=time.monotonic_ns())
+        publisher.publish(String(data=json.dumps(status)))
+
+    def _manual_start_callback(self, msg):
+        if not msg.data:
+            return
+        gate = self.screen_start_gate
+        if not gate.enabled or gate.error is not None or gate.started or gate.received:
+            self.get_logger().warn('手动启动未放行：任务已启动或存在错误')
+            self._publish_start_status()
+            return
+        if not self.stm32.is_connected:
+            self._manual_start_pending = True
+            self.get_logger().info('启动已登记，等待串口连接；未执行任务')
+            self._publish_start_status()
+            return
+        self._on_screen_start(source='manual')
+
+    def _on_screen_start(self, source='screen'):
+        self._manual_start_pending = False
+        payload = dict(event='screen_start', source=source, received_ns=time.time_ns(),
                        received_monotonic_ns=time.monotonic_ns(),
                        link_session=self.stm32.ring_shift_session,
                        bridge_instance=self._heartbeat_instance)
         self.screen_start_gate.observe(bridge_instance=self._heartbeat_instance,
                                        link_session=self.stm32.ring_shift_session)
         self.pub_screen_start.publish(String(data=json.dumps(payload)))
-        self.get_logger().info('[RX 0x45] 屏幕启动按钮: 45 FF FF 45')
+        self._publish_start_status()
+        self.get_logger().info('[手动启动] 放行请求已发布' if source == 'manual' else
+                               '[RX 0x45] 屏幕启动按钮: 45 FF FF 45')
 
     def _on_mcu_heartbeat(self, heartbeat):
         payload = asdict(heartbeat)
