@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "kind": "single_pose_gyro_bias",
+  "sample_count": 501,
+  "duration_s": 5.0,
+  "gyro_bias_rad_s": [
+    0.00016982500727581804,
+    -0.0003492817502427187,
+    0.00034845106991728133
+  ],
+  "yaw_reference_deg": 170.0144695210821,
+  "acceleration_reference_m_s2": [
+    0.0002230415838587385,
+    2.65397917835228e-05,
+    -9.80711925485131
+  ],
+  "notes": "Acceleration reference includes gravity; do not subtract it as sensor bias. Gyro correction does not change the sensor quaternion/yaw.",
+  "device_serial": null,
+  "frame_transform": {
+    "mount_rpy_deg": [
+      0,
+      0,
+      0
+    ],
+    "quaternion_inverse": false
+  }
+}

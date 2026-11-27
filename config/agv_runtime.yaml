@@ -6,7 +6,7 @@ ring_shift:
   storage_3_to_1_dx_mm: -300.0            # 实测暂存 3→1 场地 X 位移 (mm)，0 表示未配置
   shift_ratio: 0.7                        # 环间粗移比例 (0~1，不含0)
   shift_time_ds: 0                        # 3↔1 期望时长 (0.1s/单位)；0 表示按 shift_speed_mm_s 计算
-  shift_speed_mm_s: 150.0                 # 0x23 粗移期望速度 (mm/s)，shift_time_ds=0 时自动换算
+  shift_speed_mm_s: 500.0                 # 0x23 粗移期望速度 (mm/s)，shift_time_ds=0 时自动换算
   shift_equal_spacing_confirmed: true     # 已实测确认三环等距，允许相邻工位按半距粗移
   shift_missing_frames: 10                # 目标环连续缺失帧数达到该值才允许发 0x23 (消抖)
   shift_missing_sec: 1.0                  # 目标环连续缺失时长达到该秒数才允许发 0x23 (缓冲)

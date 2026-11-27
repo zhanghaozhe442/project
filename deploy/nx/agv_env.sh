@@ -16,3 +16,4 @@ export LD_LIBRARY_PATH="/usr/local/cuda/lib64:/usr/lib/aarch64-linux-gnu/tegra${
 if [ -d /usr/share/fonts/truetype/dejavu ]; then
     export QT_QPA_FONTDIR=/usr/share/fonts/truetype/dejavu
 fi
+export ROS_LOCALHOST_ONLY=1

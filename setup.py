@@ -15,7 +15,8 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob('launch/*.py')),
         (os.path.join('share', package_name, 'config'), glob('config/*.yaml')),
         (os.path.join('share', package_name, 'docs'), [
-            'docs/nx_screen_start.md', 'docs/nx_mcu_heartbeat_startup.md']),
+            'docs/nx_screen_start.md', 'docs/nx_mcu_heartbeat_startup.md',
+            'docs/nx_startup_guide.md', 'docs/imu_serial_0x66.md']),
         (os.path.join('share', package_name, 'tested_scripts'), [
             'test/' + name + '.py' for name in (
                 'merge_turntable_loop_seq', 'test_ring_place_grab',

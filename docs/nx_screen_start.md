@@ -69,6 +69,80 @@ USART4由固件按屏幕要求配置。本次没有安装开机自启服务，�
 备用操作：`ros2 topic pub --once /task/manual_start std_msgs/msg/Bool '{data: true}'`。
 更新代码后重新运行串口桥、任务节点及预览程序。
 
+## 命令行强制启动单片机与状态机
+
+原有单片机回包启动保持不变。新增独立的强制启动入口；ROS节点运行、串口连接且任务处于
+`wait_screen_start` 或 `wait_mcu_heartbeat` 时，在另一个已加载同一ROS环境的终端输入：
+
+```bash
+ros2 topic pub --once /task/force_start std_msgs/msg/Bool '{data: true}'
+```
+
+也可使用通用串口桥命令，两条命令任选一条：
+
+```bash
+ros2 topic pub --once /serial_bridge/cmd std_msgs/msg/String '{data: "FORCE_START"}'
+```
+
+串口桥先向STM32 USART3发送新增的 **0x46** 指令，完整写入并flush成功后，再发布
+`/serial_bridge/screen_start` 事件（`source="force"`），两套任务入口均按此放行本轮。
+该事件同时跳过本轮额外的心跳门槛，即使启用 `require_mcu_heartbeat:=true`，也无需等待READY心跳，
+本轮不会因缺少心跳而暂停；0x25状态接收和在线展示继续正常工作，不伪造READY。
+重启节点后仍按原参数等待正常启动；原 `/task/manual_start` 的含义不变。
+
+任务状态须在3秒内更新。串口未连接或发送失败时不会放行，也不保留强制请求，需连接后重新输入。
+正在运行、已完成或已锁定错误的本轮不能通过强制启动重跑；运行中断线/串口会话变化仍阻止后续命令。
+后续作业仍需图像、到位与机械臂完成反馈。
+
+### 新增NX → STM32指令协议
+
+```text
+39 46 01 00 00 00 00 00 47 FF
+│  │  └──────6字节载荷───┘ │  └─ 帧尾
+│  └─ FORCE_START         └─ XOR（字节1…7）
+└─ 帧头
+```
+
+固定10字节；功能码 `0x46`；载荷首字节 `0x01` 表示开启本轮，后五字节必须为0；
+XOR=`0x46 ^ 0x01 = 0x47`。该指令是普通10字节指令，不能与STM32 → NX的四字节0x45启动回包混用。
+
+**STM32固件必须新增0x46接收分支，才能同时启动单片机。** 本仓库只有ROS端，未修改或烧录固件。
+串口写入成功只表示NX已发送，不代表STM32已经执行；本次协议未增加ACK，也不等待0x45回包。
+固件应将0x46接入屏幕id=1使用的同一个本轮启动入口，并保持单次启动和本机故障保护。
+下列为接入示例，`app_waiting_start()`、`app_fault_active()` 和 `app_post_start_event()`
+需替换为实际固件函数；启动事件应交给任务线程处理：
+
+```c
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* 放入现有USART3完整指令帧分发处；不要在中断中直接执行运动。 */
+static bool handle_force_start(const uint8_t *frame, size_t len)
+{
+    if (len != 10 || frame[0] != 0x39 || frame[1] != 0x46 || frame[9] != 0xFF)
+        return false;
+    uint8_t checksum = 0;
+    for (size_t i = 1; i <= 7; ++i)
+        checksum ^= frame[i];
+    if (checksum != frame[8] || frame[2] != 0x01)
+        return false;
+    for (size_t i = 3; i <= 7; ++i)
+        if (frame[i] != 0)
+            return false;
+    if (app_waiting_start() && !app_fault_active())
+        app_post_start_event(); /* 与屏幕启动共用；任务线程再次检查状态，重复事件不重启 */
+    return true;
+}
+```
+
+可查看 `/task/status`、`/serial_bridge/start_status`（新增 `forced` 字段）及串口桥的
+`[强制启动] TX 39 46 ...` 日志。离线验证命令如下，不打开真实串口、相机或执行实车任务：
+
+```bash
+python3 -m unittest discover -s agv_vision/test -p 'test_force_start.py'
+```
+
 NX持续接收0x25状态；默认状态超时只更新在线状态，不替代屏幕启动开关或暂停任务。
 串口打开、0x25 READY状态、NX终端确认键、`skip_qr_wait`都不能替代按钮。原有后续流程继续执行；
 手动导航入口仍需各区域到位确认。本次没有改变码垛环1→2→3顺序或0x23/0x24粗移协议。

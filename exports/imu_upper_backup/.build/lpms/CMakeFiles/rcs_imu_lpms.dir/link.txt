@@ -1,0 +1,2 @@
+/usr/bin/ar qc librcs_imu_lpms.a CMakeFiles/rcs_imu_lpms.dir/src/MicroMeasure.cpp.o CMakeFiles/rcs_imu_lpms.dir/src/SerialPortLinux.cpp.o CMakeFiles/rcs_imu_lpms.dir/src/LpmsIG1.cpp.o CMakeFiles/rcs_imu_lpms.dir/src/LpMatrix.c.o CMakeFiles/rcs_imu_lpms.dir/src/LpUtil.cpp.o
+/usr/bin/ranlib librcs_imu_lpms.a

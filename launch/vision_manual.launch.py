@@ -25,6 +25,7 @@ if _LAUNCH_ROOT not in sys.path:
     sys.path.insert(0, _LAUNCH_ROOT)
 
 from agv_vision.runtime_config import load_runtime_config
+from agv_vision.imu_launch import imu_arguments, imu_bridge_parameters, imu_nodes
 
 from launch import LaunchDescription
 from launch.actions import (
@@ -91,6 +92,11 @@ def _launch_setup(context):
     ).expanduser().resolve()
     serial_port = LaunchConfiguration('serial_port').perform(context)
     baud_rate = int(LaunchConfiguration('baud_rate').perform(context))
+    imu_params = imu_bridge_parameters(context, source_dir)
+    imu_args = []
+    for key, value in imu_params.items():
+        text = str(value).lower() if isinstance(value, bool) else str(value)
+        imu_args.extend(['-p', f'{key}:={text}'])
     camera_index = int(LaunchConfiguration('main_camera_index').perform(context))
     qr_camera_index = int(LaunchConfiguration('qr_camera_index').perform(context))
     use_qr_camera = _as_bool(
@@ -154,6 +160,7 @@ def _launch_setup(context):
                     '-p', f'serial_port:={serial_port}',
                     '-p', f'baud_rate:={baud_rate}',
                     '-p', 'auto_connect:=true',
+                    *imu_args,
                     *heartbeat_args,
                 ],
                 **common,
@@ -207,6 +214,7 @@ def _launch_setup(context):
                     'serial_port': serial_port,
                     'baud_rate': baud_rate,
                     'auto_connect': True,
+                    **imu_params,
                     **heartbeat_params,
                 }],
                 output='screen',
@@ -261,6 +269,7 @@ def _launch_setup(context):
         actions.append(LogInfo(
             msg=f'[信息] 使用串口: {serial_port}, 波特率: {baud_rate}'))
 
+    actions.extend(imu_nodes(context, source_dir, serial_port))
     return actions
 
 
@@ -272,6 +281,7 @@ def generate_launch_description():
         return str(v).lower() if isinstance(v, bool) else str(v)
 
     return LaunchDescription([
+        *imu_arguments(),
         DeclareLaunchArgument(
             'python_executable', default_value='',
             description='节点Python；ONNX需要OpenCV>=5，TensorRT .engine需要OpenCV>=4.5及TensorRT'),

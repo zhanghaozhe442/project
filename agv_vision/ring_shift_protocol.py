@@ -66,6 +66,7 @@ class RingShiftChannel:
         self.sequence = 0
         self.session = 0
         self.pending = None
+        self.waiting_request = None
         self.last_terminal = None
         self.events = deque(maxlen=32)
         self.block_visual = False
@@ -80,30 +81,71 @@ class RingShiftChannel:
     def begin(self, packet):
         params = struct.unpack('<hhBB', packet[2:8])
         with self.lock:
+            if self.recovery_required:
+                raise RuntimeError('ring shift reconnect requires manual recovery')
             if self.pending is not None and self.pending != params:
                 raise RuntimeError('another ring shift is pending, or request payload changed')
             if self.pending is None and self.last_terminal is not None and self.last_terminal[0][3] == params[3]:
                 raise RuntimeError('cannot replay a terminal ring shift request')
+            self.waiting_request = None
             self.pending = params
             self.block_visual = True
 
     def push(self, status, stamp_ns=0):
         with self.lock:
-            if self.pending is None or status.request_id != self.pending[3]:
-                return False
-            zone = 3 if self.pending[0] == 0 else 4
-            if status.zone != zone:
-                return False
-            self.events.append(status)
-            if status.state >= DONE:
-                self.last_terminal = (self.pending, status)
-                self.pending = None
-                if status.state == DONE:
+            if self.pending is not None:
+                if status.request_id != self.pending[3]:
+                    return False
+                zone = 3 if self.pending[0] == 0 else 4
+                if status.zone != zone:
+                    return False
+                self.events.append(status)
+                if status.state >= DONE:
+                    self.last_terminal = (self.pending, status)
+                    if status.state == DONE:
+                        self.pending = None
+                        self.done_stamp_ns = stamp_ns
+                    elif status.state == FAILED:
+                        self.waiting_request = self.pending
+                        self.pending = None
+                        self.block_visual = True
+                    elif status.state == REJECTED and status.reason != 7:
+                        self.pending = None
+                        self.block_visual = False
+                    else:
+                        self.pending = None
+                        self.block_visual = True
+                return True
+            if self.waiting_request is not None:
+                if status.request_id != self.waiting_request[3]:
+                    return False
+                zone = 3 if self.waiting_request[0] == 0 else 4
+                if status.zone != zone:
+                    return False
+                self.events.append(status)
+                if status.state in (WAIT_TAIL, RUNNING):
+                    self.pending = self.waiting_request
+                    self.waiting_request = None
+                    self.block_visual = True
+                elif status.state == DONE:
+                    self.last_terminal = (self.waiting_request, status)
+                    self.waiting_request = None
                     self.done_stamp_ns = stamp_ns
-                else:
-                    # 任何拒绝/失败/取消都不锁死视觉坐标流。
+                    self.block_visual = True
+                elif status.state == REJECTED and status.reason != 7:
+                    self.last_terminal = (self.waiting_request, status)
+                    self.waiting_request = None
                     self.block_visual = False
-            return True
+                else:
+                    self.last_terminal = (self.waiting_request, status)
+                    if status.state != FAILED:
+                        self.waiting_request = None
+                    self.block_visual = True
+                return True
+            if status.state == FAILED:
+                self.events.append(status)
+                return True
+            return False
 
     def pop(self):
         with self.lock:
@@ -114,11 +156,12 @@ class RingShiftChannel:
     def link_changed(self):
         with self.lock:
             self.session += 1
+            if self.pending is not None or self.waiting_request is not None or self.block_visual:
+                self.recovery_required = True
+                self.block_visual = True
             self.pending = None
-            self.last_terminal = None
+            self.waiting_request = None
             self.events.clear()
-            self.block_visual = False
-            self.recovery_required = False
 
     def release(self, request_id):
         with self.lock:
@@ -130,9 +173,9 @@ class RingShiftChannel:
             return False
 
     def recover(self):
-        """仅供操作员确认底盘已停车且旧请求已取消后调用，不自动调用。"""
+        """确认底盘已停车或MCU已恢复正常后解除旧请求与阻塞。"""
         with self.lock:
-            self.pending = self.last_terminal = None
+            self.pending = self.waiting_request = self.last_terminal = None
             self.events.clear()
             self.block_visual = self.recovery_required = False
             self.session += 1
@@ -151,9 +194,24 @@ class RingShiftProtocolMixin:
     def release_ring_shift(self, request_id):
         return self.ring_shift_channel.release(request_id)
 
+    def pause_ring_shift_visual(self):
+        self.ring_shift_channel.block_visual = True
+
     def abort_ring_shift(self):
         self.ring_shift_channel.recover()
         return True
+
+    def mcu_status_snapshot(self, now=None):
+        monitor = getattr(self, 'mcu_status_monitor', None)
+        if monitor is not None:
+            return monitor.snapshot(
+                connected=bool(getattr(self, 'is_connected', False)),
+                link_session=self.ring_shift_session,
+                now=now,
+            )
+        return dict(connected=bool(getattr(self, 'is_connected', False)), online=False,
+                    state=None, state_name='UNKNOWN', boot_id=None, sequence=None,
+                    age_sec=None, ready=False)
 
     @property
     def ring_shift_session(self):
@@ -195,3 +253,9 @@ class RingShiftBridgeMixin(RingShiftProtocolMixin):
         self._send('RING_SHIFT_RECOVER')
         self.ring_shift_channel.recover()
         return True
+
+    def mcu_status_snapshot(self, now=None):
+        monitor = getattr(getattr(self, 'node', None), 'mcu_status_monitor', None)
+        if monitor is not None:
+            return monitor.snapshot(connected=bool(self.is_connected), now=now)
+        return super().mcu_status_snapshot(now=now)

@@ -3,6 +3,7 @@
 import math
 import time
 
+from agv_vision.mcu_heartbeat import INIT, READY, BUSY, FAULT
 from agv_vision.ring_shift_protocol import WAIT_TAIL, RUNNING, DONE, REJECTED, FAILED, CANCELLED, STATE_NAMES
 from agv_vision.runtime_config import get_section
 
@@ -46,10 +47,19 @@ class RingShiftController:
         self.reference_ring = None
         self.pending = None
         self.completed = False
+        self.resumed = False
         self.state, self.reason = 'IDLE', ''
         self._request_id = None
         self._session = None
         self._attempted = None
+        self._auto_retry_key = None
+        self._failed_pending = None
+        self._failed_key = None
+        self._failed_status = None
+        self._wait_boot_id = None
+        self._wait_seq = None
+        self._saw_fault = False
+        self._normal_count = 0
 
     @classmethod
     def from_args(cls, args, zone=3):
@@ -68,23 +78,42 @@ class RingShiftController:
         self._missing_count = 0
         self._missing_since = None
 
+    def _clear_failed_wait(self):
+        self._failed_pending = None
+        self._failed_key = None
+        self._failed_status = None
+        self._wait_boot_id = None
+        self._wait_seq = None
+        self._saw_fault = False
+        self._normal_count = 0
+
     def record_completion(self, ring):
-        if self.pending is None and self.state not in ('ERROR', 'RECOVERY') and ring in (1, 2, 3):
+        if self.pending is None and self.state not in ('FAILED', 'CANCELLED', 'ERROR', 'RECOVERY') and ring in (1, 2, 3):
             self.reference_ring = ring
             self._attempted = None
+            self._auto_retry_key = None
             self._reset_missing()
-            if self.state in ('REJECTED', 'FAILED', 'CANCELLED'):
+            if self.state == 'REJECTED':
                 self.state, self.reason = 'IDLE', 'current action completed; waiting next target'
 
     def reset(self):
-        self.pending = None
-        self._request_id = self._session = None
+        if self.pending is not None or self._request_id is not None:
+            self.state, self.reason = 'RECOVERY', 'ring shift reset: confirm stopped/cancelled before manual recovery'
+            return
         self.reference_ring = None
         self.state, self.reason = 'IDLE', ''
         self._attempted = None
+        self._auto_retry_key = None
+        self._clear_failed_wait()
         self._reset_missing()
 
-    def _abandon(self, protocol, reason, state='IDLE'):
+    def _error(self, reason, recovery=False):
+        self.pending = None
+        self.state = 'RECOVERY' if recovery else 'ERROR'
+        self.reason = reason
+        return True
+
+    def _release_rejected(self, protocol, status, visible_mm, target):
         abort = getattr(protocol, 'abort_ring_shift', None)
         if callable(abort):
             abort()
@@ -92,12 +121,59 @@ class RingShiftController:
             protocol.ring_shift_channel.recover()
         self.pending = None
         self._request_id = self._session = None
+        self._clear_failed_wait()
         self._reset_missing()
-        self.state = state
-        self.reason = reason
-        return False
+        self.state = 'REJECTED'
+        self.reason = f'RING_SHIFT request={status.request_id} REJECTED reason={status.reason}; resume visual'
+        return target not in visible_mm
+
+    def _enter_failed_wait(self, status, protocol, now):
+        pause = getattr(protocol, 'pause_ring_shift_visual', None)
+        if callable(pause):
+            pause()
+        else:
+            protocol.ring_shift_channel.block_visual = True
+        if self.pending is not None:
+            self._failed_pending = dict(self.pending)
+        self._failed_key = self._attempted
+        self._failed_status = status
+        self.pending = None
+        self._request_id = status.request_id
+        if self._session is None:
+            self._session = protocol.ring_shift_session
+        self._reset_missing()
+        snap_fn = getattr(protocol, 'mcu_status_snapshot', None)
+        snap = snap_fn(now=now) if callable(snap_fn) else None
+        self._wait_boot_id = None if not snap else snap.get('boot_id')
+        self._wait_seq = None if not snap else snap.get('sequence')
+        self._saw_fault = bool(snap and snap.get('online') and snap.get('state') in (INIT, FAULT))
+        self._normal_count = 0
+        self.state = 'FAILED'
+        self.reason = (f'RING_SHIFT request={status.request_id} FAILED reason={status.reason}; '
+                       f'waiting normal signal to resume')
+        return True
+
+    def _resume_from_failed(self, protocol, detail='MCU normal'):
+        abort = getattr(protocol, 'abort_ring_shift', None)
+        if callable(abort):
+            abort()
+        else:
+            protocol.ring_shift_channel.recover()
+        if not self._saw_fault and self._failed_key is not None:
+            self._auto_retry_key = self._failed_key
+        else:
+            self._auto_retry_key = None
+        self.pending = None
+        self._request_id = self._session = None
+        self._attempted = None
+        self._clear_failed_wait()
+        self._reset_missing()
+        self.resumed = True
+        self.state = 'IDLE'
+        self.reason = f'RING_SHIFT recovered ({detail}); resume task'
 
     def manual_recovery(self, protocol):
+        was_failed = self.state == 'FAILED'
         recover = getattr(protocol, 'recover_ring_shift', None)
         if recover is not None:
             if not recover():
@@ -106,19 +182,31 @@ class RingShiftController:
             protocol.ring_shift_channel.recover()
         self.pending = None
         self._request_id = self._session = None
-        self.reference_ring = None
+        if not was_failed:
+            self.reference_ring = None
         self._attempted = None
+        self._auto_retry_key = None
+        self._clear_failed_wait()
+        self._reset_missing()
+        self.resumed = True
         self.state, self.reason = 'IDLE', 'operator confirmed stopped/cancelled; waiting new visual target'
         return True
 
     def update(self, target, visible_mm, protocol, *, allow_search=True, now=None, frame_stamp_ns=None):
         now = time.monotonic() if now is None else now
         self.completed = False
-        if self._request_id is not None and (not protocol.is_connected or protocol.ring_shift_session != self._session):
-            return self._abandon(protocol, 'ring shift link changed; cleared without blocking')
+        self.resumed = False
+        if self._request_id is not None and (
+            not protocol.is_connected
+            or (self._session is not None and protocol.ring_shift_session != self._session)
+        ):
+            self._clear_failed_wait()
+            return self._error('ring shift link changed; manual recovery required; do not replay', True)
+        pop_statuses = getattr(protocol, 'pop_ring_shift_statuses', None)
+        statuses = pop_statuses() if callable(pop_statuses) else ()
         if self.pending is not None:
             pending = self.pending
-            for status in protocol.pop_ring_shift_statuses():
+            for status in statuses:
                 if status.request_id != self._request_id or status.zone != self.zone:
                     continue
                 if status.state in (WAIT_TAIL, RUNNING):
@@ -131,26 +219,99 @@ class RingShiftController:
                     self.completed = True
                     self.state, self.reason = 'REACQUIRE', 'RING_SHIFT DONE: discard old frames and reacquire target'
                     return True
-                elif status.state in (REJECTED, FAILED, CANCELLED):
-                    return self._abandon(
-                        protocol,
-                        f'RING_SHIFT request={status.request_id} {STATE_NAMES[status.state]} '
-                        f'reason={status.reason}; resume visual',
-                        state=STATE_NAMES[status.state])
+                elif status.state == REJECTED and status.reason != 7:
+                    return self._release_rejected(protocol, status, visible_mm, target)
+                elif status.state == FAILED:
+                    return self._enter_failed_wait(status, protocol, now)
+                elif status.state in (REJECTED, CANCELLED):
+                    return self._error(
+                        f'RING_SHIFT request={self._request_id} {STATE_NAMES[status.state]} reason={status.reason}',
+                        status.state == CANCELLED)
             due = pending['last_send'] + .5
             if not pending['ack'] and now >= due:
                 if pending['retries'] >= 2:
-                    return self._abandon(protocol, 'RING_SHIFT no ACK after two retries; cleared, resume visual')
+                    return self._error('RING_SHIFT no ACK after two same-request retries; manual recovery required')
                 protocol.ring_shift(*pending['payload'])
                 pending['retries'] += 1
                 pending['last_send'] = now
             elif pending['ack'] and now >= pending['deadline'] and now >= due:
                 if pending['queries'] >= 2:
-                    return self._abandon(protocol, 'RING_SHIFT terminal status missing; cleared, resume visual')
+                    return self._error('RING_SHIFT terminal status missing; stopped/error wait, never assume DONE')
                 protocol.ring_shift(*pending['payload'])
                 pending['queries'] += 1
                 pending['last_send'] = now
             return True
+        if self.state == 'FAILED':
+            for status in statuses:
+                if status.zone != self.zone or (self._request_id is not None and status.request_id != self._request_id):
+                    continue
+                if status.state in (WAIT_TAIL, RUNNING):
+                    restored = dict(self._failed_pending) if self._failed_pending is not None else dict(
+                        payload=(0, 0, 0, status.request_id), retries=0)
+                    dx, dy, duration, _ = restored['payload']
+                    dist = abs(dx or dy)
+                    speed = min(100., dist / (duration * .1)) if duration and dist else 80.
+                    restored.update(ack=True, queries=0, last_send=now,
+                                    deadline=now + 5. + max(3., dist / speed + 2.) + 1.)
+                    self.pending = restored
+                    self._request_id = status.request_id
+                    self._clear_failed_wait()
+                    self.state = STATE_NAMES[status.state]
+                    self.reason = f'RING_SHIFT request={self._request_id} {self.state}; resumed waiting terminal'
+                    return True
+                elif status.state == DONE:
+                    self._clear_failed_wait()
+                    self.completed = True
+                    self.state, self.reason = 'REACQUIRE', 'RING_SHIFT DONE: discard old frames and reacquire target'
+                    return True
+                elif status.state == REJECTED and status.reason != 7:
+                    return self._release_rejected(protocol, status, visible_mm, target)
+                elif status.state == CANCELLED:
+                    self._clear_failed_wait()
+                    return self._error(f'RING_SHIFT request={status.request_id} CANCELLED reason={status.reason}', True)
+                elif status.state == FAILED:
+                    return self._enter_failed_wait(status, protocol, now)
+            snap_fn = getattr(protocol, 'mcu_status_snapshot', None)
+            snap = snap_fn(now=now) if callable(snap_fn) else None
+            if snap and snap.get('online'):
+                key_seq = (snap.get('boot_id'), snap.get('sequence'))
+                if key_seq != (self._wait_boot_id, self._wait_seq):
+                    self._wait_boot_id, self._wait_seq = key_seq
+                    if snap.get('state') in (READY, BUSY):
+                        self._normal_count += 1
+                    else:
+                        self._saw_fault = True
+                        self._normal_count = 0
+                req = self._failed_status.request_id if self._failed_status else self._request_id
+                rsn = self._failed_status.reason if self._failed_status else 0
+                self.reason = (f'RING_SHIFT request={req} FAILED reason={rsn}; '
+                               f'waiting MCU normal (MCU={snap.get("state_name")})')
+                can_auto_resume = self._saw_fault or (
+                    self._failed_key is None or self._auto_retry_key != self._failed_key)
+                if self._normal_count >= 2 and can_auto_resume:
+                    self._resume_from_failed(protocol, f'MCU {snap.get("state_name")}')
+                else:
+                    return True
+            else:
+                return True
+        elif self.state in ('ERROR', 'RECOVERY'):
+            if self.state == 'ERROR' and self._request_id is not None:
+                for status in statuses:
+                    if status.request_id != self._request_id or status.zone != self.zone:
+                        continue
+                    if status.state == REJECTED and status.reason != 7:
+                        return self._release_rejected(protocol, status, visible_mm, target)
+                    if status.state == FAILED:
+                        return self._enter_failed_wait(status, protocol, now)
+                    if status.state == DONE:
+                        self.completed = True
+                        self.state, self.reason = 'REACQUIRE', 'RING_SHIFT DONE: discard old frames and reacquire target'
+                        return True
+            return True
+        else:
+            for status in statuses:
+                if status.zone == self.zone and status.state == FAILED:
+                    return self._enter_failed_wait(status, protocol, now)
         if self.state == 'REACQUIRE':
             cutoff = protocol.ring_shift_channel.done_stamp_ns
             if cutoff and (frame_stamp_ns is None or frame_stamp_ns <= cutoff):
@@ -160,7 +321,7 @@ class RingShiftController:
                 self.reason = 'RING_SHIFT DONE: target still invisible; parked, no additional displacement'
                 return True
             if not protocol.release_ring_shift(self._request_id):
-                return self._abandon(protocol, 'RING_SHIFT release failed; cleared, resume visual')
+                return self._error('cannot release matching RING_SHIFT DONE')
             self._request_id = None
             self.state, self.reason = 'IDLE', 'fresh target reacquired; resume visual fine alignment'
             return False
@@ -197,10 +358,9 @@ class RingShiftController:
             return True
         distance = round(self.full_displacement_mm * self.ratio * fraction)
         if not 1 <= abs(distance) <= 600:
-            self._attempted = key
-            return self._abandon(protocol, 'calibrated shift rounds to zero or exceeds 600mm; skipped')
+            return self._error('calibrated shift rounds to zero or exceeds 600mm; do not split commands')
         if not protocol.is_connected:
-            return False
+            return self._error('ring shift requires connected session and manual recovery', True)
         if self.time_ds:
             duration = max(1, round(self.time_ds * abs(fraction)))
         elif self.speed_mm_s > 0:
@@ -216,7 +376,7 @@ class RingShiftController:
         self.pending = dict(payload=(dx, dy, duration, request_id), ack=False, retries=0, queries=0,
                             last_send=now, deadline=now + 5. + max(3., abs(distance) / speed + 2.) + 1.)
         if not protocol.ring_shift(dx, dy, duration, request_id):
-            return self._abandon(protocol, 'RING_SHIFT send failed; cleared, resume visual')
+            return self._error('RING_SHIFT send uncertain; manual recovery required', True)
         self.state = 'WAIT_ACK'
         self.reason = (f'RING_SHIFT zone={self.zone} ring={source}→{target} fieldXY=({dx},{dy}) '
                        f'time={duration} request={request_id}; waiting 0x24')
@@ -237,12 +397,18 @@ def gate_visual(flow, target, visible, protocol, waiting=False):
             flow.reason = controller.reason
         if hasattr(flow, 'xyz'):
             flow.xyz = flow.point = None
-    if controller.completed:
+    if controller.completed or controller.resumed:
         identity = getattr(flow, 'identity', None)
         if identity is not None:
             identity.reset()
         elif getattr(flow, 'slot_tracker', None) is not None:
             flow.slot_tracker.reset()
         flow._slot_labels, flow._slot_px = [], {}
-        flow.yaw_filter.reset()
+        if hasattr(flow, 'yaw_filter'):
+            flow.yaw_filter.reset()
+    if controller.resumed:
+        if getattr(flow, '_send_t0', None) is not None:
+            flow._send_t0 = time.time()
+        if getattr(flow, 'sent_at', None) is not None and callable(getattr(flow, 'clock', None)):
+            flow.sent_at = flow.clock()
     return blocked

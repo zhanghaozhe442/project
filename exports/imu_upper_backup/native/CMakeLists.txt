@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(imu_upper_backup LANGUAGES C CXX)
+add_subdirectory(lpms)
+add_executable(lpms_capture capture.cpp)
+target_compile_features(lpms_capture PRIVATE cxx_std_17)
+target_link_libraries(lpms_capture PRIVATE rcs_imu_lpms)
+target_include_directories(lpms_capture SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/lpms/include)
+target_compile_options(lpms_capture PRIVATE -Wall -Wextra -Werror)

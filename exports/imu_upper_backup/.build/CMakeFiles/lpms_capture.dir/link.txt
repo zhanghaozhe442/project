@@ -1,0 +1,1 @@
+/usr/bin/c++ -O3 -DNDEBUG CMakeFiles/lpms_capture.dir/capture.cpp.o -o lpms_capture  lpms/librcs_imu_lpms.a -lrt /usr/lib/x86_64-linux-gnu/libudev.so 

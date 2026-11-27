@@ -8,6 +8,7 @@
 """
 
 import sys
+import time
 from pathlib import Path
 
 if __package__ in (None, ''):
@@ -65,6 +66,9 @@ class QRScanNode(Node):
 
         # 如果自动扫码模式，立即开始
         self._done = False
+        self._pending_result = None
+        self._pending_since = 0.0
+        self._republish_timer = self.create_timer(0.3, self._republish_pending_result)
         if self.auto_scan:
             self.detector.start_scan()
             self.get_logger().info('自动扫码模式: 已开始扫码')
@@ -77,14 +81,28 @@ class QRScanNode(Node):
         if self._done:
             return
         self._done = True
+        self._pending_result = None
         self.detector.stop_scan()
         self.get_logger().info(reason)
+
+    def _republish_pending_result(self):
+        if self._done or self._pending_result is None:
+            return
+        self._pending_result.header.stamp = self.get_clock().now().to_msg()
+        self.pub_result.publish(self._pending_result)
+        if time.monotonic() - self._pending_since >= 5.0:
+            self._release('二维码结果已持续发送5s，释放扫码进程')
 
     def trigger_callback(self, msg):
         """接收扫码触发/释放信号"""
         if self._done:
             return
         if msg.data:
+            if self._pending_result is not None:
+                self._pending_result.header.stamp = self.get_clock().now().to_msg()
+                self.pub_result.publish(self._pending_result)
+                self.get_logger().info('收到重触发信号，补发已识别的二维码结果')
+                return
             self.detector.start_scan()
             self.get_logger().info('收到扫码触发信号，开始识别...')
             status = String()
@@ -166,7 +184,10 @@ class QRScanNode(Node):
             self.pub_status.publish(status)
 
             if result.parse_ok:
-                self._release('二维码识别完成，释放扫码进程')
+                self._pending_result = result
+                self._pending_since = time.monotonic()
+                self.detector.stop_scan()
+                self.get_logger().info('二维码结果已发布，等待任务节点确认释放')
 
 
 def main(args=None):

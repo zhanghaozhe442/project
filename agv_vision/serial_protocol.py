@@ -35,7 +35,8 @@ import threading
 import time
 import serial
 from agv_vision.task_code import parse_task_code
-from agv_vision.mcu_heartbeat import decode_heartbeat
+from agv_vision.imu_serial import encode_imu_pose
+from agv_vision.mcu_heartbeat import McuStatusMonitor, decode_heartbeat
 from agv_vision.ring_shift_protocol import (RingShiftProtocolMixin, encode_ring_shift, decode_ring_shift_status)
 
 
@@ -60,7 +61,9 @@ class STM32Protocol(RingShiftProtocolMixin):
     CMD_RAWDATA = 0x33
     CMD_CLEAR_GYRO = 0x51
     CMD_ROTATE = 0x61
+    CMD_IMU_POSE = 0x66
     CMD_CRANE_EXECUTE = 0x44
+    CMD_FORCE_START = 0x46
     CMD_LED = 0x71
     CMD_QRCODE = 0x81          # 二维码专用功能码
 
@@ -103,6 +106,7 @@ class STM32Protocol(RingShiftProtocolMixin):
         self.on_mcu_heartbeat = None
         self.last_mcu_heartbeat = None
         self.init_ring_shift()
+        self.mcu_status_monitor = McuStatusMonitor()
         # 每收到一帧下位机数据都回调: f(name, raw_bytes)
         #   name: 'car_reached' / 'rotate_reached' / 'crane_done' / 'unknown'
         self.on_rx_data = None
@@ -132,6 +136,7 @@ class STM32Protocol(RingShiftProtocolMixin):
     def disconnect(self):
         """断开串口"""
         self.ring_shift_channel.link_changed()
+        self.mcu_status_monitor.disconnect()
         self.last_mcu_heartbeat = None
         self.is_screen_start = False
         self._rx_running = False
@@ -189,6 +194,7 @@ class STM32Protocol(RingShiftProtocolMixin):
                         self._notify_rx('unknown', frame)
                         continue
                     self.last_mcu_heartbeat = heartbeat
+                    self.mcu_status_monitor.observe(heartbeat, link_session=self.ring_shift_session)
                     self._notify_rx('mcu_heartbeat', frame)
                     if self.on_mcu_heartbeat:
                         self.on_mcu_heartbeat(heartbeat)
@@ -244,7 +250,7 @@ class STM32Protocol(RingShiftProtocolMixin):
             except Exception:
                 continue
 
-    def _send_frame(self, func_code, payload_bytes):
+    def _send_frame(self, func_code, payload_bytes, *, require_full_write=False):
         """发送带XOR的指令帧；0x31/0x33为14字节，其余普通指令10字节。"""
         if not self.is_connected:
             return False
@@ -262,7 +268,10 @@ class STM32Protocol(RingShiftProtocolMixin):
         frame[-1] = self.FRAME_TAIL
         with self._lock:
             try:
-                self._serial.write(frame)
+                written = self._serial.write(frame)
+                if require_full_write and written != len(frame):
+                    self._connected = False
+                    return False
                 self._serial.flush()
                 return True
             except serial.SerialException as e:
@@ -289,6 +298,15 @@ class STM32Protocol(RingShiftProtocolMixin):
                 return False
 
     # ========== 高层指令接口 ==========
+
+    def imu_pose_send(self, x_mm, y_mm, yaw_cdeg):
+        """0x66：x/y毫米，yaw为0.01度；三个int16，小端序。"""
+        return self._send_frame(self.CMD_IMU_POSE, encode_imu_pose(x_mm, y_mm, yaw_cdeg),
+                                require_full_write=True)
+
+    def force_start(self):
+        """0x46：请求下位机开启本轮任务；固件须实现该新指令。"""
+        return self._send_frame(self.CMD_FORCE_START, b'\x01', require_full_write=True)
 
     @staticmethod
     def _int_field(value, minimum, maximum, name):

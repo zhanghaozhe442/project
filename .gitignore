@@ -4,5 +4,6 @@
 __pycache__/
 *.pyc
 *.pyo
+.imu_runtime/
 models/ring_ocr/*.onnx
 captures/

@@ -1,0 +1,6 @@
+1_red
+2_yellow
+3_blue
+4_green
+5_black
+6_lightblue

@@ -1,0 +1,10 @@
+{
+  "max_gap_s": 0.1,
+  "max_rate_error_fraction": 0.15,
+  "max_gyro_noise_dps": 0.3,
+  "max_acc_norm_noise_m_s2": 0.15,
+  "max_yaw_noise_deg": 0.5,
+  "max_yaw_drift_deg_min": 1.0,
+  "max_gyro_bias_dps": 3.0,
+  "max_rotation_error_deg": 5.0
+}

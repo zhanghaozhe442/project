@@ -9,7 +9,7 @@
 本节点复用 /camera/image_raw，需另外启动 camera_node 和 serial_bridge_node。
 画面随当前作业脚本切换，等待时显示串口/相机/到位状态；窗口也支持回车确认。
 无桌面环境时仍发布 /material_detect/processed_image。
-粗加工使用ring_process_task模块：环内ROI数字识别与缓存放置，YOLO物料框定位抓回。
+粗加工使用ring_process_task模块：数字缓存放置，抓回检查空环并用YOLO定位物料。
 关闭窗口显示: --ros-args -p show_debug:=false
 
 交互方式：
@@ -1010,7 +1010,7 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
             for name, value in getattr(self, 'ring_vision_config', {}).items():
                 setattr(args, name, value)
             self.flow = RingProcessTask(args, self.flow_log, protocol=self.protocol)
-            self.get_logger().info('粗加工模块: 环内ROI数字识别与缓存放置；YOLO目标物料框定位抓回')
+            self.get_logger().info('粗加工模块: 数字缓存放置；抓回检查裸露数字跳过空环，YOLO定位物料')
         elif stage == 'repository':
             args = repo.parse_args(['--colors', *map(str, self.batch1_colors),
                                     '--positions', *map(str, self.batch1_positions),
@@ -1077,11 +1077,20 @@ class TaskManagerNodeManual(HeartbeatTaskMixin, Node):
     def _step_stage(self):
         flow = self.flow
         controller = getattr(flow, 'view_search', None)
-        if controller is not None and controller.pending is not None:
+        if controller is not None and (
+            controller.pending is not None or controller.state in ('FAILED', 'ERROR', 'RECOVERY')
+        ):
             gate_visual(flow, getattr(flow, 'target_ring', None), {}, self.protocol, True)
-            self._consumed_frame = self._frame_number
-            self._publish_status(controller.reason)
-            return
+            if getattr(controller, 'resumed', False):
+                self._consumed_frame = self._frame_number
+                if callable(getattr(self, 'get_clock', None)):
+                    self.protocol.ring_shift_channel.done_stamp_ns = self.get_clock().now().nanoseconds
+                self._publish_status(controller.reason)
+                return
+            if controller.pending is not None or controller.state in ('FAILED', 'ERROR', 'RECOVERY'):
+                self._consumed_frame = self._frame_number
+                self._publish_status(controller.reason)
+                return
         if self._current_frame is None or self._consumed_frame == self._frame_number:
             received_at = getattr(self, '_last_frame_time', None)
             if (self._current_frame is None or received_at is None

@@ -1,0 +1,12 @@
+path: /home/zhanghaozhe/agv_vision/training/dataset
+train: images/train
+val: images/val
+
+nc: 6
+names:
+  0: '1'
+  1: '2'
+  2: '3'
+  3: '4'
+  4: '5'
+  5: '6'

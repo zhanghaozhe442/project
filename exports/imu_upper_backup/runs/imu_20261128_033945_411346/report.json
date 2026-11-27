@@ -1,0 +1,268 @@
+{
+  "schema": 1,
+  "mode": "stationary",
+  "verdict": "needs_attention",
+  "checks": [
+    {
+      "name": "invalid_samples",
+      "value": 0,
+      "limit": 0,
+      "status": "pass"
+    },
+    {
+      "name": "quaternion_norm_error",
+      "value": 1.4152372918019296e-07,
+      "limit": 0.05,
+      "status": "pass"
+    },
+    {
+      "name": "timestamp_and_yaw_continuity",
+      "value": {
+        "ticks": {
+          "observed": 6000,
+          "duplicates": 0,
+          "resets": 0,
+          "wraps": 0
+        },
+        "yaw_jumps": 0
+      },
+      "limit": 0,
+      "status": "pass"
+    },
+    {
+      "name": "host_gaps",
+      "value": 0,
+      "limit": 0.1,
+      "status": "pass"
+    },
+    {
+      "name": "sample_rate",
+      "value": 100.00862876916528,
+      "limit": 100,
+      "status": "pass"
+    },
+    {
+      "name": "minimum_evaluation_duration_s",
+      "value": 59.9848240479987,
+      "limit": 30.0,
+      "status": "pass"
+    },
+    {
+      "name": "stationary_calibration",
+      "value": "quiet initial window",
+      "limit": null,
+      "status": "pass"
+    },
+    {
+      "name": "yaw_drift_deg_min",
+      "value": -0.7777994526395283,
+      "limit": 1.0,
+      "status": "pass"
+    },
+    {
+      "name": "yaw_noise_deg",
+      "value": 0.2947739476401755,
+      "limit": 0.5,
+      "status": "pass"
+    },
+    {
+      "name": "gyro_x_noise_dps",
+      "value": 1.29838924043384,
+      "limit": 0.3,
+      "status": "fail"
+    },
+    {
+      "name": "gyro_x_mean_dps",
+      "value": 0.004036378605601682,
+      "limit": 3.0,
+      "status": "pass"
+    },
+    {
+      "name": "gyro_y_noise_dps",
+      "value": 0.29956424608723137,
+      "limit": 0.3,
+      "status": "pass"
+    },
+    {
+      "name": "gyro_y_mean_dps",
+      "value": -0.020379587623096697,
+      "limit": 3.0,
+      "status": "pass"
+    },
+    {
+      "name": "gyro_z_noise_dps",
+      "value": 0.5680111880852734,
+      "limit": 0.3,
+      "status": "fail"
+    },
+    {
+      "name": "gyro_z_mean_dps",
+      "value": -0.008682535667983498,
+      "limit": 3.0,
+      "status": "pass"
+    },
+    {
+      "name": "acc_norm_noise_m_s2",
+      "value": 0.05967683314805026,
+      "limit": 0.15,
+      "status": "pass"
+    }
+  ],
+  "failed_checks": [
+    "gyro_x_noise_dps",
+    "gyro_z_noise_dps"
+  ],
+  "samples_total": 6501,
+  "samples_evaluated": 6000,
+  "invalid_samples": 0,
+  "warmup_s": 5.0,
+  "expected_hz": 100,
+  "host_timing": {
+    "duration_s": 59.9848240479987,
+    "average_hz": 100.00862876916528,
+    "period_ms": {
+      "mean": 9.999137197532706,
+      "std": 1.5196774366086248,
+      "min": 6.4693860040279105,
+      "max": 15.139403003558982,
+      "p95": 12.670274300762685
+    },
+    "duplicate_timestamps": 0,
+    "backwards": 0,
+    "gaps": 0,
+    "largest_gap_s": 0.015139403003558982,
+    "estimated_unobserved_samples": 1
+  },
+  "source_timing": null,
+  "raw_ticks": {
+    "observed": 6000,
+    "duplicates": 0,
+    "resets": 0,
+    "wraps": 0
+  },
+  "timing_basis": "host receive time; not sensor sampling clock",
+  "gyro_dps": {
+    "x": {
+      "mean": 0.004036378605601682,
+      "std": 1.29838924043384,
+      "min": -52.57004547119141,
+      "max": 55.07317352294923,
+      "p95": 0.45787758529186273
+    },
+    "y": {
+      "mean": -0.020379587623096697,
+      "std": 0.29956424608723137,
+      "min": -1.1110213994979843,
+      "max": 2.532335281372073,
+      "p95": 0.47610223442316063
+    },
+    "z": {
+      "mean": -0.008682535667983498,
+      "std": 0.5680111880852734,
+      "min": -22.41709327697753,
+      "max": 1.281736731529237,
+      "p95": 0.36455094814300526
+    }
+  },
+  "acceleration_m_s2": {
+    "x": {
+      "mean": 0.08923498786702708,
+      "std": 0.033904632286635546,
+      "min": -0.623602730970085,
+      "max": 0.880400440505147,
+      "p95": 0.133984281083895
+    },
+    "y": {
+      "mean": 0.8587493858706347,
+      "std": 0.04972743785468848,
+      "min": -1.04146318218596,
+      "max": 2.12147485234439,
+      "p95": 0.922095336744562
+    },
+    "z": {
+      "mean": -9.766596372740343,
+      "std": 0.06179703262639356,
+      "min": -11.5232388143182,
+      "max": -7.5963021014601,
+      "p95": -9.71621394227147
+    }
+  },
+  "stationary": {
+    "yaw_change_deg": -0.23804873235332025,
+    "yaw_drift_deg_min": -0.7777994526395283,
+    "yaw_peak_to_peak_deg": 1.1811491037828432,
+    "yaw_detrended_noise_deg": 0.2947739476401755,
+    "accelerometer_norm_m_s2": {
+      "mean": 9.804881301839512,
+      "std": 0.05967683314805026,
+      "min": 7.737486111541935,
+      "max": 11.571728309206769,
+      "p95": 9.856844481276614
+    },
+    "gravity_norm_error_m_s2": -0.0017686981604878582,
+    "gravity_error_is_sensor_bias": false
+  },
+  "rotation": null,
+  "calibration": {
+    "schema": 1,
+    "kind": "single_pose_gyro_bias",
+    "sample_count": 501,
+    "duration_s": 4.999594185996102,
+    "gyro_bias_rad_s": [
+      -0.0003672406977758055,
+      -0.00019901204352832375,
+      0.00028300224639580407
+    ],
+    "yaw_reference_deg": 56.17872535609962,
+    "acceleration_reference_m_s2": [
+      0.09048367776921079,
+      0.8447238684160281,
+      -9.768709408667576
+    ],
+    "notes": "Acceleration reference includes gravity; do not subtract it as sensor bias. Gyro correction does not change the sensor quaternion/yaw."
+  },
+  "calibration_error": null,
+  "limits": {
+    "max_gap_s": 0.1,
+    "max_rate_error_fraction": 0.15,
+    "max_gyro_noise_dps": 0.3,
+    "max_acc_norm_noise_m_s2": 0.15,
+    "max_yaw_noise_deg": 0.5,
+    "max_yaw_drift_deg_min": 1.0,
+    "max_gyro_bias_dps": 3.0,
+    "max_rotation_error_deg": 5.0
+  },
+  "notes": [
+    "Thresholds are editable engineering defaults, not manufacturer specifications.",
+    "This is an IMU evaluation, not an XY localization accuracy certification.",
+    "Host receive time includes SDK buffering/transport scheduling.",
+    "Estimated unobserved samples are not a proven hardware packet-loss count.",
+    "Yaw reset, missing turns during a gap, or sensor restart can invalidate heading continuity."
+  ],
+  "metadata": {
+    "schema": 1,
+    "source": "serial",
+    "port": "/dev/ttyUSB0",
+    "baud": 115200,
+    "requested_evaluation_s": 60.0,
+    "warmup_s": 5.0,
+    "tick_seconds": 0,
+    "interrupted": false,
+    "frame_transform": {
+      "mount_rpy_deg": [
+        0,
+        0,
+        0
+      ],
+      "quaternion_inverse": false
+    },
+    "event": "metadata",
+    "device": "LPMS-BE-S102",
+    "serial": "373033383336511600280038",
+    "firmware": "BE-S102-1.0.1-0920",
+    "configured_hz": 100,
+    "timestamp_unit": "raw_unknown",
+    "all_queued_samples": true,
+    "queue_capacity": 10
+  }
+}

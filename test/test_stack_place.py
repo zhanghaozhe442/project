@@ -316,9 +316,10 @@ class StackPlaceFlow:
         if self.phase == 'WAIT_SERIAL':
             self._try_reconnect()
             return
-        if self.view_search.pending is not None or self.view_search.state in ('ERROR','RECOVERY'):
+        if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
             gate_visual(self,self.target_ring,{},self.protocol,True)
-            return
+            if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
+                return
         if not self.protocol.is_connected:
             self._wait_for_serial('serial disconnected')
             self._try_reconnect()

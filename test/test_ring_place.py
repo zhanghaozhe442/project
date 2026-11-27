@@ -579,12 +579,13 @@ class RingPlaceTest:
         """按本文件的环位顺序完成整段暂存放置。"""
         if self.phase == PHASE_ALIGN and self._consume_place_done():
             return self.place_count == len(self.ring_seq)
-        if self.view_search.pending is not None or self.view_search.state in ('ERROR','RECOVERY'):
+        if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
             gate_visual(self,self.target_ring,{},self.stm32,True)
-            if (self.args.timeout > 0 and self._send_t0 is not None
-                    and time.time() - self._send_t0 > self.args.timeout):
-                raise RuntimeError('暂存区等待当前件0x43超时，粗移状态阻塞')
-            return False
+            if self.view_search.pending is not None or self.view_search.state in ('FAILED','ERROR','RECOVERY'):
+                if (self.args.timeout > 0 and self._send_t0 is not None
+                        and time.time() - self._send_t0 > self.args.timeout):
+                    raise RuntimeError('暂存区等待当前件0x43超时，粗移状态阻塞')
+                return False
         if self.phase == PHASE_ALIGN:
             result = self.detector.process_frame(frame)
             self.step_align(result, self._detect_slots(result, frame))

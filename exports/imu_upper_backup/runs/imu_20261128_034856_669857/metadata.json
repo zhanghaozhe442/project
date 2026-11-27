@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "source": "serial",
+  "port": "/dev/ttyUSB0",
+  "baud": 115200,
+  "requested_evaluation_s": 25.0,
+  "warmup_s": 5.0,
+  "tick_seconds": 0,
+  "interrupted": false,
+  "frame_transform": {
+    "mount_rpy_deg": [
+      0,
+      0,
+      0
+    ],
+    "quaternion_inverse": false
+  },
+  "event": "metadata",
+  "device": "LPMS-BE-S102",
+  "serial": "373033383336511600280038",
+  "firmware": "BE-S102-1.0.1-0920",
+  "configured_hz": 100,
+  "timestamp_unit": "raw_unknown",
+  "all_queued_samples": true,
+  "queue_capacity": 10
+}

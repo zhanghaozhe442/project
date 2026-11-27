@@ -364,11 +364,20 @@ class TaskManagerNode(HeartbeatTaskMixin, Node):
     def _step_stage(self):
         flow = self.flow
         controller = getattr(flow, 'view_search', None)
-        if controller is not None and controller.pending is not None:
+        if controller is not None and (
+            controller.pending is not None or controller.state in ('FAILED', 'ERROR', 'RECOVERY')
+        ):
             gate_visual(flow, getattr(flow, 'target_ring', None), {}, self.protocol, True)
-            self._consumed_frame = self._frame_number
-            self._publish_status(controller.reason)
-            return
+            if getattr(controller, 'resumed', False):
+                self._consumed_frame = self._frame_number
+                if callable(getattr(self, 'get_clock', None)):
+                    self.protocol.ring_shift_channel.done_stamp_ns = self.get_clock().now().nanoseconds
+                self._publish_status(controller.reason)
+                return
+            if controller.pending is not None or controller.state in ('FAILED', 'ERROR', 'RECOVERY'):
+                self._consumed_frame = self._frame_number
+                self._publish_status(controller.reason)
+                return
         if self._current_frame is None or self._consumed_frame == self._frame_number:
             return
         self._consumed_frame = self._frame_number

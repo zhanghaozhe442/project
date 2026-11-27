@@ -1,0 +1,212 @@
+{
+  "schema": 1,
+  "mode": "rotation",
+  "verdict": "within_limits_for_observed_metrics",
+  "checks": [
+    {
+      "name": "invalid_samples",
+      "value": 0,
+      "limit": 0,
+      "status": "pass"
+    },
+    {
+      "name": "quaternion_norm_error",
+      "value": 1.1102230246251565e-16,
+      "limit": 0.05,
+      "status": "pass"
+    },
+    {
+      "name": "timestamp_and_yaw_continuity",
+      "value": {
+        "ticks": {
+          "observed": 2001,
+          "duplicates": 0,
+          "resets": 0,
+          "wraps": 0
+        },
+        "yaw_jumps": 0
+      },
+      "limit": 0,
+      "status": "pass"
+    },
+    {
+      "name": "host_gaps",
+      "value": 0,
+      "limit": 0.1,
+      "status": "pass"
+    },
+    {
+      "name": "sample_rate",
+      "value": 100.0,
+      "limit": 100,
+      "status": "pass"
+    },
+    {
+      "name": "minimum_evaluation_duration_s",
+      "value": 20.0,
+      "limit": 10.0,
+      "status": "pass"
+    },
+    {
+      "name": "rotation_endpoints_quiet",
+      "value": [
+        {
+          "yaw_std_deg": 0.0076351534371256625,
+          "gyro_norm_p95_dps": 0.037134460569223926
+        },
+        {
+          "yaw_std_deg": 0.008065246284267585,
+          "gyro_norm_p95_dps": 0.03851399509363531
+        }
+      ],
+      "limit": "hold still at start/end",
+      "status": "pass"
+    },
+    {
+      "name": "rotation_error_deg",
+      "value": 0.0018136568654654184,
+      "limit": 5.0,
+      "status": "pass"
+    }
+  ],
+  "failed_checks": [],
+  "samples_total": 2501,
+  "samples_evaluated": 2001,
+  "invalid_samples": 0,
+  "warmup_s": 5,
+  "expected_hz": 100,
+  "host_timing": {
+    "duration_s": 20.0,
+    "average_hz": 100.0,
+    "period_ms": {
+      "mean": 10.0,
+      "std": 3.1677408698178924e-11,
+      "min": 9.999999999990905,
+      "max": 10.000000000218279,
+      "p95": 10.000000000104592
+    },
+    "duplicate_timestamps": 0,
+    "backwards": 0,
+    "gaps": 0,
+    "largest_gap_s": 0.010000000000218279,
+    "estimated_unobserved_samples": 0
+  },
+  "source_timing": {
+    "duration_s": 20.0,
+    "average_hz": 100.0,
+    "period_ms": {
+      "mean": 10.0,
+      "std": 2.7761435375121555e-11,
+      "min": 9.999999999990905,
+      "max": 10.000000000104592,
+      "p95": 10.000000000104592
+    },
+    "duplicate_timestamps": 0,
+    "backwards": 0,
+    "gaps": 0,
+    "largest_gap_s": 0.010000000000104592,
+    "estimated_unobserved_samples": 0
+  },
+  "raw_ticks": {
+    "observed": 2001,
+    "duplicates": 0,
+    "resets": 0,
+    "wraps": 0
+  },
+  "timing_basis": "source timestamp",
+  "gyro_dps": {
+    "x": {
+      "mean": 0.00995865000190437,
+      "std": 0.004879897744542589,
+      "min": -0.0066534681723687,
+      "max": 0.025970565179513613,
+      "p95": 0.017718029508121295
+    },
+    "y": {
+      "mean": -0.02010368224545941,
+      "std": 0.004950663214933506,
+      "min": -0.037334673886671735,
+      "max": -0.0030159458435716807,
+      "p95": -0.01196480784729017
+    },
+    "z": {
+      "mean": 18.010974460727308,
+      "std": 14.461050646705013,
+      "min": 0.003729595369964697,
+      "max": 37.72231701579834,
+      "p95": 37.509324339603445
+    }
+  },
+  "acceleration_m_s2": {
+    "x": {
+      "mean": 0.00035438237109578185,
+      "std": 0.01506610346879836,
+      "min": -0.044449437857442736,
+      "max": 0.04576943838329485,
+      "p95": 0.024439427848639738
+    },
+    "y": {
+      "mean": 0.00043798233741879447,
+      "std": 0.0148448087219338,
+      "min": -0.05255206110417021,
+      "max": 0.057456665432322536,
+      "p95": 0.024790055687879665
+    },
+    "z": {
+      "mean": -9.806861679626747,
+      "std": 0.015066005200467962,
+      "min": -9.851917019685496,
+      "max": -9.75281725296707,
+      "p95": -9.78239340769536
+    }
+  },
+  "stationary": null,
+  "rotation": {
+    "reference_turn_deg": 360,
+    "measured_turn_deg": 360.00181365686547,
+    "turn_error_deg": 0.0018136568654654184,
+    "return_error_deg": 0.0018136568654654184,
+    "endpoints": [
+      {
+        "yaw_std_deg": 0.0076351534371256625,
+        "gyro_norm_p95_dps": 0.037134460569223926
+      },
+      {
+        "yaw_std_deg": 0.008065246284267585,
+        "gyro_norm_p95_dps": 0.03851399509363531
+      }
+    ],
+    "physical_reference_required": true
+  },
+  "calibration": null,
+  "calibration_error": null,
+  "limits": {
+    "max_gap_s": 0.1,
+    "max_rate_error_fraction": 0.15,
+    "max_gyro_noise_dps": 0.3,
+    "max_acc_norm_noise_m_s2": 0.15,
+    "max_yaw_noise_deg": 0.5,
+    "max_yaw_drift_deg_min": 1.0,
+    "max_gyro_bias_dps": 3.0,
+    "max_rotation_error_deg": 5.0
+  },
+  "notes": [
+    "Thresholds are editable engineering defaults, not manufacturer specifications.",
+    "This is an IMU evaluation, not an XY localization accuracy certification.",
+    "Host receive time includes SDK buffering/transport scheduling.",
+    "Estimated unobserved samples are not a proven hardware packet-loss count.",
+    "Yaw reset, missing turns during a gap, or sensor restart can invalidate heading continuity."
+  ],
+  "metadata": {
+    "source": "SYNTHETIC example, NOT hardware",
+    "configured_hz": 100,
+    "frame_transform": {
+      "mount_rpy_deg": [
+        0,
+        0,
+        0
+      ],
+      "quaternion_inverse": false
+    }
+  }
+}

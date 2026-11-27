@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "source": "ros",
+  "port": "/dev/ttyUSB0",
+  "baud": 115200,
+  "requested_evaluation_s": 6.0,
+  "warmup_s": 1.0,
+  "tick_seconds": 0,
+  "interrupted": false,
+  "frame_transform": {
+    "mount_rpy_deg": [
+      0,
+      0,
+      0
+    ],
+    "quaternion_inverse": false
+  },
+  "topic": "/rcs_imu/data",
+  "timestamp_note": "ROS header timestamps; original sensor ticks are not present in sensor_msgs/Imu",
+  "capture_error": "No IMU data within 20 seconds; check sensor/ROS topic/domain"
+}

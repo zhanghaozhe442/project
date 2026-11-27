@@ -1,0 +1,3807 @@
+[
+  {
+    "frame": 0,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030707_194.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030707_194.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/00_usb_20261115_030707_194.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          396.67,
+          61.7,
+          508.07,
+          169.24
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          90.49,
+          4.61,
+          208.63,
+          121.97
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          238.88,
+          288.85,
+          336.58,
+          386.99
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 1,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030712_235.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030712_235.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/01_usb_20261115_030712_235.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          305.59,
+          162.13,
+          407.94,
+          259.59
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 2,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030713_302.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030713_302.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/02_usb_20261115_030713_302.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          279.77,
+          160.36,
+          390.17,
+          258.15
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 3,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030715_054.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030715_054.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/03_usb_20261115_030715_054.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          300.21,
+          163.67,
+          409.69,
+          267.83
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 4,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030723_944.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030723_944.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/04_usb_20261115_030723_944.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          40.38,
+          2.89,
+          149.3,
+          81.33
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          318.23,
+          1.53,
+          394.04,
+          88.81
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          189.69,
+          221.85,
+          277.69,
+          305.91
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 5,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030725_539.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030725_539.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/05_usb_20261115_030725_539.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          320.11,
+          109.03,
+          414.11,
+          206.42
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 6,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030726_998.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030726_998.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/06_usb_20261115_030726_998.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          250.02,
+          94.4,
+          356.19,
+          194.92
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 7,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261115_030733_935.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261115_030733_935.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/07_usb_20261115_030733_935.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          280.15,
+          122.54,
+          411.37,
+          241.16
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 8,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222815_159.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222815_159.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/08_usb_20261124_222815_159.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          344.52,
+          93.0,
+          433.9,
+          216.01
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          240.27,
+          196.33,
+          345.78,
+          345.66
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          45.47,
+          107.71,
+          162.5,
+          240.59
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 9,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222816_619.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222816_619.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/09_usb_20261124_222816_619.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          402.56,
+          117.86,
+          495.23,
+          235.45
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          300.72,
+          207.23,
+          400.51,
+          351.27
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          138.07,
+          115.45,
+          228.65,
+          239.24
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 10,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222818_810.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222818_810.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/10_usb_20261124_222818_810.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          392.82,
+          205.88,
+          491.48,
+          318.71
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          246.79,
+          257.44,
+          346.78,
+          397.14
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          155.55,
+          134.07,
+          235.43,
+          250.37
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 11,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222820_567.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222820_567.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/11_usb_20261124_222820_567.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          405.55,
+          145.85,
+          491.35,
+          262.38
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          363.04,
+          252.15,
+          472.49,
+          401.86
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          144.53,
+          205.65,
+          245.81,
+          341.31
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 12,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222825_875.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222825_875.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/12_usb_20261124_222825_875.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          452.38,
+          190.05,
+          552.11,
+          307.4
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          363.22,
+          283.19,
+          473.28,
+          438.64
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          189.8,
+          199.75,
+          280.0,
+          323.18
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 13,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222827_467.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222827_467.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/13_usb_20261124_222827_467.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          37.32,
+          147.64,
+          162.21,
+          284.28
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          351.83,
+          91.99,
+          440.59,
+          221.2
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          262.54,
+          205.66,
+          379.47,
+          369.87
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 14,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222828_399.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222828_399.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/14_usb_20261124_222828_399.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          482.37,
+          129.46,
+          594.98,
+          257.82
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          379.52,
+          220.91,
+          505.54,
+          380.3
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          211.42,
+          128.78,
+          300.53,
+          257.57
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 15,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222829_391.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222829_391.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/15_usb_20261124_222829_391.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          416.4,
+          205.83,
+          513.17,
+          330.01
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          312.32,
+          306.75,
+          429.19,
+          473.12
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          133.11,
+          214.35,
+          230.8,
+          346.3
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 16,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222830_455.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222830_455.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/16_usb_20261124_222830_455.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          383.71,
+          76.94,
+          487.16,
+          212.57
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          65.85,
+          94.28,
+          185.0,
+          233.52
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          276.78,
+          186.55,
+          389.93,
+          353.3
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 17,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222831_979.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222831_979.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/17_usb_20261124_222831_979.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          412.91,
+          239.04,
+          536.63,
+          396.89
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          514.48,
+          137.53,
+          634.95,
+          268.14
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          243.52,
+          152.05,
+          330.78,
+          275.25
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 18,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222834_799.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222834_799.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/18_usb_20261124_222834_799.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          339.96,
+          154.73,
+          404.53,
+          242.4
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          277.92,
+          232.15,
+          352.45,
+          335.13
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          138.09,
+          177.8,
+          210.97,
+          272.8
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 19,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222836_722.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222836_722.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/19_usb_20261124_222836_722.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          419.02,
+          137.46,
+          517.35,
+          258.73
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          314.72,
+          223.55,
+          424.75,
+          377.47
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          150.62,
+          135.62,
+          242.24,
+          261.4
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 20,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222838_450.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222838_450.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/20_usb_20261124_222838_450.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          57.38,
+          255.68,
+          214.25,
+          432.09
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          213.27,
+          129.22,
+          306.22,
+          258.87
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 21,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222845_118.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222845_118.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/21_usb_20261124_222845_118.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          169.01,
+          237.53,
+          292.15,
+          414.36
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          0.0,
+          134.35,
+          69.3,
+          265.81
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          344.35,
+          133.46,
+          437.92,
+          268.0
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          505.6,
+          276.25,
+          639.0,
+          442.17
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 22,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222846_310.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222846_310.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/22_usb_20261124_222846_310.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          132.46,
+          245.18,
+          264.74,
+          423.94
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          0.01,
+          179.98,
+          40.54,
+          268.02
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          318.03,
+          134.58,
+          410.7,
+          271.8
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          481.32,
+          275.02,
+          639.0,
+          461.73
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 23,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222857_781.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222857_781.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/23_usb_20261124_222857_781.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          416.7,
+          141.48,
+          499.64,
+          256.83
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          321.24,
+          201.0,
+          424.04,
+          352.73
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          0.04,
+          252.62,
+          128.45,
+          430.87
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          162.35,
+          146.88,
+          247.22,
+          265.27
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 24,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222900_501.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222900_501.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/24_usb_20261124_222900_501.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          109.73,
+          153.0,
+          211.96,
+          281.5
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          27.73,
+          243.57,
+          173.09,
+          418.31
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          468.51,
+          205.18,
+          584.94,
+          329.57
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          336.14,
+          296.57,
+          469.58,
+          467.9
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 25,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222903_554.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222903_554.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/25_usb_20261124_222903_554.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          295.02,
+          121.46,
+          441.81,
+          275.19
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          165.94,
+          278.97,
+          296.95,
+          398.64
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 26,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222904_382.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222904_382.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/26_usb_20261124_222904_382.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          301.93,
+          130.62,
+          447.51,
+          280.18
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          168.95,
+          281.44,
+          302.89,
+          402.81
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 27,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222919_149.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222919_149.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/27_usb_20261124_222919_149.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          339.6,
+          119.65,
+          471.77,
+          279.12
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          141.1,
+          105.79,
+          286.09,
+          271.79
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          588.3,
+          145.62,
+          639.0,
+          260.35
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          490.25,
+          1.88,
+          582.59,
+          71.61
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 28,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222921_505.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222921_505.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/28_usb_20261124_222921_505.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          358.87,
+          186.08,
+          458.16,
+          315.66
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          218.49,
+          290.01,
+          344.53,
+          460.0
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          45.67,
+          168.41,
+          162.81,
+          306.6
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 29,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222925_289.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222925_289.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/29_usb_20261124_222925_289.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          372.63,
+          258.93,
+          482.28,
+          395.13
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          86.84,
+          164.67,
+          176.16,
+          293.1
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          158.12,
+          259.09,
+          263.19,
+          410.74
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 30,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222930_206.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222930_206.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/30_usb_20261124_222930_206.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          260.0,
+          158.0,
+          349.0,
+          295.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 31,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222932_446.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222932_446.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/31_usb_20261124_222932_446.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          458.0,
+          123.0,
+          564.0,
+          268.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 32,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222933_842.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222933_842.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/32_usb_20261124_222933_842.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          150.0,
+          219.0,
+          249.0,
+          365.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 33,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222934_774.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222934_774.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/33_usb_20261124_222934_774.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          192.0,
+          100.0,
+          287.0,
+          247.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 34,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222940_478.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222940_478.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/34_usb_20261124_222940_478.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          222.5,
+          180.35,
+          316.72,
+          310.45
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          366.61,
+          177.51,
+          453.48,
+          288.38
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 35,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222941_407.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222941_407.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/35_usb_20261124_222941_407.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          99.78,
+          171.27,
+          212.52,
+          316.4
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          270.12,
+          167.15,
+          351.94,
+          286.16
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 36,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222942_734.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222942_734.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/36_usb_20261124_222942_734.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          321.49,
+          200.55,
+          414.47,
+          330.34
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          460.87,
+          197.83,
+          546.72,
+          311.63
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 37,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222943_531.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222943_531.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/37_usb_20261124_222943_531.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          345.0,
+          271.45,
+          432.04,
+          392.95
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          193.39,
+          274.77,
+          292.11,
+          413.99
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 38,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222944_695.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222944_695.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/38_usb_20261124_222944_695.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          215.95,
+          68.94,
+          315.19,
+          209.29
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          370.08,
+          65.91,
+          451.16,
+          189.93
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 39,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222945_391.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222945_391.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/39_usb_20261124_222945_391.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          200.03,
+          168.86,
+          296.2,
+          303.7
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          345.0,
+          168.0,
+          432.0,
+          290.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 40,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222946_249.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222946_249.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/40_usb_20261124_222946_249.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          324.2,
+          166.12,
+          420.68,
+          297.04
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          469.66,
+          162.06,
+          552.52,
+          280.2
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 41,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222947_247.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222947_247.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/41_usb_20261124_222947_247.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          110.77,
+          181.98,
+          217.31,
+          322.84
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          274.87,
+          184.94,
+          357.09,
+          300.99
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 42,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222948_043.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222948_043.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/42_usb_20261124_222948_043.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          177.37,
+          259.02,
+          277.33,
+          397.72
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          327.31,
+          263.55,
+          414.45,
+          380.22
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 43,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222949_007.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222949_007.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/43_usb_20261124_222949_007.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          223.22,
+          76.94,
+          323.81,
+          214.89
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          377.32,
+          74.42,
+          454.2,
+          197.95
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 44,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222949_903.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222949_903.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/44_usb_20261124_222949_903.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          349.06,
+          119.99,
+          444.26,
+          250.44
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          491.81,
+          122.1,
+          587.57,
+          242.49
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 45,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222951_095.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222951_095.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/45_usb_20261124_222951_095.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          169.95,
+          238.09,
+          274.35,
+          371.56
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          323.02,
+          236.75,
+          405.02,
+          350.96
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 46,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_222952_143.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_222952_143.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/46_usb_20261124_222952_143.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          269.3,
+          101.2,
+          368.3,
+          235.61
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          417.83,
+          97.56,
+          502.62,
+          214.31
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 47,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223003_942.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223003_942.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/47_usb_20261124_223003_942.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          89.32,
+          189.38,
+          206.74,
+          351.36
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          241.83,
+          191.25,
+          340.57,
+          342.6
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 48,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223004_676.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223004_676.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/48_usb_20261124_223004_676.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          148.78,
+          228.58,
+          262.44,
+          394.08
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          294.07,
+          247.05,
+          399.82,
+          396.21
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 49,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223005_472.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223005_472.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/49_usb_20261124_223005_472.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          81.65,
+          66.61,
+          210.78,
+          254.02
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          255.07,
+          77.49,
+          360.4,
+          244.49
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 50,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223007_096.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223007_096.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/50_usb_20261124_223007_096.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          24.0,
+          213.0,
+          164.0,
+          407.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 51,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223029_557.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223029_557.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/51_usb_20261124_223029_557.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          221.94,
+          97.4,
+          310.01,
+          203.81
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          362.6,
+          282.79,
+          459.66,
+          368.6
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          412.49,
+          69.69,
+          508.09,
+          178.43
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 52,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223030_389.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223030_389.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/52_usb_20261124_223030_389.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          159.91,
+          126.34,
+          264.34,
+          233.74
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          328.93,
+          311.42,
+          423.06,
+          399.16
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          372.51,
+          87.39,
+          467.55,
+          194.59
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 53,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223034_005.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223034_005.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/53_usb_20261124_223034_005.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          148.58,
+          72.09,
+          252.82,
+          182.29
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          312.49,
+          263.87,
+          406.25,
+          351.56
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          388.98,
+          41.55,
+          484.98,
+          152.86
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 54,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223035_001.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223035_001.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/54_usb_20261124_223035_001.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          48.7,
+          133.63,
+          183.05,
+          238.52
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          269.94,
+          289.11,
+          368.73,
+          380.02
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          311.42,
+          51.51,
+          396.44,
+          163.97
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 55,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223035_898.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223035_898.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/55_usb_20261124_223035_898.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          329.07,
+          306.76,
+          436.81,
+          397.83
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          199.09,
+          96.52,
+          289.51,
+          204.23
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          425.5,
+          105.11,
+          540.65,
+          205.53
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 56,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223037_722.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223037_722.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/56_usb_20261124_223037_722.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          388.43,
+          307.84,
+          498.0,
+          391.83
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          308.63,
+          94.13,
+          392.22,
+          193.33
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          505.74,
+          148.92,
+          621.0,
+          240.47
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 57,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223041_441.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223041_441.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/57_usb_20261124_223041_441.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          148.54,
+          55.98,
+          253.17,
+          170.31
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          303.67,
+          250.99,
+          397.04,
+          338.41
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          387.23,
+          40.36,
+          487.1,
+          153.42
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 58,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223042_334.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223042_334.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/58_usb_20261124_223042_334.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          92.9,
+          151.05,
+          210.08,
+          245.14
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          297.52,
+          267.85,
+          388.96,
+          351.47
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          316.87,
+          53.05,
+          397.66,
+          156.86
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 59,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223050_926.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223050_926.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/59_usb_20261124_223050_926.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          173.31,
+          151.2,
+          268.55,
+          246.8
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          391.69,
+          94.95,
+          473.03,
+          202.66
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          330.94,
+          319.75,
+          419.83,
+          409.78
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 60,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223055_271.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223055_271.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/60_usb_20261124_223055_271.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          109.75,
+          108.42,
+          222.99,
+          221.46
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          368.28,
+          84.03,
+          459.17,
+          201.63
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          265.21,
+          324.46,
+          361.74,
+          419.48
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 61,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223057_231.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223057_231.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/61_usb_20261124_223057_231.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          156.1,
+          122.85,
+          246.65,
+          223.94
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          289.31,
+          331.2,
+          382.23,
+          418.48
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          382.14,
+          123.33,
+          482.88,
+          219.79
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 62,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223058_422.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223058_422.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/62_usb_20261124_223058_422.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          100.52,
+          173.88,
+          217.52,
+          266.94
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          337.49,
+          48.77,
+          423.32,
+          163.78
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          324.35,
+          304.19,
+          416.52,
+          393.89
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 63,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223104_163.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223104_163.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/63_usb_20261124_223104_163.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          27.99,
+          192.2,
+          169.71,
+          294.57
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          244.26,
+          200.03,
+          343.97,
+          297.15
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          437.7,
+          205.74,
+          571.57,
+          300.78
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 64,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223107_878.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223107_878.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/64_usb_20261124_223107_878.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          82.34,
+          118.43,
+          216.43,
+          230.9
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          287.53,
+          153.92,
+          382.15,
+          258.51
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          454.57,
+          165.13,
+          592.82,
+          269.98
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 65,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223116_044.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223116_044.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/65_usb_20261124_223116_044.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          433.73,
+          44.61,
+          567.89,
+          169.64
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          193.96,
+          45.18,
+          300.59,
+          173.39
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          3.03,
+          39.02,
+          142.27,
+          176.23
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 66,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223126_725.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223126_725.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/66_usb_20261124_223126_725.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          285.94,
+          113.48,
+          382.72,
+          227.63
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          389.6,
+          138.69,
+          506.96,
+          248.81
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          189.22,
+          104.29,
+          284.46,
+          221.27
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 67,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223130_044.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223130_044.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/67_usb_20261124_223130_044.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          244.17,
+          174.4,
+          340.23,
+          283.88
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          404.23,
+          153.1,
+          523.36,
+          267.23
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          185.58,
+          4.54,
+          287.41,
+          136.07
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 68,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223131_005.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223131_005.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/68_usb_20261124_223131_005.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          166.62,
+          247.02,
+          279.68,
+          347.62
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          600.14,
+          103.93,
+          639.0,
+          196.27
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          78.37,
+          99.35,
+          203.35,
+          216.06
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          331.06,
+          178.35,
+          426.21,
+          289.91
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 69,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223135_355.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223135_355.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/69_usb_20261124_223135_355.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          387.34,
+          59.33,
+          491.42,
+          179.98
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          238.59,
+          266.52,
+          335.05,
+          361.29
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          173.67,
+          91.86,
+          284.11,
+          206.39
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          396.99,
+          241.31,
+          515.09,
+          335.46
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 70,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223137_145.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223137_145.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/70_usb_20261124_223137_145.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          381.63,
+          142.42,
+          473.57,
+          234.87
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          237.95,
+          294.96,
+          318.98,
+          376.26
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          204.36,
+          140.08,
+          290.39,
+          237.42
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          373.79,
+          289.73,
+          476.94,
+          376.24
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 71,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223139_401.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223139_401.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/71_usb_20261124_223139_401.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          376.42,
+          59.22,
+          478.34,
+          191.14
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          202.0,
+          224.24,
+          316.16,
+          361.98
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          383.91,
+          213.44,
+          515.11,
+          347.59
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          164.95,
+          63.69,
+          266.86,
+          199.38
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 72,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223140_993.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223140_993.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/72_usb_20261124_223140_993.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          373.64,
+          87.55,
+          472.4,
+          182.75
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          223.7,
+          243.35,
+          303.43,
+          323.62
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          607.9,
+          245.05,
+          639.0,
+          324.55
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          182.11,
+          73.93,
+          275.33,
+          179.97
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          358.7,
+          238.53,
+          464.47,
+          321.71
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 73,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223142_221.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223142_221.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/73_usb_20261124_223142_221.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          495.1,
+          163.33,
+          621.36,
+          253.7
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          344.12,
+          308.28,
+          437.85,
+          395.17
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          315.99,
+          153.7,
+          401.25,
+          247.33
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          483.74,
+          310.71,
+          618.27,
+          400.16
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 74,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223148_656.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223148_656.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/74_usb_20261124_223148_656.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          394.68,
+          232.9,
+          538.46,
+          344.52
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          307.55,
+          49.44,
+          409.85,
+          185.9
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 75,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223150_645.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223150_645.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/75_usb_20261124_223150_645.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          277.39,
+          91.9,
+          383.47,
+          221.52
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          376.3,
+          268.12,
+          515.78,
+          381.83
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 76,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223155_758.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223155_758.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/76_usb_20261124_223155_758.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          319.25,
+          23.29,
+          425.03,
+          160.96
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          178.12,
+          204.39,
+          306.74,
+          309.9
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          419.77,
+          195.36,
+          552.45,
+          306.42
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 77,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223204_782.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223204_782.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/77_usb_20261124_223204_782.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          320.45,
+          99.83,
+          429.33,
+          216.2
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          251.92,
+          287.43,
+          355.71,
+          394.56
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          446.98,
+          215.76,
+          588.91,
+          319.2
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          369.19,
+          407.48,
+          479.94,
+          479.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 78,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223211_382.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223211_382.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/78_usb_20261124_223211_382.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          276.09,
+          12.75,
+          372.74,
+          148.11
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          204.29,
+          199.13,
+          317.56,
+          308.47
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          404.92,
+          109.78,
+          526.16,
+          233.36
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          335.75,
+          330.81,
+          450.83,
+          441.29
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 79,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223218_018.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223218_018.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/79_usb_20261124_223218_018.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          150.79,
+          238.41,
+          291.44,
+          334.18
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          290.63,
+          106.19,
+          408.41,
+          227.45
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          314.56,
+          325.19,
+          440.98,
+          463.79
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          488.84,
+          243.43,
+          630.89,
+          361.59
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          0.0,
+          100.0,
+          96.0,
+          183.0
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          0.0,
+          182.0,
+          94.0,
+          264.0
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 80,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223220_838.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223220_838.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/80_usb_20261124_223220_838.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          168.88,
+          101.19,
+          292.99,
+          215.05
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          258.87,
+          257.79,
+          378.79,
+          362.63
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          341.1,
+          34.42,
+          441.89,
+          168.91
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          445.09,
+          243.19,
+          569.9,
+          351.08
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          18.5,
+          2.41,
+          150.49,
+          85.08
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 81,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223229_662.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223229_662.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/81_usb_20261124_223229_662.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          183.71,
+          157.84,
+          333.7,
+          301.55
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          393.71,
+          152.29,
+          531.38,
+          303.58
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 82,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223232_682.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223232_682.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/82_usb_20261124_223232_682.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          330.52,
+          197.39,
+          471.1,
+          350.29
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          410.7,
+          29.5,
+          569.48,
+          216.12
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 83,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223237_362.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223237_362.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/83_usb_20261124_223237_362.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          132.78,
+          74.57,
+          322.39,
+          259.65
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          364.44,
+          33.35,
+          518.93,
+          224.93
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 84,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223243_002.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223243_002.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/84_usb_20261124_223243_002.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          389.42,
+          131.25,
+          511.3,
+          244.35
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          244.9,
+          127.38,
+          357.32,
+          242.23
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          608.93,
+          0.0,
+          639.0,
+          46.62
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 85,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223246_719.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223246_719.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/85_usb_20261124_223246_719.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          341.73,
+          214.99,
+          461.57,
+          327.67
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          326.32,
+          49.63,
+          433.9,
+          178.23
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          0.0,
+          261.39,
+          25.35,
+          378.01
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 86,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223258_186.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223258_186.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/86_usb_20261124_223258_186.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          216.23,
+          290.54,
+          332.2,
+          434.37
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          322.27,
+          246.0,
+          438.7,
+          388.5
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 87,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223259_378.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223259_378.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/87_usb_20261124_223259_378.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          176.19,
+          357.84,
+          297.46,
+          479.0
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          285.4,
+          307.87,
+          392.86,
+          449.93
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 88,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223302_002.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223302_002.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/88_usb_20261124_223302_002.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          133.86,
+          335.63,
+          265.82,
+          477.25
+        ]
+      },
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          243.94,
+          275.88,
+          355.43,
+          410.02
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 89,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223308_503.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223308_503.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/89_usb_20261124_223308_503.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          402.4,
+          69.56,
+          534.83,
+          237.54
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          194.11,
+          122.39,
+          323.43,
+          302.97
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          2.75,
+          0.0,
+          99.32,
+          54.98
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 90,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223404_436.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223404_436.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/90_usb_20261124_223404_436.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 4,
+        "color_id": 5,
+        "name": "black",
+        "xyxy": [
+          357.74,
+          74.39,
+          493.61,
+          209.92
+        ]
+      },
+      {
+        "class_id": 0,
+        "color_id": 1,
+        "name": "red",
+        "xyxy": [
+          180.72,
+          76.5,
+          318.32,
+          210.01
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 91,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223409_412.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223409_412.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/91_usb_20261124_223409_412.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          295.45,
+          120.32,
+          419.01,
+          258.19
+        ]
+      },
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          171.68,
+          231.71,
+          330.22,
+          355.82
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 92,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223421_068.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223421_068.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/92_usb_20261124_223421_068.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": []
+  },
+  {
+    "frame": 93,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223439_966.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223439_966.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/93_usb_20261124_223439_966.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          295.01,
+          144.41,
+          429.39,
+          330.41
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          142.49,
+          140.25,
+          297.8,
+          322.5
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 94,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223442_622.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223442_622.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/94_usb_20261124_223442_622.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          326.55,
+          188.79,
+          456.17,
+          373.43
+        ]
+      },
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          101.17,
+          137.14,
+          267.59,
+          316.65
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 95,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223446_503.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223446_503.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/95_usb_20261124_223446_503.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 2,
+        "color_id": 3,
+        "name": "blue",
+        "xyxy": [
+          151.82,
+          269.55,
+          292.48,
+          442.55
+        ]
+      },
+      {
+        "class_id": 5,
+        "color_id": 6,
+        "name": "lightblue",
+        "xyxy": [
+          360.1,
+          266.29,
+          481.05,
+          443.68
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 96,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223457_683.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223457_683.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/96_usb_20261124_223457_683.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          168.61,
+          275.3,
+          303.24,
+          433.74
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          335.73,
+          187.21,
+          449.53,
+          334.28
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 97,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223459_543.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223459_543.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/97_usb_20261124_223459_543.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          319.65,
+          318.85,
+          445.13,
+          464.88
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          467.24,
+          245.97,
+          607.33,
+          395.91
+        ]
+      }
+    ]
+  },
+  {
+    "frame": 98,
+    "image": "/home/zhanghaozhe/agv_vision/captures/usb_20261124_223501_235.jpg",
+    "label": "/home/zhanghaozhe/agv_vision/captures_annotated/labels/usb_20261124_223501_235.txt",
+    "vis": "/home/zhanghaozhe/agv_vision/captures_annotated/vis/98_usb_20261124_223501_235.jpg",
+    "width": 640,
+    "height": 480,
+    "boxes": [
+      {
+        "class_id": 3,
+        "color_id": 4,
+        "name": "green",
+        "xyxy": [
+          76.33,
+          213.96,
+          199.71,
+          349.12
+        ]
+      },
+      {
+        "class_id": 1,
+        "color_id": 2,
+        "name": "yellow",
+        "xyxy": [
+          215.45,
+          147.57,
+          299.05,
+          266.4
+        ]
+      }
+    ]
+  }
+]

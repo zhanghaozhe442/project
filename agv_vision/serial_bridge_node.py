@@ -26,11 +26,12 @@ from std_msgs.msg import String, Bool
 from sensor_msgs.msg import Image
 
 from agv_vision.serial_protocol import STM32Protocol
+from agv_vision.imu_serial import ImuSerialMixin
 from agv_vision.mcu_heartbeat import McuStartupGate, McuStatusMonitor, HEARTBEAT_DEFAULTS
 from agv_vision.screen_start import ScreenStartGate, SCREEN_START_DEFAULTS, screen_start_qos
 
 
-class SerialBridgeNode(Node):
+class SerialBridgeNode(ImuSerialMixin, Node):
     """STM32串口桥接ROS2节点"""
 
     def __init__(self):
@@ -51,6 +52,8 @@ class SerialBridgeNode(Node):
         self._heartbeat_instance = uuid.uuid4().hex
         self._mcu_was_connected = False
         self._manual_start_pending = False
+        self._task_phase = None
+        self._task_status_at = float('-inf')
 
         port = self.get_parameter('serial_port').value
         baud = self.get_parameter('baud_rate').value
@@ -87,8 +90,14 @@ class SerialBridgeNode(Node):
             String, '/serial_bridge/screen_start', screen_start_qos())
         self.sub_manual_start = self.create_subscription(
             Bool, '/task/manual_start', self._manual_start_callback, 10)
+        self.sub_force_start = self.create_subscription(
+            Bool, '/task/force_start', self._force_start_callback, 10)
+        self.sub_task_status = self.create_subscription(
+            String, '/task/status', self._task_status_callback, 10)
         self.pub_start_status = self.create_publisher(
             String, '/serial_bridge/start_status', screen_start_qos())
+
+        self._init_imu_forwarding()
 
         # 状态发布定时器
         self.status_timer = self.create_timer(0.5, self.status_timer_callback)
@@ -127,6 +136,7 @@ class SerialBridgeNode(Node):
           "RAWDATA x y [target_index [yaw]]" - 平面坐标/转盘索引，未配置填0
           "CRANE_EXECUTE action [slot]" - 抓取/放置及可选车上槽号
           "CONNECT" / "DISCONNECT" - 串口连接
+          "FORCE_START" - 下发0x46并放行本轮状态机
           "CIRCLE_CENTRE ox oy [ring_id [yaw]]" - 偏移mm、物理环号、偏航角度
         """
         parts = msg.data.strip().split()
@@ -140,12 +150,17 @@ class SerialBridgeNode(Node):
             'SELECT_RING': (2,), 'LED': (1, 2), 'CLEAR_GYRO': (1,),
             'POS_CALI': (3,), 'CIRCLE_CENTRE': (3, 4, 5), 'RAWDATA': (3, 4, 5),
             'CRANE_EXECUTE': (2, 3), 'QRCODE': (2,), 'CONNECT': (1,), 'DISCONNECT': (1,),
+            'FORCE_START': (1,),
         }
         if cmd not in expected:
             self.get_logger().warn(f'未知指令: {msg.data}')
             return
         if len(parts) not in expected[cmd]:
             self.get_logger().error(f'指令参数数量错误: {msg.data}')
+            return
+
+        if cmd == 'FORCE_START':
+            self._force_start_callback(Bool(data=True))
             return
 
         screen_gate = getattr(self, 'screen_start_gate', None)
@@ -336,9 +351,40 @@ class SerialBridgeNode(Node):
         pending = bool(getattr(self, '_manual_start_pending', False))
         status = dict(connected=bool(self.stm32.is_connected), pending=pending,
                       released=gate.received, started=gate.started, error=gate.error,
+                      forced=self.startup_gate.forced,
                       can_request=gate.enabled and not (pending or gate.received or gate.started or gate.error),
                       bridge_instance=self._heartbeat_instance, received_monotonic_ns=time.monotonic_ns())
         publisher.publish(String(data=json.dumps(status)))
+
+    def _task_status_callback(self, msg):
+        self._task_phase = msg.data.split(':', 1)[0].strip()
+        self._task_status_at = time.monotonic()
+
+    def _force_start_callback(self, msg):
+        if not msg.data:
+            return
+        screen_gate, gate = self.screen_start_gate, self.startup_gate
+        if (getattr(self, '_task_phase', None) not in ('wait_screen_start', 'wait_mcu_heartbeat')
+                or time.monotonic() - getattr(self, '_task_status_at', float('-inf')) >= 3.):
+            self.get_logger().warn('强制启动未放行：需要最新的任务等待启动状态')
+            return
+        if (screen_gate.started or gate.started or screen_gate.error is not None
+                or gate.error is not None or gate.forced):
+            self.get_logger().warn('强制启动未放行：本轮已启动或存在错误，请先处理故障')
+            return
+        if not self.stm32.is_connected:
+            self.get_logger().warn('强制启动未发送：串口未连接，连接后请重新输入命令')
+            return
+        if not self.stm32.force_start():
+            self.get_logger().error('0x46强制启动发送失败，未放行状态机；请检查串口')
+            return
+        gate.force_start(bridge_instance=self._heartbeat_instance,
+                         link_session=self.stm32.ring_shift_session)
+        gate.try_start()
+        self._on_screen_start(source='force')
+        screen_gate.try_start()
+        self._publish_start_status()
+        self.get_logger().warn('[强制启动] TX 39 46 01 00 00 00 00 00 47 FF；已放行本轮状态机')
 
     def _manual_start_callback(self, msg):
         if not msg.data:
@@ -365,8 +411,10 @@ class SerialBridgeNode(Node):
                                        link_session=self.stm32.ring_shift_session)
         self.pub_screen_start.publish(String(data=json.dumps(payload)))
         self._publish_start_status()
-        self.get_logger().info('[手动启动] 放行请求已发布' if source == 'manual' else
-                               '[RX 0x45] 屏幕启动按钮: 45 FF FF 45')
+        messages = {'manual': '[手动启动] 放行请求已发布',
+                    'force': '[强制启动] 放行事件已发布',
+                    'screen': '[RX 0x45] 屏幕启动按钮: 45 FF FF 45'}
+        self.get_logger().info(messages[source])
 
     def _on_mcu_heartbeat(self, heartbeat):
         payload = asdict(heartbeat)

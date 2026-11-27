@@ -1,0 +1,12 @@
+{
+  "source": "SYNTHETIC example, NOT hardware",
+  "configured_hz": 100,
+  "frame_transform": {
+    "mount_rpy_deg": [
+      0,
+      0,
+      0
+    ],
+    "quaternion_inverse": false
+  }
+}

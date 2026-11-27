@@ -38,14 +38,137 @@ class ProcessModuleTests(unittest.TestCase):
 
     def frames(self): return [bytes(call.args[0]) for call in self.protocol._serial.write.call_args_list]
 
-    def test_grab_uses_yolo_xy_and_original_car_slot_without_hough_or_digits(self):
-        self.flow.detector.process_frame=Mock(side_effect=AssertionError('抓回不使用环心'))
-        self.flow.identity.process=Mock(side_effect=AssertionError('抓回不依赖数字'))
+    def test_grab_uses_yolo_xy_and_original_car_slot_when_no_digit_is_visible(self):
+        self.flow.detector.process_frame=Mock(return_value={})
         self.flow.step_frame(self.frame)
         frame=self.frames()[-1]
         self.assertEqual(frame[1],0x33)
         self.assertEqual(struct.unpack('<hhHf',frame[2:-2]),(111,-222,1,0.))
         self.flow.material_detector.box_width_to_mm.assert_called_once_with((70,120,90,158),self.flow.converter)
+
+    def digit_samples(self, label=None, confidence=.999):
+        self.flow.detector.process_frame=Mock(return_value=dict(
+            detected=True,center_x=320,center_y=240,min_radius=20))
+        worker=Mock(max_age=.8)
+        self.flow.identity.worker=worker
+        self.sample=0
+        def poll(context=()):
+            self.sample+=1
+            track=self.flow.identity.tracker._tracks[0]
+            return [dict(cx=320.,cy=240.,ring_id=label,id_confidence=confidence,
+                         _track_token=track['token'],_track_revision=track['revision'],
+                         _identity_sample=self.sample)]
+        worker.poll.side_effect=poll
+        return worker
+
+    def test_each_exposed_target_digit_skips_without_grab_or_completion_feedback(self):
+        for ring in (1,2,3):
+            with self.subTest(ring=ring),contextlib.redirect_stdout(io.StringIO()):
+                self.flow.grab_order=(ring,)
+                self.flow.grab_idx=self.flow.grab_count=0
+                self.flow.phase=legacy.PHASE_GRAB
+                self.flow.target_ring=ring
+                self.flow._reset_ring_state()
+                self.flow.identity.tracker.reset()
+                self.flow.skipped_grab_rings=[]
+                self.flow.view_search.reference_ring=2
+                self.flow._placed_rings={ring}
+                self.digit_samples(ring)
+                self.assertFalse(self.flow.step_frame(self.frame))
+                self.assertFalse(self.flow.step_frame(self.frame))
+                self.assertTrue(self.flow.step_frame(self.frame))
+                self.assertEqual(self.flow.skipped_grab_rings,[ring])
+                self.assertEqual(self.flow.grab_count,1)
+                self.assertNotIn(ring,self.flow._placed_rings)
+                self.assertEqual(self.flow.view_search.reference_ring,2)
+                self.assertFalse(self.flow._waiting_done)
+        self.assertFalse(self.frames())
+
+    def test_skip_advances_once_and_next_material_keeps_original_car_slot(self):
+        worker=self.digit_samples(3)
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3): self.flow.step_frame(self.frame)
+        self.assertEqual((self.flow.grab_count,self.flow.target_ring),(1,2))
+        self.assertIsNone(self.flow._last_grab_detection)
+        self.assertFalse(self.frames())
+        worker.poll.side_effect=None; worker.poll.return_value=[]
+        self.flow.material_detector.detect_all.return_value=[self.material(color=1)]
+        self.flow.step_frame(self.frame)
+        self.assertEqual(struct.unpack('<hhHf',self.frames()[-1][2:-2]),(111,-222,2,0.))
+        self.assertEqual(worker.poll.call_args.kwargs['context'],('grab',1))
+
+    def test_other_digit_or_low_confidence_does_not_skip(self):
+        self.flow.material_detector.detect_all.return_value=[]
+        for label,score in ((1,.999),(3,.2),(None,0.)):
+            with self.subTest(label=label,score=score):
+                self.digit_samples(label,score)
+                for _ in range(5): self.flow.step_frame(self.frame)
+                self.assertEqual(self.flow.grab_count,0)
+        self.assertFalse(self.frames())
+
+    def test_cached_id_and_replayed_sample_are_not_exposure_confirmation(self):
+        self.flow.material_detector.detect_all.return_value=[]
+        worker=self.digit_samples(3)
+        self.flow.step_frame(self.frame)
+        saved=worker.poll.side_effect(context=('grab',0))
+        worker.poll.side_effect=None; worker.poll.return_value=saved
+        for _ in range(5): self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow.grab_count,0)
+        worker.poll.return_value=[]
+        for _ in range(5): self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow.grab_count,0)
+        self.assertFalse(self.frames())
+
+    def test_active_grab_waits_for_real_feedback_even_if_digit_becomes_visible(self):
+        self.flow.step_frame(self.frame)
+        self.flow.detector.process_frame=Mock(side_effect=AssertionError('机械动作中不跳过'))
+        for _ in range(4): self.flow.step_frame(self.frame)
+        self.assertTrue(self.flow._waiting_done)
+        self.assertEqual(self.flow.grab_count,0)
+        self.assertEqual(self.flow.skipped_grab_rings,[])
+
+    def test_pending_shift_does_not_read_digits_or_skip(self):
+        self.flow.view_search.pending={}
+        self.flow._search_missing_target=Mock(return_value=True)
+        self.flow.detector.process_frame=Mock(side_effect=AssertionError('粗移期间禁止识别'))
+        self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow.grab_count,0)
+
+    def test_digit_exposure_after_shift_done_releases_visual_gate_then_skips(self):
+        from agv_vision.ring_shift_protocol import DONE,RingShiftStatus
+        worker=self.digit_samples(3)
+        self.assertTrue(self.protocol.ring_shift(0,100,0,1))
+        search=self.flow.view_search
+        search._request_id=1
+        search.state='REACQUIRE'
+        self.protocol.ring_shift_channel.push(RingShiftStatus(1,DONE,0,3),stamp_ns=100)
+        self.flow.frame_stamp_ns=101
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(3): self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow.skipped_grab_rings,[3])
+        self.assertEqual((self.flow.grab_count,self.flow.target_ring),(1,2))
+        self.assertEqual(search.state,'IDLE')
+        self.assertFalse(self.protocol.ring_shift_channel.block_visual)
+        self.assertEqual([packet[1] for packet in self.frames()],[0x23])
+
+    def test_exposure_confirmation_expires_and_rejection_resets_votes(self):
+        self.flow.material_detector.detect_all.return_value=[]
+        worker=self.digit_samples(3)
+        with patch.object(ring_process_task.time,'monotonic',return_value=10.):
+            self.flow.step_frame(self.frame)
+            self.flow.step_frame(self.frame)
+        with patch.object(ring_process_task.time,'monotonic',return_value=11.):
+            self.flow.step_frame(self.frame)
+        self.assertEqual(self.flow.grab_count,0)
+        self.assertEqual(self.flow._empty_grab_evidence[2],1)
+        original=worker.poll.side_effect
+        def reject(context=()):
+            records=original(context)
+            records[0].update(ring_id=None,id_confidence=0.)
+            return records
+        worker.poll.side_effect=reject
+        self.flow.step_frame(self.frame)
+        self.assertIsNone(self.flow._empty_grab_evidence)
 
     def test_ring_cache_coordinates_are_not_a_grab_fallback(self):
         self.flow.material_detector.detect_all.return_value=[]

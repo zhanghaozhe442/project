@@ -10,7 +10,7 @@ _FALLBACK_CONFIG = {
         'storage_3_to_1_dx_mm': -300.0,
         'shift_ratio': 0.7,
         'shift_time_ds': 0,
-        'shift_speed_mm_s': 150.0,
+        'shift_speed_mm_s': 500.0,
         'shift_equal_spacing_confirmed': True,
         'shift_missing_frames': 10,
         'shift_missing_sec': 1.0,

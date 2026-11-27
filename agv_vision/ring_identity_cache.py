@@ -90,6 +90,7 @@ class RingIdentityVision:
         self.labels=[]
         self.rois=[]
         self.latest_readings=[]
+        self.fresh_readings=[]
         self.status='waiting rings'
 
     @staticmethod
@@ -100,7 +101,7 @@ class RingIdentityVision:
             return result['centers_2']
         return [(result['center_x'],result['center_y'])] if result.get('detected') else []
 
-    def process(self, frame, result):
+    def process(self, frame, result, context=()):
         detections=[dict(cx=float(x),cy=float(y)) for x,y in self.centers(result)]
         self.visible_count=len(detections)
         if self.visible_count!=self._pending_count:
@@ -110,12 +111,22 @@ class RingIdentityVision:
         if self._count_votes>=self.count_confirm_frames:
             self.stable_count=self.visible_count
         self.tracker.update(detections,frame)
-        records=self.worker.poll()
+        self.fresh_readings=[]
+        records=self.worker.poll(context=context)
+        previous_samples={track['token']:track['last_sample'] for track in self.tracker._tracks}
         if records:
             self.latest_readings=records
             self.tracker.apply_identifications(records)
         observed=self.tracker.observed_results(detections)
-        self.worker.submit(frame,detections,result)
+        # 仅公开本次新收到且被当前可见轨迹接受的读数；缓存身份不是数字裸露证据。
+        tracks={track['token']:track for track in self.tracker._tracks if not track['missed']}
+        for record in records:
+            track=tracks.get(record.get('_track_token'))
+            if (track is not None and track['revision']==record.get('_track_revision')
+                    and track['last_sample']==record.get('_identity_sample')
+                    and track['last_sample']>previous_samples[track['token']]):
+                self.fresh_readings.append(dict(record))
+        self.worker.submit(frame,detections,result,context=context)
         labels={(item['cx'],item['cy']):str(item['slot_id']) for item in observed}
         self.labels=[labels.get((item['cx'],item['cy']),'?') for item in detections]
         self.rois=[]
@@ -149,7 +160,7 @@ class RingIdentityVision:
         self.visible_count=self.stable_count=0
         self._pending_count=None
         self._count_votes=0
-        self.labels=[]; self.rois=[]; self.latest_readings=[]
+        self.labels=[]; self.rois=[]; self.latest_readings=[]; self.fresh_readings=[]
 
     def close(self):
         self.worker.close(wait=True)

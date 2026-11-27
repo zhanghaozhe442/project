@@ -64,6 +64,18 @@ bash agv_vision/run_web_preview.sh --port 8080
 ros2 topic pub --once /task/manual_start std_msgs/msg/Bool '{data: true}'
 ```
 
+单片机没有发出启动信号时，新增**命令行强制启动**，在节点运行、串口连接且状态为
+`wait_screen_start` / `wait_mcu_heartbeat` 时，另开终端输入：
+
+```bash
+ros2 topic pub --once /task/force_start std_msgs/msg/Bool '{data: true}'
+```
+
+ROS先发送新串口指令 `39 46 01 00 00 00 00 00 47 FF`（0x46），发送成功后放行本轮状态机，
+并跳过本轮心跳门槛；原启动逻辑保留。**STM32须新增0x46处理，才能同时启动单片机。**
+串口未连接/发送失败不启动；运行、完成或错误锁定后不会重新启动。
+[完整启动操作与固件对接说明](docs/nx_startup_guide.md)。更新后需重启串口桥及任务节点。
+
 当前手动任务节点默认 `send_nav_cmd=true`，进入导航阶段发送 `MOVE_ABS`。导航可通过下位机到位反馈或手动确认推进；默认 `nav_timeout_sec=0.0`，不会因导航等待超时自行推进。手动确认备用命令：
 
 ```bash
@@ -281,3 +293,26 @@ ROS_LOG_DIR=/tmp/agv_tests python3 -m unittest discover \
 | 4 | 绿 |
 | 5 | 黑 |
 | 6 | 浅蓝 |
+
+## IMU 数据读取
+
+已接入 LPMS BE IMU 驱动和位置解算，当前默认只读取数据、发布 ROS 话题，不连接 STM32 串口、不发送 0x66。
+启动与归零时保持静止至少 2 秒，等待解算初始化；原始 IMU 数据可直接读取。
+
+```bash
+cd ~/agv_vision
+bash scripts/build_imu.sh
+bash scripts/run_imu.sh imu_port:=/dev/ttyUSB1 imu_baud_rate:=115200
+```
+
+另开终端查看原始加速度、角速度和姿态：
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/agv_vision/.imu_runtime/install/setup.bash
+ros2 topic echo /rcs_imu/data --qos-reliability best_effort
+```
+
+欧拉角见 `/rcs_imu/rpy_deg`（度），解算 x/y/yaw 见 `/rcs_location/algorithm/imu/state`（厘米、度）。
+与视觉任务同用时，在原 launch 命令后增加 `enable_imu:=true imu_port:=/dev/ttyUSB1`，IMU 转发仍保持关闭。
+后续需要转发时显式加 `imu_forward_enabled:=true`。配置和验证见 [IMU 部署说明](docs/imu_serial_0x66.md)。

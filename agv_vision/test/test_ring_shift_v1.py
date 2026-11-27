@@ -14,6 +14,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'test')]
+from agv_vision.mcu_heartbeat import McuHeartbeat, McuStatusMonitor, McuStartupGate, encode_heartbeat, READY, BUSY, FAULT
 from agv_vision.ring_shift_protocol import (encode_ring_shift, decode_ring_shift_status, RingShiftStatus,
                                            WAIT_TAIL, RUNNING, DONE, REJECTED, FAILED, CANCELLED, STATE_NAMES)
 from agv_vision.ring_shift_controller import RingShiftController
@@ -160,7 +161,7 @@ class ControllerTests(unittest.TestCase):
         args=SimpleNamespace(storage_3_to_1_dx_mm=-300.,shift_ratio=.7,shift_time_ds=0,
                              shift_equal_spacing_confirmed=True)
         c=RingShiftController.from_args(args,zone=4)
-        self.assertEqual((c.missing_frames,c.missing_sec,c.speed_mm_s),(10,1.0,150.0))
+        self.assertEqual((c.missing_frames,c.missing_sec,c.speed_mm_s),(10,1.0,500.0))
 
     def test_speed_150_converts_distance_to_time_ds(self):
         c=RingShiftController(zone=4,full_displacement_mm=-300,ratio=.7,equal_spacing=True,speed_mm_s=150.0)
@@ -266,6 +267,76 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.p.ring_shift_channel.push(RingShiftStatus(1,DONE,0,3),stamp_ns=200))
         self.assertEqual(self.p.ring_shift_channel.done_stamp_ns,100)
         self.assertFalse(self.c.update(1,{1:(0,0)},self.p,now=.2,frame_stamp_ns=101))
+
+    def test_failed_waits_during_fault_then_resumes_and_retries_invisible_target_on_normal_heartbeat(self):
+        # 复现实车2->1->3场景：1->3发0x23后WAIT_TAIL->FAILED(reason=5)，心跳进FAULT等待，恢复BUSY/READY后重发粗移。
+        c=RingShiftController(zone=3,full_displacement_mm=-300.,ratio=.7,speed_mm_s=300.,
+                              missing_frames=2,missing_sec=.5)
+        c.record_completion(1)
+        self.p.mcu_status_monitor.observe(McuHeartbeat(1,BUSY,0x00e0,10),
+                                          link_session=self.p.ring_shift_session,now=0.)
+        self.assertFalse(c.update(3,{},self.p,now=0.))
+        self.assertTrue(c.update(3,{},self.p,now=.6))
+        self.assertEqual(struct.unpack('<hhBB',bytes(self.p._serial.write.call_args.args[0])[2:8]),(0,210,7,1))
+        self.p._parse_rx_buffer(bytearray(status_frame(1,WAIT_TAIL,0,3)))
+        self.assertTrue(c.update(3,{},self.p,now=.65))
+        self.assertEqual(c.state,'WAIT_TAIL')
+        self.p._parse_rx_buffer(bytearray(status_frame(1,FAILED,5,3)))
+        self.assertTrue(c.update(3,{},self.p,now=.8))
+        self.assertEqual(c.state,'FAILED')
+        self.assertTrue(self.p.ring_shift_channel.block_visual)
+        # 暂停/故障期间持续收到0x25 FAULT，保持FAILED等待，不狂发0x23也不放行0x31。
+        for i in range(1,6):
+            self.p.mcu_status_monitor.observe(McuHeartbeat(1,FAULT,0x00e0,10+i),
+                                              link_session=self.p.ring_shift_session,now=.8+i*.5)
+            self.assertTrue(c.update(3,{3:(5.,-30.)},self.p,now=.8+i*.5))
+            self.assertEqual(c.state,'FAILED')
+            self.assertFalse(self.p.circle_centre_send(5,-30,3))
+        self.assertEqual(self.p._serial.write.call_count,1)
+        # 下位机解除暂停/故障，连续2帧READY/BUSY确认正常 -> 自动恢复并重发1->3粗移(request=2)。
+        self.p.mcu_status_monitor.observe(McuHeartbeat(1,READY,0x00e0,20),
+                                          link_session=self.p.ring_shift_session,now=4.0)
+        self.assertTrue(c.update(3,{},self.p,now=4.0))
+        self.assertEqual(c.state,'FAILED')
+        self.p.mcu_status_monitor.observe(McuHeartbeat(1,READY,0x00e0,21),
+                                          link_session=self.p.ring_shift_session,now=4.5)
+        self.assertFalse(c.update(3,{},self.p,now=4.5))
+        self.assertTrue(c.resumed)
+        self.assertEqual(c.state,'IDLE')
+        self.assertFalse(self.p.ring_shift_channel.block_visual)
+        self.assertTrue(c.update(3,{},self.p,now=5.1))
+        self.assertEqual(struct.unpack('<hhBB',bytes(self.p._serial.write.call_args.args[0])[2:8]),(0,210,7,2))
+
+    def test_failed_during_visual_adjustment_pauses_then_resumes_on_normal(self):
+        # 视觉微调期间收到0x24 FAILED：进入等待屏蔽0x31，收到正常0x25后恢复微调。
+        self.p._parse_rx_buffer(bytearray(status_frame(1,FAILED,5,3)))
+        self.assertTrue(self.c.update(2,{2:(10.,-33.)},self.p,allow_search=False,now=1.0))
+        self.assertEqual(self.c.state,'FAILED')
+        self.assertFalse(self.p.circle_centre_send(10,-33,1))
+        self.p.mcu_status_monitor.observe(McuHeartbeat(1,FAULT,1,1),
+                                          link_session=self.p.ring_shift_session,now=1.5)
+        self.assertTrue(self.c.update(2,{2:(10.,-33.)},self.p,allow_search=False,now=1.5))
+        for seq,t in ((2,2.0),(3,2.5)):
+            self.p.mcu_status_monitor.observe(McuHeartbeat(1,BUSY,1,seq),
+                                              link_session=self.p.ring_shift_session,now=t)
+            blocked=self.c.update(2,{2:(10.,-33.)},self.p,allow_search=False,now=t)
+        self.assertFalse(blocked)
+        self.assertEqual(self.c.state,'IDLE')
+        self.assertTrue(self.p.circle_centre_send(10,-33,1))
+
+    def test_failed_can_resume_directly_from_matching_running_and_done(self):
+        self.start()
+        self.p._parse_rx_buffer(bytearray(status_frame(1,FAILED,5,3)))
+        self.assertTrue(self.c.update(1,{},self.p,now=.2))
+        self.assertEqual(self.c.state,'FAILED')
+        self.p._parse_rx_buffer(bytearray(status_frame(1,RUNNING,0,3)))
+        self.assertTrue(self.c.update(1,{},self.p,now=1.0))
+        self.assertEqual(self.c.state,'RUNNING')
+        self.p._parse_rx_buffer(bytearray(status_frame(1,DONE,0,3)))
+        self.assertTrue(self.c.update(1,{1:(0,0)},self.p,now=2.0,frame_stamp_ns=1))
+        self.assertEqual(self.c.state,'REACQUIRE')
+        self.assertFalse(self.c.update(1,{1:(0,0)},self.p,now=2.1,frame_stamp_ns=self.p.ring_shift_channel.done_stamp_ns+1))
+        self.assertFalse(self.p.ring_shift_channel.block_visual)
 
 
 class IntegrationTests(unittest.TestCase):
@@ -555,6 +626,62 @@ class IntegrationTests(unittest.TestCase):
         adapter.circle_centre_send(1,2,1)
         self.assertEqual(bytes(wire._serial.write.call_args.args[0])[1],0x31)
         self.assertEqual(sum(bytes(c.args[0])[1]==0x23 for c in wire._serial.write.call_args_list),1)
+
+    def test_ros_failed_waits_and_recovers_both_channels_when_mcu_returns_normal(self):
+        from agv_vision.task_manager_node_manual import BridgeProtocol
+        wire=protocol()
+        bridge=SimpleNamespace(stm32=wire,startup_gate=McuStartupGate(enabled=False),
+                               mcu_status_monitor=McuStatusMonitor(),_heartbeat_instance='bridge',
+                               get_logger=lambda:Mock(),
+                               get_clock=lambda:SimpleNamespace(now=lambda:SimpleNamespace(nanoseconds=100)),
+                               pub_ring_shift_status=Mock(),pub_mcu_heartbeat=Mock(),
+                               pub_mcu_ready=Mock(),pub_mcu_state=Mock())
+        bridge._publish_mcu_ready=lambda:SerialBridgeNode._publish_mcu_ready(bridge)
+        node=SimpleNamespace(_bridge_connected=True,require_serial_bridge=True,
+                             pub_serial_cmd=Mock(),mcu_status_monitor=McuStatusMonitor(),
+                             startup_gate=McuStartupGate(enabled=False))
+        adapter=BridgeProtocol(node)
+        node.pub_serial_cmd.publish.side_effect=lambda msg:SerialBridgeNode.cmd_callback(bridge,msg)
+        bridge.pub_ring_shift_status.publish.side_effect=adapter.ring_shift_status_callback
+        def forward_hb(msg):
+            data=json.loads(msg.data)
+            hb=McuHeartbeat(**{k:data[k] for k in ('version','state','boot_id','sequence')})
+            node.mcu_status_monitor.observe(hb,link_session=data['link_session'],
+                                            bridge_instance=data['bridge_instance'],
+                                            now=data['received_monotonic_ns']/1e9)
+        bridge.pub_mcu_heartbeat.publish.side_effect=forward_hb
+        wire.on_ring_shift_status=lambda status:SerialBridgeNode._on_ring_shift_status(bridge,status)
+        wire.on_mcu_heartbeat=lambda hb:SerialBridgeNode._on_mcu_heartbeat(bridge,hb)
+        controller=RingShiftController(zone=3,full_displacement_mm=-300.)
+        controller.record_completion(1)
+        wire._parse_rx_buffer(bytearray(encode_heartbeat(0x00e0,1,BUSY)))
+        self.assertTrue(controller.update(3,{},adapter))
+        wire._parse_rx_buffer(bytearray(status_frame(1,WAIT_TAIL,0,3)))
+        controller.update(3,{},adapter)
+        wire._parse_rx_buffer(bytearray(status_frame(1,FAILED,5,3)))
+        self.assertTrue(controller.update(3,{},adapter))
+        self.assertEqual(controller.state,'FAILED')
+        for p in (adapter,wire):
+            self.assertTrue(p.ring_shift_channel.block_visual)
+        wire._parse_rx_buffer(bytearray(encode_heartbeat(0x00e0,2,FAULT)))
+        self.assertTrue(controller.update(3,{},adapter))
+        self.assertEqual(controller.state,'FAILED')
+        self.assertFalse(adapter.circle_centre_send(1,2,1))
+        for seq in (3,4):
+            wire._parse_rx_buffer(bytearray(encode_heartbeat(0x00e0,seq,READY)))
+            blocked=controller.update(3,{},adapter)
+        # 恢复正常后自动清阻塞并立即重发1->3粗移(request=2)
+        self.assertTrue(blocked)
+        self.assertEqual(controller.state,'WAIT_ACK')
+        self.assertEqual(controller._request_id,2)
+        tx_23=[bytes(c.args[0]) for c in wire._serial.write.call_args_list if bytes(c.args[0])[1]==0x23]
+        self.assertEqual(len(tx_23),2)
+        self.assertEqual(struct.unpack('<hhBB',tx_23[1][2:8]),(0,210,0,2))
+        wire._parse_rx_buffer(bytearray(status_frame(2,DONE,0,3)))
+        self.assertTrue(controller.update(3,{3:(5,-30)},adapter,frame_stamp_ns=200))
+        self.assertFalse(controller.update(3,{3:(5,-30)},adapter,frame_stamp_ns=200))
+        self.assertTrue(adapter.circle_centre_send(5,-30,3))
+        self.assertEqual(bytes(wire._serial.write.call_args.args[0])[1],0x31)
 
     def test_active_process_place_sends_source_slot_not_ground_ring(self):
         p=protocol()

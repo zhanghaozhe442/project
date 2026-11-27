@@ -103,6 +103,7 @@ class McuStartupGate:
             raise ValueError('heartbeat timeout/count must be positive')
         self.enabled, self.timeout, self.ready_required = bool(enabled),float(timeout),ready_required
         self.started = False
+        self.forced = False
         self.epoch = self.last_sequence = self.last_seen = self.last_state = None
         self.ready_count = 0
         self.error = None
@@ -117,6 +118,11 @@ class McuStartupGate:
         self.reason = self.error or 'waiting serial and MCU READY heartbeat'
 
     def observe(self, heartbeat, *, link_session=None, bridge_instance=None, now=None):
+        if self.forced:
+            if self.started and self.epoch is not None and self.epoch[:2] != (bridge_instance, link_session):
+                self.error = 'serial session changed; manual recovery/restart required'
+                self.reason = self.error
+            return False  # 本轮显式跳过心跳门槛；在线状态仍由McuStatusMonitor独立更新。
         now = time.monotonic() if now is None else now
         epoch = (bridge_instance,link_session,heartbeat.boot_id)
         if self.epoch is not None and self.epoch != epoch:
@@ -147,6 +153,8 @@ class McuStartupGate:
     def ready(self, now=None):
         if not self.enabled:
             return True
+        if self.forced:
+            return self.error is None
         now = time.monotonic() if now is None else now
         if self.last_seen is None or now - self.last_seen >= self.timeout:
             if self.started:
@@ -172,10 +180,21 @@ class McuStartupGate:
     def can_run(self, now=None):
         if not self.enabled:
             return True
+        if self.forced:
+            return self.started and self.error is None
         now = time.monotonic() if now is None else now
         self.ready(now) # 运行中BUSY是正常心跳，仍必须检查超时。
         return (self.started and self.error is None and self.last_seen is not None
                 and now - self.last_seen < self.timeout and self.last_state in (READY,BUSY))
+
+    def force_start(self, *, bridge_instance, link_session):
+        """仅放行尚未启动且无错误的本轮，不清除运行故障。"""
+        if self.started or self.error is not None:
+            return False
+        self.forced = True
+        self.epoch = (bridge_instance, link_session, None)
+        self.reason = 'explicit ROS force start; heartbeat gate bypassed for this round'
+        return True
 
 
 class HeartbeatTaskMixin:
@@ -205,6 +224,10 @@ class HeartbeatTaskMixin:
                     or type(session) is not int or session < 0):
                 return
             self._last_screen_start_event_ns = received
+            if data.get('source') == 'force':
+                gate = self.startup_gate
+                if not gate.force_start(bridge_instance=instance, link_session=session):
+                    return
             self.screen_start_gate.observe(bridge_instance=instance, link_session=session)
         except (ValueError, KeyError, TypeError):
             return
