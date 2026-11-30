@@ -42,8 +42,8 @@ import material_serial as ms
 
 CAMERA_INDEX = int(sys.argv[1]) if len(sys.argv) > 1 else None
 WIDTH, HEIGHT = 320 , 240           # 和 camera_node 一致
-PATTERN_SIZE = (9, 6)              # 棋盘格内角点 (列, 行)
-TARGET_COUNT = 20                  # 目标采集数量
+PATTERN_SIZE = (10, 7)              # 棋盘格内角点 (列, 行)
+TARGET_COUNT = 30             # 目标采集数量
 MIN_DISPLACEMENT = 30.0            # 角点平均位移阈值 (像素), 低于此认为重复
 SAVE_DIR = os.path.join(SCRIPT_DIR, 'biaoding')   # 保存目录
 AUTO_CAPTURE_DELAY = 1.5           # 自动拍照冷却时间 (秒)

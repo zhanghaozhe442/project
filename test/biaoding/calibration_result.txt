@@ -1,14 +1,14 @@
 Camera Calibration Result
 Resolution: 320x240
-Pattern: 9x6
-Images: 20
+Pattern: 10x7
+Images: 30
 
 Camera Matrix:
-      213.5205       0.0000     168.2384
-        0.0000     213.2017     130.5017
+      119.1797       0.0000     155.8952
+        0.0000     119.8005     128.7914
         0.0000       0.0000       1.0000
 
 Distortion:
-  k1=-0.070588 k2=0.080982 p1=-0.000404 p2=0.006774 k3=0.000000
+  k1=-0.000041 k2=-0.000300 p1=-0.000116 p2=-0.000734 k3=0.000000
 
-RMS Reprojection Error: 1.0974 px
+RMS Reprojection Error: 1.6076 px

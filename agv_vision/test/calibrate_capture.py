@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-标定图片采集脚本 - 用和 camera_node 相同的分辨率拍照
+标定图片采集脚本 - 当前配置以 320x240 拍照
 
 用法:
     cd ~/project_ws/src/agv_vision
@@ -9,8 +9,8 @@
 功能:
   - Linux 下用 V4L2 + MJPG 自动选取能出图的摄像头 (同 material_serial.py,
     按 USB外接→内置→其余 顺序, 真正读到帧才算成功)
-  - 以 640x480 拍照 (和 camera_node 一致)
-  - 实时检测 9x6 棋盘格, 检测到自动拍照
+  - 以 320x240 拍照；使用内参时须匹配该分辨率
+  - 实时检测 10x7 棋盘格内角点, 检测到自动拍照
   - 自动去重: 角点位置变化不够大时不重复拍
   - 拍满目标数量后自动停止, 也可手动按空格拍 / q退出
   - 图片保存到 biaoding/ 目录 (脚本同目录)
@@ -41,8 +41,8 @@ import material_serial as ms
 # ============================================================
 
 CAMERA_INDEX = int(sys.argv[1]) if len(sys.argv) > 1 else None
-WIDTH, HEIGHT = 320 , 240           # 和 camera_node 一致
-PATTERN_SIZE = (9, 6)              # 棋盘格内角点 (列, 行)
+WIDTH, HEIGHT = 320, 240           # 内参的像素焦距对应此分辨率
+PATTERN_SIZE = (10, 7)             # 棋盘格内角点 (列, 行)，不是方格数
 TARGET_COUNT = 20                  # 目标采集数量
 MIN_DISPLACEMENT = 30.0            # 角点平均位移阈值 (像素), 低于此认为重复
 SAVE_DIR = os.path.join(SCRIPT_DIR, 'biaoding')   # 保存目录
@@ -155,7 +155,8 @@ def main():
             # 亚像素精化
             criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER,
                         30, 0.001)
-            corners = cv2.cornerSubPix(gray, corners, (11, 11), (-1, -1),
+            # 320x240 下相邻角点距离较小，过大窗口会包含相邻角点。
+            corners = cv2.cornerSubPix(gray, corners, (3, 3), (-1, -1),
                                        criteria)
             frame_corners = corners
 

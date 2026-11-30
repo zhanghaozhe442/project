@@ -328,7 +328,7 @@ class ProcessCliSerialTests(unittest.TestCase):
         self.assertEqual(open_port.call_args.kwargs['baudrate'], 115200)
         self.assertTrue(packets)
         for packet in packets:
-            self.check_packet(packet, 0x31, (2, 0, 1, 0.)) # 首件车槽1，地面目标是3号环。
+            self.check_packet(packet, 0x31, (12, -50, 1, 0.)) # 首件车槽1，地面目标是3号环，相对(0,0)发送。
         self.assertFalse(report['preview'])
         port.close.assert_called_once()
 

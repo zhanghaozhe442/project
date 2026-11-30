@@ -1,0 +1,26 @@
+HF868-2 focal length calculation (2026-11-30)
+Source: /home/zhanghaozhe/agv_vision/test/biaoding
+User confirmed: same current camera and unchanged lens settings.
+Image resolution: 320x240
+Chessboard inner corners: 10x7
+Detector: OpenCV findChessboardCornersSB
+Usable images: 26/30
+fx: 235.902744 pixels
+fy: 236.801767 pixels
+cx: 167.247193 pixels
+cy: 126.684941 pixels
+RMS reprojection error: 0.331027 pixels
+
+CONDITIONAL MILLIMETER ESTIMATE: approximately 3.2 mm
+fy * (1080 / 240) * 0.003 = 3.196824 mm
+Assumptions: this unit has 3 um native pixels and the 240-pixel output
+uses the full 1080-pixel sensor height. Neither sensor specification
+nor mode scaling has been verified for this particular camera.
+Reference for a HF868-2 used in a published experiment:
+https://patents.google.com/patent/CN116858139B/zh (Table 2)
+This is an estimate, not an independently verified millimeter focal length.
+
+Original 11-pixel subpixel window: RMS 1.6035 px, fx 121.08 px.
+Smaller 3-pixel subpixel window: RMS 0.5874 px, fx 236.36 px.
+SB detector (adopted result): RMS 0.3310 px, fx 235.90 px.
+Original images and existing calibration result files were preserved.

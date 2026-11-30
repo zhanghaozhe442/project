@@ -113,7 +113,7 @@ def parse_args(argv):
     p.add_argument('--timeout', type=float, default=0.0,
                    help='首次成功发送0x31后等待 crane_done 的超时秒数, '
                         '0=不限 (默认0)')
-    p.add_argument('--dz-center', type=float, nargs=2, default=[12.0-2, -50.0],
+    p.add_argument('--dz-center', type=float, nargs=2, default=[0.0, 0.0],
                    metavar=('X', 'Y'),
                    help='死区中心 mm (默认 %(default)s)')
     p.add_argument('--dz-size', type=float, nargs=2, default=list(DZ_SIZE_PX),

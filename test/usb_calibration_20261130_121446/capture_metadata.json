@@ -1,0 +1,11 @@
+{
+  "camera": "/dev/video2",
+  "usb_id": "0edc:2050",
+  "pattern": [
+    10,
+    7
+  ],
+  "images": [],
+  "focus": null,
+  "focus_locked": false
+}

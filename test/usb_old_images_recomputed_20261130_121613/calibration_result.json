@@ -1,0 +1,156 @@
+{
+  "source": "/home/zhanghaozhe/agv_vision/test/biaoding",
+  "source_date": "2026-11-28",
+  "current_camera_identity_confirmed": true,
+  "pattern": [
+    10,
+    7
+  ],
+  "resolution": [
+    320,
+    240
+  ],
+  "detector": "findChessboardCornersSB",
+  "images": [
+    "calib_001.jpg",
+    "calib_002.jpg",
+    "calib_004.jpg",
+    "calib_006.jpg",
+    "calib_007.jpg",
+    "calib_009.jpg",
+    "calib_010.jpg",
+    "calib_012.jpg",
+    "calib_013.jpg",
+    "calib_014.jpg",
+    "calib_015.jpg",
+    "calib_016.jpg",
+    "calib_017.jpg",
+    "calib_018.jpg",
+    "calib_019.jpg",
+    "calib_020.jpg",
+    "calib_021.jpg",
+    "calib_022.jpg",
+    "calib_023.jpg",
+    "calib_024.jpg",
+    "calib_025.jpg",
+    "calib_026.jpg",
+    "calib_027.jpg",
+    "calib_028.jpg",
+    "calib_029.jpg",
+    "calib_030.jpg"
+  ],
+  "failed": [
+    "calib_003.jpg",
+    "calib_005.jpg",
+    "calib_008.jpg",
+    "calib_011.jpg"
+  ],
+  "camera_matrix": [
+    [
+      235.90274393725753,
+      0.0,
+      167.24719341330024
+    ],
+    [
+      0.0,
+      236.80176683044107,
+      126.68494097991243
+    ],
+    [
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "distortion": [
+    0.04258503381104467,
+    -0.045046504857586905,
+    0.00031527795816554976,
+    -0.0003758182296014887,
+    0.0
+  ],
+  "rms_px": 0.3310270062149626,
+  "intrinsic_std": [
+    2.1339600968893886,
+    2.117198402823383,
+    0.8152136784599778,
+    0.7359957813633772,
+    0.005949410498541771,
+    0.01519412011275027,
+    0.0008319484085820434,
+    0.0009060475420045132,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "per_image_rms": {
+    "calib_001.jpg": 0.3556750990421962,
+    "calib_002.jpg": 0.5933329962144795,
+    "calib_004.jpg": 0.2365952873336056,
+    "calib_006.jpg": 0.17789274479927608,
+    "calib_007.jpg": 0.5717224695294579,
+    "calib_009.jpg": 0.21700585810111647,
+    "calib_010.jpg": 0.13339352413936212,
+    "calib_012.jpg": 0.2103744817597482,
+    "calib_013.jpg": 0.18306879390973327,
+    "calib_014.jpg": 0.29786326084274534,
+    "calib_015.jpg": 0.2617840660622548,
+    "calib_016.jpg": 0.17001782971765084,
+    "calib_017.jpg": 0.2517474483504519,
+    "calib_018.jpg": 0.5392221186943643,
+    "calib_019.jpg": 0.6468253183008472,
+    "calib_020.jpg": 0.12145140531923689,
+    "calib_021.jpg": 0.09159989075042628,
+    "calib_022.jpg": 0.12237186466288649,
+    "calib_023.jpg": 0.1187645604593867,
+    "calib_024.jpg": 0.3686590716001596,
+    "calib_025.jpg": 0.15802186662680193,
+    "calib_026.jpg": 0.17087024305881957,
+    "calib_027.jpg": 0.21902006090825285,
+    "calib_028.jpg": 0.6864887838051087,
+    "calib_029.jpg": 0.10800959247864172,
+    "calib_030.jpg": 0.2854381089709359
+  },
+  "focal_length_mm": null,
+  "conditional_estimate": {
+    "assumptions": [
+      "Same HF868-2 sensor as cited patent: 3 micrometers per native pixel",
+      "Native active sensor height 1080 pixels",
+      "240-pixel output height uses the full 1080-pixel sensor height; no vertical crop",
+      "Square sensor pixels and unchanged optics"
+    ],
+    "focal_length_from_y_mm": 3.1968238522109544,
+    "source": "https://patents.google.com/patent/CN116858139B/zh",
+    "sensor_specification_confirmed_for_this_unit": false,
+    "mode_scaling_confirmed": false,
+    "focal_length_from_x_mm_assuming_square_effective_pixels": 3.1846870431529766
+  },
+  "comparison": {
+    "original_11_pixel_half_window": {
+      "images": 30,
+      "fx": 121.08277198436052,
+      "fy": 121.70604957113235,
+      "rms_px": 1.603520346592967
+    },
+    "3_pixel_half_window": {
+      "images": 30,
+      "fx": 236.36448676554352,
+      "fy": 237.15488044250006,
+      "rms_px": 0.5874035366518061
+    },
+    "SB": {
+      "images": 26,
+      "fx": 235.90274393725753,
+      "fy": 236.80176683044107,
+      "rms_px": 0.3310270062149626
+    }
+  },
+  "identity_confirmation": "User confirmed these 2026-11-28 images are from the current HF868-2 with unchanged lens settings."
+}

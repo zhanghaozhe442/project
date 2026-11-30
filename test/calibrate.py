@@ -29,8 +29,8 @@ import numpy as np
 # ============================================================
 
 IMAGE_DIR = 'D:/biaoding'          # 标定图片目录
-PATTERN_SIZE = (9, 6)              # 棋盘格内角点数 (列, 行)
-SQUARE_SIZE = 20.0                 # 棋盘格格子边长 (mm), 用于输出真实世界单位
+PATTERN_SIZE = (11, 8)              # 棋盘格内角点数 (列, 行)
+SQUARE_SIZE = 15.0                 # 棋盘格格子边长 (mm), 用于输出真实世界单位
 IMAGE_EXTS = ('*.jpg', '*.jpeg', '*.png', '*.bmp', '*.tif', '*.tiff')
 
 OUTPUT_DIR = IMAGE_DIR              # 标定结果保存目录

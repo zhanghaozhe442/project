@@ -143,7 +143,7 @@ def parse_args(argv):
     p.add_argument('--ocr-strict', action='store_true',
                    help='恢复原严格参数(0.92/3次/1.5秒/4方向/2线程)')
     p.add_argument('--dz-center', '--align-center', dest='dz_center',
-                   type=float, nargs=2, default=[12.0-2, -50.0],
+                   type=float, nargs=2, default=[0.0, 0.0],
                    metavar=('X', 'Y'),
                    help='死区中心mm；0x31发送(环心-死区中心)偏移，'
                         '--align-center为兼容别名 (默认 %(default)s)')

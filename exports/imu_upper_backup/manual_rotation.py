@@ -3,7 +3,7 @@ from collections import deque
 import math
 import statistics
 
-from evaluation import percentile, rpy, valid, wrap
+from evaluation import rpy, valid, wrap
 
 
 class ManualRotation:
